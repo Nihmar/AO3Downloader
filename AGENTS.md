@@ -87,16 +87,22 @@ tests/
 - AO3 currently exposes only the formats listed on each work's download menu;
   the app always offers HTML (with full-work-page fallback) and whatever else
   AO3 lists for that work.
-- Jobs run in a daemon background thread with a `ThreadPoolExecutor`; queued or
-  running jobs are marked failed on server restart (`db.init_db`).
+- Jobs run in `AO3_JOB_WORKERS` daemon worker threads (default 2), each
+  executing one job at a time; within a download/update job a
+  `ThreadPoolExecutor` runs up to `AO3_CONCURRENCY` works in parallel. Per-work
+  locks in `DownloadManager` prevent two concurrent jobs from writing the same
+  work files at once. All HTTP requests share one global rate limiter
+  (`AO3_MIN_INTERVAL`). Queued/running jobs are marked failed on server restart
+  (`db.init_db`).
 - Bulk requests (`kind='bulk'`) are **collector** jobs: they carry
   `{filters, formats, limit, offset}` (`offset` maps to AO3 search pages via
-  `offset // 20 + 1`, skipping `offset % 20` on the first page), scrape the
-  requested range once to collect work IDs/titles, then enqueue one or more
-  `kind='download'` jobs **by exact IDs**, each chunked to `AO3_BULK_MAX`
-  works and tagged with `payload.source='bulk'`, `collector_job_id`,
-  `results_start`/`results_end`. `AO3_BULK_COLLECT_MAX` caps results per bulk
-  request. Do not re-run search per download chunk.
+  `offset // 20 + 1`, skipping `offset % 20` on the first page) and scrape the
+  requested range once. As soon as a chunk of `AO3_BULK_MAX` IDs accumulates,
+  the collector enqueues a `kind='download'` job **by exact IDs** (tagged with
+  `payload.source='bulk'`, `collector_job_id`, `chunk_index`,
+  `results_start`/`results_end`) and keeps collecting, so collection and
+  downloads overlap when `AO3_JOB_WORKERS >= 2`. `AO3_BULK_COLLECT_MAX` caps
+  results per bulk request. Do not re-run search per download chunk.
 - `GET /api/jobs` returns summaries without `items`; `GET /api/jobs/{id}`
   returns the per-work list, and the queue UI loads it lazily to keep large
   batch queues light. Collector jobs have no per-work items; their `total` /

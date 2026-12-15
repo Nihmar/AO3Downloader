@@ -43,6 +43,7 @@ class Settings:
     timeout: float = 40.0
     retries: int = 2
     concurrency: int = 2
+    job_workers: int = 2
     bulk_limit: int = 50
     bulk_max: int = 200
     bulk_collect_max: int = 10000
@@ -70,6 +71,7 @@ class Settings:
             timeout=_env_float("AO3_TIMEOUT", 40.0),
             retries=_env_int("AO3_RETRIES", 2),
             concurrency=max(1, _env_int("AO3_CONCURRENCY", 2)),
+            job_workers=max(1, _env_int("AO3_JOB_WORKERS", 2)),
             bulk_limit=_env_int("AO3_BULK_LIMIT", 50),
             bulk_max=bulk_max,
             bulk_collect_max=bulk_collect_max,

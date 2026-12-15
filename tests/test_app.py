@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import math
+import threading
 import time
 from pathlib import Path
 
@@ -267,7 +268,7 @@ def test_bulk_collects_ids_then_queues_downloads(env):
     assert collector["status"] == "completed"
     assert collector["total"] == 2 and collector["completed"] == 2
     assert collector["items"] == []
-    assert "Collected 2 work ID(s); queued 1 of 1 download job(s)." in collector["message"]
+    assert "Collected 2 work ID(s); queued 1 download job(s)." in collector["message"]
     assert fake.search_calls[0]["fandom_names"] == ["Example Fandom"]
 
     children = wait_bulk_children(api, collector)
@@ -307,14 +308,13 @@ def test_bulk_collector_splits_download_jobs_by_ids(env):
     collector = wait_job(api, response.json()["id"])
     assert collector["status"] == "completed"
     assert collector["total"] == 2
-    assert "queued 2 of 2 download job(s)" in collector["message"]
+    assert "queued 2 download job(s)" in collector["message"]
     assert len(fake.search_calls) == 1
     children = wait_bulk_children(api, collector)
     assert len(children) == 2
     assert sorted(child["items"][0]["work_id"] for child in children) == [1001, 1002]
     assert [child["payload"]["results_start"] for child in children] == [1, 2]
     assert [child["payload"]["chunk_index"] for child in children] == [1, 2]
-    assert all(child["payload"]["chunk_total"] == 2 for child in children)
     library = api.post("/api/library/search", json={}).json()
     assert library["total"] == 2
 
@@ -353,6 +353,90 @@ def test_bulk_download_offset(env):
         ).status_code
         == 400
     )
+
+
+def test_parallel_jobs_run_concurrently(env):
+    api, app, _fake, _settings = env
+    app.state.settings.concurrency = 1
+    barrier = threading.Barrier(2)
+
+    def download_to_path(url, destination, fmt, referer=None):
+        barrier.wait(timeout=3)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(b"parallel")
+        return len(b"parallel")
+
+    app.state.client.download_to_path = download_to_path
+    responses = [
+        api.post("/api/downloads", json={"work_ids": [1001], "formats": ["html"]}),
+        api.post("/api/downloads", json={"work_ids": [1002], "formats": ["html"]}),
+    ]
+    assert all(response.status_code == 202 for response in responses)
+    jobs = [wait_job(api, response.json()["id"]) for response in responses]
+    # Each job needs the other to reach the barrier, which only works if job
+    # workers process both jobs at the same time.
+    assert all(job["status"] == "completed" for job in jobs), jobs
+
+
+def test_bulk_collection_overlaps_downloads(env):
+    api, app, fake, _settings = env
+    app.state.settings.bulk_max = 1
+    app.state.settings.bulk_collect_max = 10
+    download_started = threading.Event()
+
+    def download_to_path(url, destination, fmt, referer=None):
+        download_started.set()
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(b"ok")
+        return 2
+
+    app.state.client.download_to_path = download_to_path
+
+    def fake_search(filters):
+        page = int(filters.get("page") or 1)
+        if page == 1:
+            works = [copy.deepcopy(fake.works[1001])]
+            works[0]["ao3_updated_at"] = fake.ts[1001]
+            pages = 2
+        elif page == 2:
+            # The collector must still be running for this assertion to pass;
+            # a download job has to start while page 2 is being fetched.
+            if not download_started.wait(timeout=3):
+                raise AssertionError("download job did not overlap with ID collection")
+            works = [copy.deepcopy(fake.works[1002])]
+            works[0]["ao3_updated_at"] = fake.ts[1002]
+            pages = 2
+        else:
+            return {
+                "works": [],
+                "total": 2,
+                "page": page,
+                "pages": 2,
+                "per_page": 20,
+                "search_url": "https://archiveofourown.org/works/search?test=1",
+                "filters": filters,
+            }
+        return {
+            "works": works,
+            "total": 2,
+            "page": page,
+            "pages": pages,
+            "per_page": 20,
+            "search_url": "https://archiveofourown.org/works/search?test=1",
+            "filters": filters,
+        }
+
+    app.state.client.search = fake_search
+    response = api.post(
+        "/api/downloads/bulk",
+        json={"filters": {}, "formats": ["html"], "limit": 2},
+    )
+    collector = wait_job(api, response.json()["id"])
+    assert collector["status"] == "completed", collector
+    children = wait_bulk_children(api, collector)
+    assert len(children) == 2
+    assert all(child["status"] == "completed" for child in children)
+    assert sorted(child["items"][0]["work_id"] for child in children) == [1001, 1002]
 
 
 def test_update_skipped_changed_and_forced(env):

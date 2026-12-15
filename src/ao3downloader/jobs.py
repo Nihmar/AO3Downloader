@@ -4,6 +4,7 @@ import logging
 import queue
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import db
@@ -116,12 +117,31 @@ class DownloadManager:
         self.settings.ensure_dirs()
         self._queue: queue.Queue[int | None] = queue.Queue()
         self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._job_loop, name="ao3-job-runner", daemon=True)
-        self._thread.start()
+        self._work_locks: dict[int, threading.Lock] = {}
+        self._work_locks_guard = threading.Lock()
+        worker_count = max(1, settings.job_workers)
+        self._threads = [
+            threading.Thread(target=self._job_loop, name=f"ao3-job-{i + 1}", daemon=True)
+            for i in range(worker_count)
+        ]
+        for thread in self._threads:
+            thread.start()
 
     def stop(self) -> None:
+        if self._stop.is_set():
+            return
         self._stop.set()
-        self._queue.put(None)
+        for _ in self._threads:
+            self._queue.put(None)
+
+    def _work_lock(self, work_id: int) -> threading.Lock:
+        with self._work_locks_guard:
+            return self._work_locks.setdefault(int(work_id), threading.Lock())
+
+    @contextmanager
+    def _locked_work(self, work_id: int):
+        with self._work_lock(work_id):
+            yield
 
     # -------------------------------------------------------------- submitting
     def submit_download(
@@ -306,7 +326,7 @@ class DownloadManager:
         self._finalize_job(job_id, payload)
 
     def _run_bulk_collector(self, job_id: int, payload: dict) -> None:
-        """Scrape result IDs once, then queue download jobs by those exact IDs."""
+        """Scrape result IDs once and queue download jobs by exact IDs as chunks fill."""
         filters = normalize_filters(payload.get("filters") or {})
         formats = _normalize_formats(payload.get("formats"))
         limit = max(
@@ -317,38 +337,60 @@ class DownloadManager:
             ),
         )
         offset = max(0, int(payload.get("offset") or 0))
+        chunk_size = max(1, self.settings.bulk_max)
         page = offset // 20 + 1
         skip = offset % 20
         first_page = True
         collected: list[tuple[int, str | None]] = []
+        pending: list[tuple[int, str | None]] = []
         seen: set[int] = set()
+        queued_job_ids: list[int] = []
+        queued_count = 0
+
+        def finish_cancelled() -> None:
+            with db.connect(self.db_path) as conn:
+                conn.execute(
+                    "UPDATE jobs SET status = 'cancelled', total = ?, completed = ?, failed = 0, "
+                    "message = ?, error = NULL, updated_at = ? WHERE id = ?",
+                    (
+                        len(collected),
+                        len(collected),
+                        f"Cancelled after collecting {len(collected)} work ID(s) and queueing "
+                        f"{len(queued_job_ids)} download job(s).",
+                        db.utcnow(),
+                        job_id,
+                    ),
+                )
+
+        def flush_chunk(chunk: list[tuple[int, str | None]]) -> None:
+            nonlocal queued_count
+            if not chunk:
+                return
+            ids = [wid for wid, _title in chunk]
+            titles = {str(wid): title for wid, title in chunk if title}
+            meta = {
+                "source": "bulk",
+                "collector_job_id": job_id,
+                "chunk_index": len(queued_job_ids) + 1,
+                "results_start": offset + queued_count + 1,
+                "results_end": offset + queued_count + len(chunk),
+            }
+            created = self.submit_download(ids, formats, titles, meta=meta)
+            if created and created.get("id"):
+                queued_job_ids.append(int(created["id"]))
+            queued_count += len(chunk)
 
         with db.connect(self.db_path) as conn:
             conn.execute(
                 "UPDATE jobs SET total = ?, completed = 0, failed = 0, message = ?, updated_at = ? "
                 "WHERE id = ?",
-                (
-                    limit,
-                    f"Collecting search result IDs (0 / {limit})…",
-                    db.utcnow(),
-                    job_id,
-                ),
+                (limit, f"Collecting search result IDs (0 / {limit})…", db.utcnow(), job_id),
             )
 
         try:
             while len(collected) < limit:
                 if self._cancel_requested(job_id):
-                    with db.connect(self.db_path) as conn:
-                        conn.execute(
-                            "UPDATE jobs SET status = 'cancelled', completed = ?, message = ?, "
-                            "error = NULL, updated_at = ? WHERE id = ?",
-                            (
-                                len(collected),
-                                f"Cancelled after collecting {len(collected)} work ID(s).",
-                                db.utcnow(),
-                                job_id,
-                            ),
-                        )
+                    finish_cancelled()
                     return
                 page_filters = dict(filters)
                 page_filters["page"] = page
@@ -365,15 +407,28 @@ class DownloadManager:
                     if wid in seen:
                         continue
                     seen.add(wid)
-                    collected.append((wid, work.get("title")))
+                    item = (wid, work.get("title"))
+                    collected.append(item)
+                    pending.append(item)
+                    while len(pending) >= chunk_size:
+                        if self._cancel_requested(job_id):
+                            finish_cancelled()
+                            return
+                        chunk = pending[:chunk_size]
+                        pending = pending[chunk_size:]
+                        flush_chunk(chunk)
+                queued_note = (
+                    f", {len(queued_job_ids)} download job(s) queued" if queued_job_ids else ""
+                )
                 with db.connect(self.db_path) as conn:
                     conn.execute(
-                        "UPDATE jobs SET total = ?, completed = ?, message = ?, updated_at = ? "
-                        "WHERE id = ?",
+                        "UPDATE jobs SET total = ?, completed = ?, failed = 0, message = ?, "
+                        "updated_at = ? WHERE id = ?",
                         (
                             limit,
                             len(collected),
-                            f"Collecting search result IDs ({len(collected)} / {limit}, page {page})…",
+                            f"Collecting search result IDs ({len(collected)} / {limit}"
+                            f"{queued_note}, page {page})…",
                             db.utcnow(),
                             job_id,
                         ),
@@ -390,18 +445,31 @@ class DownloadManager:
         except AO3Error as exc:
             with db.connect(self.db_path) as conn:
                 conn.execute(
-                    "UPDATE jobs SET status = 'failed', error = ?, message = NULL, updated_at = ? "
-                    "WHERE id = ?",
-                    (str(exc), db.utcnow(), job_id),
+                    "UPDATE jobs SET status = 'failed', error = ?, message = NULL, total = ?, "
+                    "completed = ?, updated_at = ? WHERE id = ?",
+                    (
+                        f"{exc} (after collecting {len(collected)} work ID(s), queueing "
+                        f"{len(queued_job_ids)} download job(s))",
+                        len(collected),
+                        len(collected),
+                        db.utcnow(),
+                        job_id,
+                    ),
                 )
             return
         except Exception as exc:  # pragma: no cover - defensive
             logger.exception("Bulk ID collection failed")
             with db.connect(self.db_path) as conn:
                 conn.execute(
-                    "UPDATE jobs SET status = 'failed', error = ?, message = NULL, updated_at = ? "
-                    "WHERE id = ?",
-                    (f"Search failed: {exc}", db.utcnow(), job_id),
+                    "UPDATE jobs SET status = 'failed', error = ?, message = NULL, total = ?, "
+                    "completed = ?, updated_at = ? WHERE id = ?",
+                    (
+                        f"Search failed: {exc}",
+                        len(collected),
+                        len(collected),
+                        db.utcnow(),
+                        job_id,
+                    ),
                 )
             return
 
@@ -415,54 +483,20 @@ class DownloadManager:
             return
 
         if self._cancel_requested(job_id):
-            with db.connect(self.db_path) as conn:
-                conn.execute(
-                    "UPDATE jobs SET status = 'cancelled', total = ?, completed = ?, message = ?, "
-                    "error = NULL, updated_at = ? WHERE id = ?",
-                    (
-                        len(collected),
-                        len(collected),
-                        f"Collected {len(collected)} work ID(s); cancelled before queueing downloads.",
-                        db.utcnow(),
-                        job_id,
-                    ),
-                )
+            finish_cancelled()
             return
+        if pending:
+            flush_chunk(pending)
 
-        chunk_size = max(1, self.settings.bulk_max)
-        chunks = [collected[i : i + chunk_size] for i in range(0, len(collected), chunk_size)]
-        queued_job_ids: list[int] = []
-        total_chunks = len(chunks)
-        for idx, chunk in enumerate(chunks):
-            if self._cancel_requested(job_id):
-                break
-            ids = [wid for wid, _title in chunk]
-            titles = {str(wid): title for wid, title in chunk if title}
-            meta = {
-                "source": "bulk",
-                "collector_job_id": job_id,
-                "chunk_index": idx + 1,
-                "chunk_total": total_chunks,
-                "results_start": offset + idx * chunk_size + 1,
-                "results_end": offset + idx * chunk_size + len(chunk),
-            }
-            created = self.submit_download(ids, formats, titles, meta=meta)
-            if created and created.get("id"):
-                queued_job_ids.append(int(created["id"]))
-
-        cancelled = self._cancel_requested(job_id) and len(queued_job_ids) < total_chunks
         with db.connect(self.db_path) as conn:
             conn.execute(
-                "UPDATE jobs SET status = ?, total = ?, completed = ?, failed = 0, message = ?, "
-                "error = NULL, payload = ?, updated_at = ? WHERE id = ?",
+                "UPDATE jobs SET status = 'completed', total = ?, completed = ?, failed = 0, "
+                "message = ?, error = NULL, payload = ?, updated_at = ? WHERE id = ?",
                 (
-                    "cancelled" if cancelled else "completed",
                     len(collected),
                     len(collected),
-                    (
-                        f"Collected {len(collected)} work ID(s); queued {len(queued_job_ids)} of "
-                        f"{total_chunks} download job(s)."
-                    ),
+                    f"Collected {len(collected)} work ID(s); queued {len(queued_job_ids)} "
+                    f"download job(s).",
                     db.json_dumps(
                         {
                             **payload,
@@ -592,6 +626,12 @@ class DownloadManager:
 
     # ------------------------------------------------------------- work logic
     def _download_one(
+        self, work_id: int, formats: list[str] | None, prefetched: dict | None = None
+    ) -> dict:
+        with self._locked_work(work_id):
+            return self._download_one_locked(work_id, formats, prefetched)
+
+    def _download_one_locked(
         self, work_id: int, formats: list[str] | None, prefetched: dict | None = None
     ) -> dict:
         requested = _normalize_formats(formats)

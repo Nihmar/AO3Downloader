@@ -31,6 +31,8 @@ The UI is responsive (desktop and mobile) with dark and light themes.
     AO3 work IDs, then queue download jobs **by those exact IDs** in chunks of
     `AO3_BULK_MAX` (default 200 works), so the batch stays stable even if search
     results change while it runs
+  - Each ID chunk is queued as soon as it is collected, and the default two
+    job workers let ID collection and download jobs run concurrently
   - Background queue with progress, per-work status, cancellation, history, and
     on-demand work lists
 - **Library manager**
@@ -84,8 +86,9 @@ Set environment variables before running (all optional):
 | `AO3_DATA_DIR` | `~/.local/share/ao3downloader` (or `$XDG_DATA_HOME/ao3downloader`) | SQLite DB and downloads live here |
 | `AO3_HOST` | `0.0.0.0` | Listen address (set `127.0.0.1` for localhost only) |
 | `AO3_PORT` | `8000` | Listen port |
-| `AO3_MIN_INTERVAL` | `5.0` | Minimum seconds between AO3 requests |
-| `AO3_CONCURRENCY` | `2` | Parallel work downloads |
+| `AO3_MIN_INTERVAL` | `5.0` | Minimum seconds between AO3 requests (global across all workers) |
+| `AO3_JOB_WORKERS` | `2` | Background jobs processed simultaneously (collector + download jobs overlap when ≥ 2) |
+| `AO3_CONCURRENCY` | `2` | Works downloaded in parallel inside each download job |
 | `AO3_TIMEOUT` | `40.0` | HTTP timeout in seconds |
 | `AO3_RETRIES` | `2` | Retries for rate limits/transient errors |
 | `AO3_BULK_LIMIT` | `50` | Default works per bulk request in the modal |
@@ -150,13 +153,26 @@ File and folder names are sanitized. Multi-author works appear as
   download jobs by exact ID in chunks of `AO3_BULK_MAX` works (for example, all
   4,000 results become one collection job followed by 20 download jobs of 200).
   Use the result range to resume or split larger collections manually.
+- **ID collection and downloads overlap:** when `AO3_JOB_WORKERS` is at least 2
+  (the default), the collector posts download jobs as chunks fill and another
+  worker starts downloading while collection continues. A collector occupies
+  one job worker until it finishes; set `AO3_JOB_WORKERS=1` if you want strictly
+  sequential jobs.
+- **Increasing parallelism:** effective simultaneous work slots are roughly
+  `AO3_JOB_WORKERS × AO3_CONCURRENCY` (default `2 × 2 = 4`), plus the collector
+  in its own worker. Example for a faster machine:
+  `AO3_JOB_WORKERS=4 AO3_CONCURRENCY=4 AO3_MIN_INTERVAL=2 uv run ao3downloader`.
+  Note that all HTTP requests share one global limiter, so `AO3_MIN_INTERVAL`
+  caps the total request rate regardless of worker count. Higher workers help
+  overlap parsing/disk I/O and keep jobs busy; lowering the interval raises the
+  request rate and the risk of AO3 429/bot challenges.
 - **Time and rate limits for large batches:** with the default 5-second request
-  spacing, collecting 4,000 result IDs takes ~17 minutes (200 search pages), and
-  each work then needs at least two AO3 requests (work page + file), so expect
-  roughly 10 seconds per work (~11 hours for 4,000 works). Jobs run one after
-  another and can be cancelled in the Queue. You can lower
-  `AO3_MIN_INTERVAL` (e.g. `2`) for faster downloads, but AO3 may rate limit or
-  challenge your connection; keep it polite.
+  spacing, collecting 4,000 result IDs takes ~17 minutes (200 search pages) and
+  downloads begin after the first 200 IDs are collected; each work needs at
+  least two AO3 requests (work page + file), so expect roughly 10 seconds per
+  work overall (~11 hours for 4,000 works). Jobs can be cancelled in the Queue.
+  You can lower `AO3_MIN_INTERVAL` (e.g. `2`) for faster downloads, but AO3 may
+  rate limit or challenge your connection; keep it polite.
 - **Restricted works:** log in under Settings (or import a session cookie) and
   then retry the work or download.
 - **Session cookies:** stored in `library.db` on your machine; use Log out to

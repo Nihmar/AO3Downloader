@@ -1919,7 +1919,7 @@ function openBulkDownloadModal() {
         ${total ? `<button type="button" class="btn btn-sm" data-bulk-all>${esc(allLabel)}</button>` : ''}
         <span class="hint" data-bulk-summary></span>
       </div>
-      <p class="hint" style="margin-top:8px">The selected range is scraped <strong>once</strong> to collect the AO3 work IDs, so the batch stays stable even if search results change. Those IDs are then queued as separate background download jobs of up to ${fmtNum(chunkSize)} works each (up to ${fmtNum(collectMax)} results per bulk request). AO3 is rate-limited politely; large batches can be followed or cancelled in the Queue.</p>
+      <p class="hint" style="margin-top:8px">The selected range is scraped <strong>once</strong> to collect the AO3 work IDs, so the batch stays stable even if search results change. Each chunk of up to ${fmtNum(chunkSize)} IDs is queued as its own download job as soon as it is collected, so downloads can start while collection is still running (up to ${fmtNum(collectMax)} results per bulk request). AO3 is rate-limited politely; large batches can be followed or cancelled in the Queue.</p>
       <p class="field-label" style="margin-top:14px">Formats</p>
       ${formatGridHtml({ formats, selected: ['html'] })}
       <div class="modal-note error hidden" data-modal-error style="margin-top:12px"></div>`,
@@ -2646,7 +2646,10 @@ function queueJobHtml(job) {
   if (job.kind === 'bulk' && job.payload) {
     const offset = Number(job.payload.offset || 0);
     const limit = Number(job.payload.limit || 0);
-    if (limit > 0) titleSuffix = ` (collecting results ${offset + 1}–${offset + limit})`;
+    if (limit > 0) {
+      const range = `results ${fmtNum(offset + 1)}–${fmtNum(offset + limit)}`;
+      titleSuffix = isActiveJob(job) ? ` (collecting ${range})` : ` (${range})`;
+    }
   } else if (job.kind === 'download' && job.payload && job.payload.source === 'bulk') {
     const start = Number(job.payload.results_start || 0);
     const end = Number(job.payload.results_end || 0);
@@ -2848,9 +2851,12 @@ function renderSettingsView(root) {
               <div class="info-row"><dt>Version</dt><dd>${esc(meta.version)}</dd></div>
               <div class="info-row"><dt>Data directory</dt><dd class="mono">${esc(meta.data_dir)}</dd></div>
               <div class="info-row"><dt>Downloads folder</dt><dd class="mono">${esc(meta.downloads_dir)}</dd></div>
-              <div class="info-row"><dt>Parallel downloads</dt><dd>${esc(meta.concurrency)}</dd></div>
+              <div class="info-row"><dt>Parallel jobs</dt><dd>${esc(meta.job_workers)}</dd></div>
+              <div class="info-row"><dt>Parallel works per job</dt><dd>${esc(meta.concurrency)}</dd></div>
+              <div class="info-row"><dt>Max parallel work slots</dt><dd>${esc(meta.job_workers * meta.concurrency)}</dd></div>
               <div class="info-row"><dt>AO3 request spacing</dt><dd>${esc(meta.min_interval)}s</dd></div>
-              <div class="info-row"><dt>Bulk default / max</dt><dd>${esc(meta.bulk_limit)} / ${esc(meta.bulk_max)} works</dd></div>
+              <div class="info-row"><dt>Bulk default / max per job</dt><dd>${esc(meta.bulk_limit)} / ${esc(meta.bulk_max)} works</dd></div>
+              <div class="info-row"><dt>Bulk collect max</dt><dd>${fmtNum(meta.bulk_collect_max)} results</dd></div>
             </dl>
             <p class="hint" style="margin-top:12px">All files and the SQLite database stay in your data directory. Configure these with <span class="mono">AO3_DATA_DIR</span>, <span class="mono">AO3_CONCURRENCY</span>, etc.</p>
           </section>

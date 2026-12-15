@@ -180,6 +180,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "bulk_max": settings.bulk_max,
                 "bulk_collect_max": settings.bulk_collect_max,
                 "concurrency": settings.concurrency,
+                "job_workers": settings.job_workers,
                 "min_interval": settings.min_interval,
                 "default_formats": ["html"],
             }

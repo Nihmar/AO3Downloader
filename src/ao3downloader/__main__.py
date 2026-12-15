@@ -60,6 +60,11 @@ def main() -> None:
     app = create_app(settings)
     _print_urls(settings)
     print(f"Data directory: {settings.data_dir}", flush=True)
+    print(
+        f"Workers: {settings.job_workers} parallel jobs × {settings.concurrency} works/job · "
+        f"{settings.min_interval}s between AO3 requests",
+        flush=True,
+    )
     uvicorn.run(app, host=settings.host, port=settings.port, log_level="info")
 
 
