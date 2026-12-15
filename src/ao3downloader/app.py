@@ -126,6 +126,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI):
         yield
         manager.stop()
+        client.close()
 
     app = FastAPI(title="AO3Downloader", version=__version__, lifespan=lifespan)
     app.state.settings = settings

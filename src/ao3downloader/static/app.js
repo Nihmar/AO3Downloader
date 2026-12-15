@@ -28,8 +28,8 @@ const FORMAT_DESCRIPTIONS = {
 };
 
 const LIBRARY_SORT_COLUMNS = [
-  { value: '_score', label: 'Recently updated' },
-  { value: 'downloaded_at', label: 'Recently downloaded' },
+  { value: '_score', label: 'Last updated' },
+  { value: 'downloaded_at', label: 'Last downloaded' },
   { value: 'title_to_sort_on', label: 'Title' },
   { value: 'authors_to_sort_on', label: 'Author' },
   { value: 'fandom', label: 'Fandom' },
@@ -528,6 +528,8 @@ class TokenInput {
 
     this.wrap = document.createElement('div');
     this.wrap.className = 'token-field';
+    this.wrap.dataset.tokenField = field;
+    this.wrap.dataset.tokenKind = kind;
     this.box = document.createElement('div');
     this.box.className = 'token-wrap';
     this.input = document.createElement('input');
@@ -568,6 +570,7 @@ class TokenInput {
   }
 
   renderChips() {
+    if (this.input.parentNode !== this.box) this.box.appendChild(this.input);
     this.box.querySelectorAll('.chip').forEach((chip) => chip.remove());
     for (const value of this.values) {
       const chip = document.createElement('span');
@@ -638,6 +641,7 @@ class TokenInput {
 
   renderSuggestions() {
     this.suggest.innerHTML = '';
+    if (this.input.parentNode !== this.box) this.box.appendChild(this.input);
     if (!this.suggestions.length) {
       if (this.input.value.trim() && this.source === 'library') {
         const empty = document.createElement('div');
@@ -1353,7 +1357,7 @@ function libraryWorkCard(work) {
             <button type="button" class="btn btn-sm" data-action="open-library-work" data-work-id="${work.id}">Details</button>
             <button type="button" class="btn btn-sm" data-action="more-formats" data-work-id="${work.id}">Add format</button>
             <button type="button" class="btn btn-sm" data-action="update-work" data-work-id="${work.id}">${ICONS.refresh} Update</button>
-            <button type="button" class="btn btn-sm btn-danger" data-action="delete-work" data-work-id="${work.id}">${ICONS.trash}</button>
+            <button type="button" class="btn btn-sm btn-danger" data-action="delete-work" data-work-id="${work.id}" title="Delete work" aria-label="Delete ${esc(work.title)}">${ICONS.trash}</button>
           </div>
         </div>
       </div>
@@ -1757,6 +1761,10 @@ function openDownloadModal(workId, title) {
     }
     const authors = (work.authors || []).join(', ') || 'Anonymous';
     const fandoms = (work.fandoms || []).join(', ');
+    const titleEl = modal.modalEl.querySelector('.modal-title');
+    if (titleEl) titleEl.textContent = work.title || title || `Work ${workId}`;
+    const subtitleEl = modal.modalEl.querySelector('.modal-subtitle');
+    if (subtitleEl) subtitleEl.textContent = authors;
     modal.body.innerHTML = `
       <div class="modal-note success">
         <strong>${esc(work.title || title || `Work ${workId}`)}</strong><br />

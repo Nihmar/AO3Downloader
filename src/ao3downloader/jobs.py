@@ -579,8 +579,9 @@ class DownloadManager:
 
         stored_ts = existing.get("ao3_updated_at")
         new_ts = work_meta.get("ao3_updated_at")
-        content_changed = bool(new_ts is not None and stored_ts is not None and new_ts != stored_ts)
+        content_changed = bool(new_ts is not None and stored_ts != new_ts)
         chapter_changed = existing.get("chapters_current") != work_meta.get("chapters_current")
+        date_changed = existing.get("updated_at") != work_meta.get("updated_at")
         missing_files = False
         for file in existing.get("files", []):
             try:
@@ -589,7 +590,13 @@ class DownloadManager:
                     missing_files = True
             except ValueError:
                 missing_files = True
-        if not force and not content_changed and not chapter_changed and not missing_files:
+        if (
+            not force
+            and not content_changed
+            and not chapter_changed
+            and not date_changed
+            and not missing_files
+        ):
             with db.connect(self.db_path) as conn:
                 store.upsert_work(conn, work_meta, folder=existing.get("folder"))
             return {"status": "skipped", "files": [], "warnings": []}

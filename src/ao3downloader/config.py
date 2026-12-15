@@ -39,7 +39,7 @@ class Settings:
     data_dir: Path
     host: str = "127.0.0.1"
     port: int = 8000
-    min_interval: float = 1.0
+    min_interval: float = 5.0
     timeout: float = 40.0
     retries: int = 2
     concurrency: int = 2
@@ -63,7 +63,7 @@ class Settings:
             data_dir=data_dir,
             host=_env("AO3_HOST", "127.0.0.1"),
             port=_env_int("AO3_PORT", 8000),
-            min_interval=_env_float("AO3_MIN_INTERVAL", 1.0),
+            min_interval=_env_float("AO3_MIN_INTERVAL", 5.0),
             timeout=_env_float("AO3_TIMEOUT", 40.0),
             retries=_env_int("AO3_RETRIES", 2),
             concurrency=max(1, _env_int("AO3_CONCURRENCY", 2)),
