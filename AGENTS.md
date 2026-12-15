@@ -11,8 +11,8 @@ Stack:
 
 - Python 3.12+ (`uv sync`, `uv run ...`, `uv run pytest`, `uv run ruff ...`)
 - FastAPI + Uvicorn backend, SQLite (stdlib `sqlite3`), in-process job runner
-- `httpx` (HTTP/2) + BeautifulSoup for all AO3 access, isolated in
-  `src/ao3downloader/ao3/`
+- `curl_cffi` (browser impersonation) + BeautifulSoup for all AO3 access,
+  isolated in `src/ao3downloader/ao3/`
 - Vanilla JS/CSS SPA in `src/ao3downloader/static/` (no Node build step)
 
 ## Non-negotiable constraints
@@ -40,7 +40,7 @@ src/ao3downloader/
   db.py              SQLite schema/connection helpers
   jobs.py            DownloadManager queue, job items, cancellation, updates
   ao3/
-    client.py        httpx AO3 client (search/fetch/login/autocomplete/download)
+    client.py        curl_cffi AO3 client (search/fetch/login/autocomplete/download)
     parsers.py       BeautifulSoup parsers for AO3 search and work pages
     filters.py       AO3 filter model, URL builder/parser, tag IDs, metadata
     errors.py        typed AO3 errors mapped to HTTP statuses
@@ -53,7 +53,7 @@ src/ao3downloader/
 tests/
   fixtures/          minimal AO3 HTML fixtures
   test_ao3.py        filters + parsers
-  test_client.py     httpx client with MockTransport
+  test_client.py     AO3 client against a local mock HTTP server
   test_library.py    store/filter/path tests
   test_app.py        API + job flow with fake AO3 client
 ```
@@ -77,8 +77,10 @@ tests/
 
 ## Notes / known trade-offs
 
-- The AO3 HTTP client is intentionally custom (`httpx` + BeautifulSoup) rather
-  than using `ao3-api`/`ao3downloader`/FanFicFare; see README "How it works".
+- The AO3 HTTP client is intentionally custom (`curl_cffi` + BeautifulSoup)
+  rather than using `ao3-api`/`ao3downloader`/FanFicFare; see README "How it
+  works". `curl_cffi` impersonates a browser so AO3 bot protection is less
+  likely to return 429.
 - AO3 currently exposes only the formats listed on each work's download menu;
   the app always offers HTML (with full-work-page fallback) and whatever else
   AO3 lists for that work.

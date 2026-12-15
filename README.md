@@ -107,8 +107,8 @@ File and folder names are sanitized. Multi-author works appear as
 - **Backend:** FastAPI + Uvicorn. SQLite stores works, normalized tags, files,
   jobs, presets, settings (including AO3 session cookies), with downloads and
   background jobs managed in-process.
-- **AO3 client:** `src/ao3downloader/ao3/` uses `httpx` (HTTP/2) and
-  BeautifulSoup. It builds AO3 search URLs directly from the filter object,
+- **AO3 client:** `src/ao3downloader/ao3/` uses `curl_cffi` with browser
+  impersonation (to work reliably with AO3's bot protection) and BeautifulSoup. It builds AO3 search URLs directly from the filter object,
   parses AO3 result/work HTML, uses AO3's tag autocomplete endpoints, logs in
   with the AO3 login form, and streams official download links.
 - **Why not a third-party AO3 package?** Ready-made Python packages were

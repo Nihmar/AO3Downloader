@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
-import httpx
 from bs4 import BeautifulSoup
+from curl_cffi import requests as curl_requests
 
 from ..config import Settings
 from .errors import (
@@ -23,6 +25,8 @@ from .filters import build_search_url, normalize_filters
 from .parsers import parse_search_page, parse_username, parse_work_page, text_of
 
 logger = logging.getLogger(__name__)
+
+_NETWORK_ERRORS = (curl_requests.errors.RequestsError, curl_requests.errors.CurlError)
 
 
 class RateLimiter:
@@ -45,37 +49,23 @@ class RateLimiter:
 class AO3Client:
     """Synchronous AO3 client used by the web server.
 
-    Uses httpx (HTTP/2, browser-like headers), AO3's own search URL parameters
-    and official download links so the full work-search filter set, cookie
-    login, and streaming downloads work consistently. We keep the AO3 access
-    isolated here instead of using a third-party scraper wrapper because the
-    available packages do not cover all search filters or current markup.
+    Uses curl_cffi with browser impersonation so AO3's bot protection is less
+    likely to reject requests, and talks to AO3's own search URLs and official
+    download links so the full work-search filter set, cookie login, and
+    streaming downloads work consistently. AO3 access is isolated here.
     """
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.base_url = settings.ao3_base_url.rstrip("/")
-        self.host = "archiveofourown.org"
-        headers = {
+        parsed = urlsplit(self.base_url)
+        self.host = (parsed.hostname or "archiveofourown.org").lower()
+        self.base_headers = {
             "User-Agent": settings.user_agent,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "en-US,en;q=0.9",
         }
-        timeout = httpx.Timeout(settings.timeout, connect=min(15.0, settings.timeout))
-        try:
-            self.http = httpx.Client(
-                http2=True,
-                headers=headers,
-                timeout=timeout,
-                follow_redirects=True,
-            )
-        except ImportError:  # pragma: no cover - h2 is a normal dependency
-            self.http = httpx.Client(
-                http2=False,
-                headers=headers,
-                timeout=timeout,
-                follow_redirects=True,
-            )
+        self.http = curl_requests.Session(impersonate="chrome")
         self.limiter = RateLimiter(settings.min_interval)
         self.username: str | None = None
         self._autocomplete_cache: dict[tuple[str, str], tuple[float, list[str]]] = {}
@@ -86,6 +76,12 @@ class AO3Client:
             self.http.close()
         except Exception:  # pragma: no cover
             pass
+
+    def _headers(self, extra: dict | None = None) -> dict:
+        headers = dict(self.base_headers)
+        if extra:
+            headers.update(extra)
+        return headers
 
     # ------------------------------------------------------------------ HTTP
     def _retry_delay(
@@ -111,7 +107,7 @@ class AO3Client:
         data: dict | None = None,
         headers: dict | None = None,
         allow_redirects: bool = True,
-    ) -> httpx.Response:
+    ) -> curl_requests.Response:
         attempts = max(0, self.settings.retries) + 1
         last_error: Exception | None = None
         for attempt in range(attempts):
@@ -122,10 +118,11 @@ class AO3Client:
                     url,
                     params=params,
                     data=data,
-                    headers=headers,
-                    follow_redirects=allow_redirects,
+                    headers=self._headers(headers),
+                    timeout=self.settings.timeout,
+                    allow_redirects=allow_redirects,
                 )
-            except (httpx.TimeoutException, httpx.TransportError) as exc:
+            except _NETWORK_ERRORS as exc:
                 last_error = exc
                 if attempt < attempts - 1:
                     time.sleep(self._retry_delay(attempt))
@@ -143,7 +140,8 @@ class AO3Client:
                     continue
                 response.close()
                 raise AO3RateLimited(
-                    "AO3 is rate-limiting requests (HTTP 429). Wait a bit before retrying."
+                    "AO3 is rate-limiting requests (HTTP 429). Wait a bit before retrying; "
+                    "this can also happen when AO3's bot protection is active on your connection."
                 )
             if response.status_code in {500, 502, 503, 504}:
                 code = response.status_code
@@ -162,7 +160,7 @@ class AO3Client:
             return response
         raise AO3Unavailable("Could not reach AO3.") from last_error
 
-    def _get_html(self, url: str, params: dict | None = None) -> httpx.Response:
+    def _get_html(self, url: str, params: dict | None = None) -> curl_requests.Response:
         response = self._request("GET", url, params=params)
         if response.status_code == 404:
             raise WorkNotFoundError("The requested AO3 page was not found (HTTP 404).")
@@ -185,7 +183,12 @@ class AO3Client:
         cookies = []
         for cookie in self.http.cookies.jar:
             domain = (cookie.domain or "").lower().lstrip(".")
-            if domain and self.host not in domain and "ao3.org" not in domain:
+            if (
+                domain
+                and self.host not in domain
+                and not domain.endswith(self.host)
+                and "ao3.org" not in domain
+            ):
                 continue
             cookies.append(
                 {
@@ -197,6 +200,16 @@ class AO3Client:
             )
         return cookies
 
+    def _cookie_domain(self) -> str:
+        try:
+            ipaddress.ip_address(self.host)
+            return self.host
+        except ValueError:
+            pass
+        if self.host == "localhost" or "." not in self.host:
+            return self.host
+        return f".{self.host}"
+
     def load_cookies(self, cookies: list[dict] | None) -> None:
         if not cookies:
             return
@@ -205,8 +218,8 @@ class AO3Client:
             if not name:
                 continue
             domain = (cookie.get("domain") or self.host).lstrip(".")
-            if self.host in domain or self.host.endswith(domain):
-                domain = f".{self.host}"
+            if self.host in domain or domain.endswith(self.host):
+                domain = self._cookie_domain()
             self.http.cookies.set(
                 name,
                 cookie.get("value") or "",
@@ -385,78 +398,87 @@ class AO3Client:
         destination.parent.mkdir(parents=True, exist_ok=True)
         part_path = destination.with_name(destination.name + ".part")
         attempts = max(0, self.settings.retries) + 1
-        headers = {"Referer": referer or f"{self.base_url}/"}
+        headers = self._headers({"Referer": referer or f"{self.base_url}/"})
 
         for attempt in range(attempts):
             self.limiter.wait()
-            retry_status: int | None = None
-            retry_after: str | None = None
+            response = None
             try:
-                with self.http.stream("GET", url, headers=headers) as response:
-                    status = response.status_code
-                    if status == 429 or status in {500, 502, 503, 504}:
-                        retry_status = status
-                        retry_after = response.headers.get("Retry-After")
-                    elif status in {401, 403}:
-                        raise LoginRequiredError(
-                            "AO3 requires a logged-in session to download this work."
-                        )
-                    elif status == 404:
-                        raise DownloadError("AO3 returned 404 for this download link.")
-                    elif status >= 400:
-                        raise DownloadError(f"AO3 download failed with HTTP {status}.")
-                    elif "/users/login" in str(response.url):
-                        raise LoginRequiredError("Your AO3 session is not logged in.")
-                    else:
-                        content_type = (response.headers.get("Content-Type") or "").lower()
-                        is_html = "text/html" in content_type or "application/xhtml" in content_type
-                        if is_html:
-                            iterator = response.iter_bytes(chunk_size=65536)
-                            first_chunk = b""
-                            for chunk in iterator:
-                                if chunk:
-                                    first_chunk = chunk
-                                    break
-                            preview = first_chunk[:6000].decode("utf-8", errors="ignore").lower()
-                            if "this work is only available to registered users" in preview or (
-                                "users/login" in preview
-                                and "<title>" in preview
-                                and "log in" in preview
-                            ):
-                                raise LoginRequiredError(
-                                    "This work is restricted to logged-in AO3 users. "
-                                    "Log in to AO3 first."
-                                )
-                            if fmt != "html":
-                                raise DownloadError(
-                                    f"AO3 returned an HTML page instead of a {fmt.upper()} file. "
-                                    "The work may be restricted or unavailable in that format."
-                                )
-                            chunks = _chain_first(first_chunk, iterator)
-                        else:
-                            chunks = response.iter_bytes(chunk_size=65536)
+                response = self.http.get(
+                    url,
+                    headers=headers,
+                    timeout=self.settings.timeout,
+                    stream=True,
+                )
+                status = response.status_code
+                if status in {401, 403}:
+                    raise LoginRequiredError(
+                        "AO3 requires a logged-in session to download this work."
+                    )
+                if status == 404:
+                    raise DownloadError("AO3 returned 404 for this download link.")
+                if status >= 400 and status not in {429, 500, 502, 503, 504}:
+                    raise DownloadError(f"AO3 download failed with HTTP {status}.")
+                if status in {429, 500, 502, 503, 504}:
+                    retry_after = response.headers.get("Retry-After")
+                    response.close()
+                    response = None
+                    if attempt < attempts - 1:
+                        time.sleep(self._retry_delay(attempt, status, retry_after))
+                        continue
+                    if status == 429:
+                        raise AO3RateLimited("AO3 rate-limited the download (HTTP 429).")
+                    raise AO3Unavailable(f"AO3 download failed with HTTP {status}.")
+                if "/users/login" in str(response.url):
+                    raise LoginRequiredError("Your AO3 session is not logged in.")
 
-                        size = 0
-                        try:
-                            with open(part_path, "wb") as handle:
-                                for chunk in chunks:
-                                    if chunk:
-                                        handle.write(chunk)
-                                        size += len(chunk)
-                        except OSError as exc:
-                            part_path.unlink(missing_ok=True)
-                            raise DownloadError(
-                                f"Could not write the downloaded file: {exc}"
-                            ) from exc
-                        if size == 0:
-                            part_path.unlink(missing_ok=True)
-                            if attempt < attempts - 1:
-                                time.sleep(self._retry_delay(attempt, status))
-                                continue
-                            raise DownloadError("AO3 returned an empty file.")
-                        os.replace(part_path, destination)
-                        return size
-            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                content_type = (response.headers.get("Content-Type") or "").lower()
+                is_html = "text/html" in content_type or "application/xhtml" in content_type
+                if is_html:
+                    iterator = response.iter_content()
+                    first_chunk = b""
+                    for chunk in iterator:
+                        if chunk:
+                            first_chunk = chunk
+                            break
+                    preview = first_chunk[:6000].decode("utf-8", errors="ignore").lower()
+                    if "this work is only available to registered users" in preview or (
+                        "users/login" in preview and "<title>" in preview and "log in" in preview
+                    ):
+                        raise LoginRequiredError(
+                            "This work is restricted to logged-in AO3 users. Log in to AO3 first."
+                        )
+                    if fmt != "html":
+                        raise DownloadError(
+                            f"AO3 returned an HTML page instead of a {fmt.upper()} file. "
+                            "The work may be restricted or unavailable in that format."
+                        )
+                    chunks = _chain_first(first_chunk, iterator)
+                else:
+                    chunks = response.iter_content()
+
+                size = 0
+                try:
+                    with open(part_path, "wb") as handle:
+                        for chunk in chunks:
+                            if chunk:
+                                handle.write(chunk)
+                                size += len(chunk)
+                except OSError as exc:
+                    part_path.unlink(missing_ok=True)
+                    raise DownloadError(f"Could not write the downloaded file: {exc}") from exc
+                if size == 0:
+                    part_path.unlink(missing_ok=True)
+                    if attempt < attempts - 1:
+                        time.sleep(self._retry_delay(attempt, status))
+                        continue
+                    raise DownloadError("AO3 returned an empty file.")
+                os.replace(part_path, destination)
+                return size
+            except (LoginRequiredError, DownloadError, AO3RateLimited, AO3Unavailable):
+                part_path.unlink(missing_ok=True)
+                raise
+            except _NETWORK_ERRORS as exc:
                 part_path.unlink(missing_ok=True)
                 if attempt < attempts - 1:
                     time.sleep(self._retry_delay(attempt))
@@ -464,14 +486,9 @@ class AO3Client:
                 raise DownloadError(
                     "AO3 did not respond while downloading the file. Try again later."
                 ) from exc
-
-            if retry_status is not None:
-                if attempt < attempts - 1:
-                    time.sleep(self._retry_delay(attempt, retry_status, retry_after))
-                    continue
-                if retry_status == 429:
-                    raise AO3RateLimited("AO3 rate-limited the download (HTTP 429).")
-                raise AO3Unavailable(f"AO3 download failed with HTTP {retry_status}.")
+            finally:
+                if response is not None:
+                    response.close()
         raise DownloadError("Could not download the file from AO3.")
 
     def download_html_fallback(self, work_id: int, destination: Path) -> int:
