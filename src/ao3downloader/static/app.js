@@ -1883,11 +1883,12 @@ function openBulkDownloadModal() {
   const formats = state.meta.formats;
   const total = Number.isFinite(s.total) && s.total > 0 ? s.total : 0;
   const chunkSize = Math.max(1, state.meta.bulk_max || 200);
+  const collectMax = Math.max(chunkSize, state.meta.bulk_collect_max || 10000);
   const defaultStart = 1;
   const defaultCount = Math.max(1, Math.min(
     total ? total : (state.meta.bulk_limit || 50),
     state.meta.bulk_limit || 50,
-    chunkSize,
+    collectMax,
   ));
   const filterNote = activeCount
     ? `<div class="modal-note success">Using the current search filters (${activeCount} active filter${activeCount === 1 ? '' : 's'}). Results are fetched from AO3 in their current sort order.</div>`
@@ -1895,9 +1896,12 @@ function openBulkDownloadModal() {
   const totalNote = total
     ? `The current search has <strong>${fmtNum(total)}</strong> result${total === 1 ? '' : 's'}.`
     : '';
+  const allLabel = total > collectMax
+    ? `Use first ${fmtNum(collectMax)} results`
+    : `Use all ${fmtNum(total)} results`;
   const modal = openModal({
     title: 'Download results from search',
-    subtitle: `Up to ${fmtNum(chunkSize)} works per background job · larger requests are split automatically`,
+    subtitle: `Collect work IDs once, then queue download jobs of up to ${fmtNum(chunkSize)} works`,
     bodyHtml: `
       ${filterNote}
       ${totalNote ? `<p class="hint" style="margin-bottom:10px">${totalNote}</p>` : ''}
@@ -1908,19 +1912,19 @@ function openBulkDownloadModal() {
         </div>
         <div class="field">
           <label for="bulk-limit-input">How many results</label>
-          <input class="input" id="bulk-limit-input" type="number" min="1" ${total ? `max="${total}"` : ''} value="${defaultCount}" />
+          <input class="input" id="bulk-limit-input" type="number" min="1" max="${collectMax}" value="${defaultCount}" />
         </div>
       </div>
       <div class="form-row" style="margin-top:8px;align-items:center">
-        ${total ? `<button type="button" class="btn btn-sm" data-bulk-all>Use all ${fmtNum(total)} results</button>` : ''}
+        ${total ? `<button type="button" class="btn btn-sm" data-bulk-all>${esc(allLabel)}</button>` : ''}
         <span class="hint" data-bulk-summary></span>
       </div>
-      <p class="hint" style="margin-top:8px">Requests larger than ${fmtNum(chunkSize)} works become separate background jobs of up to ${fmtNum(chunkSize)} works each. AO3 is rate-limited politely; large batches run in the background and can be followed or cancelled in the Queue.</p>
+      <p class="hint" style="margin-top:8px">The selected range is scraped <strong>once</strong> to collect the AO3 work IDs, so the batch stays stable even if search results change. Those IDs are then queued as separate background download jobs of up to ${fmtNum(chunkSize)} works each (up to ${fmtNum(collectMax)} results per bulk request). AO3 is rate-limited politely; large batches can be followed or cancelled in the Queue.</p>
       <p class="field-label" style="margin-top:14px">Formats</p>
       ${formatGridHtml({ formats, selected: ['html'] })}
       <div class="modal-note error hidden" data-modal-error style="margin-top:12px"></div>`,
     footHtml: `<button type="button" class="btn" data-close>Cancel</button>
-      <button type="button" class="btn btn-primary" data-submit-bulk>${ICONS.download} Start bulk download</button>`,
+      <button type="button" class="btn btn-primary" data-submit-bulk>${ICONS.download} Collect IDs &amp; queue downloads</button>`,
   });
   bindModalCloseButtons(modal);
   const submitBtn = modal.modalEl.querySelector('[data-submit-bulk]');
@@ -1943,7 +1947,8 @@ function openBulkDownloadModal() {
       summaryEl.textContent = 'No results in that range.';
       return;
     }
-    summaryEl.textContent = `Results ${fmtNum(start)}–${fmtNum(start + count - 1)} · ${fmtNum(count)} work${count === 1 ? '' : 's'} · ${jobs} job${jobs === 1 ? '' : 's'}`;
+    const over = count > collectMax ? ` · over the ${fmtNum(collectMax)} limit` : '';
+    summaryEl.textContent = `Results ${fmtNum(start)}–${fmtNum(start + count - 1)} · ${fmtNum(count)} work${count === 1 ? '' : 's'} · ${jobs} download job${jobs === 1 ? '' : 's'} after IDs are collected${over}`;
   };
   offsetInput.addEventListener('input', updateSummary);
   limitInput.addEventListener('input', updateSummary);
@@ -1951,7 +1956,7 @@ function openBulkDownloadModal() {
   if (allBtn) {
     allBtn.addEventListener('click', () => {
       offsetInput.value = '1';
-      limitInput.value = String(total);
+      limitInput.value = String(Math.min(total, collectMax));
       updateSummary();
     });
   }
@@ -1988,43 +1993,32 @@ function openBulkDownloadModal() {
       errorBox.classList.remove('hidden');
       return;
     }
-    const chunks = [];
-    for (let i = 0; i < count; i += chunkSize) {
-      chunks.push({ offset: start - 1 + i, limit: Math.min(chunkSize, count - i) });
+    if (count > collectMax) {
+      errorBox.textContent = `Up to ${fmtNum(collectMax)} results can be collected per bulk request. Choose a smaller range or raise AO3_BULK_COLLECT_MAX.`;
+      errorBox.classList.remove('hidden');
+      return;
     }
+    const jobs = Math.max(1, Math.ceil(count / chunkSize));
     submitBtn.disabled = true;
     errorBox.classList.add('hidden');
-    let created = 0;
     try {
-      for (const chunk of chunks) {
-        await api('/api/downloads/bulk', {
-          method: 'POST',
-          body: {
-            filters,
-            formats: selected,
-            limit: chunk.limit,
-            offset: chunk.offset,
-          },
-        });
-        created += 1;
-      }
+      await api('/api/downloads/bulk', {
+        method: 'POST',
+        body: {
+          filters,
+          formats: selected,
+          limit: count,
+          offset: start - 1,
+        },
+      });
       modal.close();
       const range = `results ${fmtNum(start)}–${fmtNum(start + count - 1)}`;
-      if (created === 1) {
-        toast(`Bulk download queued for ${fmtNum(count)} work${count === 1 ? '' : 's'} (${range}).`, 'success', {
-          action: { label: 'View queue', run: () => navigate('queue') },
-        });
-      } else {
-        toast(`Queued ${created} bulk jobs for ${fmtNum(count)} works (${range}).`, 'success', {
-          action: { label: 'View queue', run: () => navigate('queue') },
-        });
-      }
+      toast(`Collecting ${fmtNum(count)} result ID${count === 1 ? '' : 's'} (${range}); ${jobs} download job${jobs === 1 ? '' : 's'} will be queued.`, 'success', {
+        action: { label: 'View queue', run: () => navigate('queue') },
+      });
       refreshJobs(false);
     } catch (err) {
-      if (created) refreshJobs(false);
-      errorBox.textContent = created
-        ? `Queued ${created} job${created === 1 ? '' : 's'}, then failed: ${err.message}`
-        : err.message;
+      errorBox.textContent = err.message;
       errorBox.classList.remove('hidden');
       submitBtn.disabled = false;
     }
@@ -2652,10 +2646,14 @@ function queueJobHtml(job) {
   if (job.kind === 'bulk' && job.payload) {
     const offset = Number(job.payload.offset || 0);
     const limit = Number(job.payload.limit || 0);
-    if (limit > 0) titleSuffix = ` (results ${offset + 1}–${offset + limit})`;
+    if (limit > 0) titleSuffix = ` (collecting results ${offset + 1}–${offset + limit})`;
+  } else if (job.kind === 'download' && job.payload && job.payload.source === 'bulk') {
+    const start = Number(job.payload.results_start || 0);
+    const end = Number(job.payload.results_end || 0);
+    if (start && end) titleSuffix = ` (results ${start}–${end})`;
   }
   let itemsHtml = '';
-  if (totalWorks > 0 || items.length > 0) {
+  if (job.kind !== 'bulk' && (totalWorks > 0 || items.length > 0)) {
     const count = items.length || totalWorks;
     const body = detail
       ? items.map(jobItemHtml).join('')
@@ -2727,6 +2725,10 @@ function renderQueueList() {
 
 function jobSummaryMessage(job) {
   const label = JOB_KIND_LABELS[job.kind] || 'Job';
+  if (job.kind === 'bulk') {
+    if (job.status === 'completed') return job.message || 'Search result IDs collected; download jobs queued.';
+    if (job.status === 'cancelled') return job.message || 'Bulk ID collection was cancelled.';
+  }
   const failed = job.failed || 0;
   if (job.status === 'completed') {
     return failed
@@ -2757,11 +2759,12 @@ async function refreshJobs(notify = true) {
       const type = job.status === 'completed'
         ? (job.failed ? 'warning' : 'success')
         : job.status === 'partial' ? 'warning' : job.status === 'failed' ? 'error' : 'info';
-      const action = job.kind === 'update' || job.kind === 'download' || job.kind === 'bulk'
-        ? { label: 'Open library', run: () => navigate('library') }
-        : undefined;
+      const isBulkCollector = job.kind === 'bulk';
+      const action = isBulkCollector
+        ? { label: 'View queue', run: () => navigate('queue') }
+        : { label: 'Open library', run: () => navigate('library') };
       toast(jobSummaryMessage(job), type, action ? { action } : {});
-      if (job.kind !== 'update' || job.status === 'completed' || job.status === 'partial') {
+      if (!isBulkCollector && job.status !== 'failed' && job.status !== 'cancelled') {
         libraryNeedsRefresh = true;
       }
     }

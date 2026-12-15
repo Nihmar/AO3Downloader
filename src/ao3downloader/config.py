@@ -45,6 +45,7 @@ class Settings:
     concurrency: int = 2
     bulk_limit: int = 50
     bulk_max: int = 200
+    bulk_collect_max: int = 10000
     user_agent: str = DEFAULT_USER_AGENT
     ao3_base_url: str = "https://archiveofourown.org"
 
@@ -59,6 +60,8 @@ class Settings:
     @classmethod
     def from_env(cls) -> Settings:
         data_dir = Path(_env("AO3_DATA_DIR", str(default_data_dir()))).expanduser()
+        bulk_max = max(1, _env_int("AO3_BULK_MAX", 200))
+        bulk_collect_max = max(bulk_max, _env_int("AO3_BULK_COLLECT_MAX", 10000))
         return cls(
             data_dir=data_dir,
             host=_env("AO3_HOST", "0.0.0.0"),
@@ -68,7 +71,8 @@ class Settings:
             retries=_env_int("AO3_RETRIES", 2),
             concurrency=max(1, _env_int("AO3_CONCURRENCY", 2)),
             bulk_limit=_env_int("AO3_BULK_LIMIT", 50),
-            bulk_max=_env_int("AO3_BULK_MAX", 200),
+            bulk_max=bulk_max,
+            bulk_collect_max=bulk_collect_max,
             user_agent=_env("AO3_USER_AGENT", DEFAULT_USER_AGENT),
             ao3_base_url=_env("AO3_BASE_URL", "https://archiveofourown.org").rstrip("/"),
         )

@@ -27,9 +27,10 @@ The UI is responsive (desktop and mobile) with dark and light themes.
     chapter)
   - Single work download, download selected search results, or bulk download
     any range of results from the current search (e.g. results 1–4,000)
-  - Requests larger than one job (`AO3_BULK_MAX`, default 200 works) are split
-    automatically into separate background jobs, so you can queue thousands at
-    once without raising the per-job limit
+  - Bulk downloads first scrape the selected result range once to collect the
+    AO3 work IDs, then queue download jobs **by those exact IDs** in chunks of
+    `AO3_BULK_MAX` (default 200 works), so the batch stays stable even if search
+    results change while it runs
   - Background queue with progress, per-work status, cancellation, history, and
     on-demand work lists
 - **Library manager**
@@ -88,7 +89,8 @@ Set environment variables before running (all optional):
 | `AO3_TIMEOUT` | `40.0` | HTTP timeout in seconds |
 | `AO3_RETRIES` | `2` | Retries for rate limits/transient errors |
 | `AO3_BULK_LIMIT` | `50` | Default works per bulk request in the modal |
-| `AO3_BULK_MAX` | `200` | Max works per background job; larger requests are split into jobs of this size |
+| `AO3_BULK_MAX` | `200` | Max works per download job; collected IDs are split into download jobs of this size |
+| `AO3_BULK_COLLECT_MAX` | `10000` | Max results that one bulk request can collect IDs for |
 | `AO3_USER_AGENT` | Browser-like UA with app suffix | Override the User-Agent |
 | `AO3_BASE_URL` | `https://archiveofourown.org` | AO3 base URL (for tests/mirrors) |
 
@@ -142,15 +144,19 @@ File and folder names are sanitized. Multi-author works appear as
   or raise `AO3_MIN_INTERVAL` (be polite: AO3 suggests around 12 requests per
   minute maximum).
 - **Downloading more than 200 works:** in the bulk dialog set *Start at result #*
-  and *How many results*, or press *Use all N results*. Any request larger than
-  `AO3_BULK_MAX` is split into background jobs of up to that many works (for
-  example, all 4,000 results become 20 jobs of 200 in the queue).
+  and *How many results*, or press *Use all N results* (up to
+  `AO3_BULK_COLLECT_MAX`, default 10,000 per request). A background collection
+  job scrapes the selected range **once**, records the work IDs, and then queues
+  download jobs by exact ID in chunks of `AO3_BULK_MAX` works (for example, all
+  4,000 results become one collection job followed by 20 download jobs of 200).
+  Use the result range to resume or split larger collections manually.
 - **Time and rate limits for large batches:** with the default 5-second request
-  spacing, every work needs at least two AO3 requests (work page + file), so
-  expect roughly 10 seconds per work (~11 hours for 4,000 works). Jobs run one
-  after another and can be cancelled or resumed using the result range. You can
-  lower `AO3_MIN_INTERVAL` (e.g. `2`) for faster downloads, but AO3 may rate
-  limit or challenge your connection; keep it polite.
+  spacing, collecting 4,000 result IDs takes ~17 minutes (200 search pages), and
+  each work then needs at least two AO3 requests (work page + file), so expect
+  roughly 10 seconds per work (~11 hours for 4,000 works). Jobs run one after
+  another and can be cancelled in the Queue. You can lower
+  `AO3_MIN_INTERVAL` (e.g. `2`) for faster downloads, but AO3 may rate limit or
+  challenge your connection; keep it polite.
 - **Restricted works:** log in under Settings (or import a session cookie) and
   then retry the work or download.
 - **Session cookies:** stored in `library.db` on your machine; use Log out to

@@ -245,50 +245,106 @@ def test_html_fallback_and_missing_formats(env):
     assert "EPUB is not available" in job["items"][0]["error"]
 
 
-def test_bulk_download_and_limit(env):
+def wait_bulk_children(api: TestClient, collector_job: dict) -> list[dict]:
+    jobs = api.get("/api/jobs", params={"limit": 100}).json()["jobs"]
+    children = [
+        job
+        for job in jobs
+        if (job.get("payload") or {}).get("collector_job_id") == collector_job["id"]
+    ]
+    children.sort(key=lambda job: job["id"])
+    return [wait_job(api, job["id"]) for job in children]
+
+
+def test_bulk_collects_ids_then_queues_downloads(env):
     api, _app, fake, _settings = env
     response = api.post(
         "/api/downloads/bulk",
         json={"filters": {"fandom_names": ["Example Fandom"]}, "formats": ["html"], "limit": 10},
     )
     assert response.status_code == 202
-    job = wait_job(api, response.json()["id"])
-    assert job["status"] == "completed"
-    assert job["total"] == 2 and job["completed"] == 2
-    assert sorted(item["work_id"] for item in job["items"]) == [1001, 1002]
+    collector = wait_job(api, response.json()["id"])
+    assert collector["status"] == "completed"
+    assert collector["total"] == 2 and collector["completed"] == 2
+    assert collector["items"] == []
+    assert "Collected 2 work ID(s); queued 1 of 1 download job(s)." in collector["message"]
     assert fake.search_calls[0]["fandom_names"] == ["Example Fandom"]
 
-    # Second bulk job with limit 1 only fetches one work (and skips duplicates by id).
+    children = wait_bulk_children(api, collector)
+    assert len(children) == 1
+    child = children[0]
+    assert child["kind"] == "download"
+    assert child["status"] == "completed"
+    assert sorted(item["work_id"] for item in child["items"]) == [1001, 1002]
+    assert child["payload"]["source"] == "bulk"
+    assert child["payload"]["collector_job_id"] == collector["id"]
+    assert child["payload"]["results_start"] == 1
+    assert child["payload"]["results_end"] == 2
+    # Only the collector searched AO3; download jobs used work IDs directly.
+    assert len(fake.search_calls) == 1
+
+    # Second bulk request with limit 1 only collects one ID.
     response = api.post(
         "/api/downloads/bulk",
         json={"filters": {}, "formats": ["html"], "limit": 1},
     )
-    job = wait_job(api, response.json()["id"])
-    assert job["total"] == 1
-    assert len(job["items"]) == 1
+    collector2 = wait_job(api, response.json()["id"])
+    assert collector2["total"] == 1
+    children2 = wait_bulk_children(api, collector2)
+    assert len(children2) == 1
+    assert [item["work_id"] for item in children2[0]["items"]] == [1001]
+    assert len(fake.search_calls) == 2
+
+
+def test_bulk_collector_splits_download_jobs_by_ids(env):
+    api, app, fake, _settings = env
+    app.state.settings.bulk_max = 1
+    app.state.settings.bulk_collect_max = 10
+    response = api.post(
+        "/api/downloads/bulk",
+        json={"filters": {}, "formats": ["html"], "limit": 2},
+    )
+    collector = wait_job(api, response.json()["id"])
+    assert collector["status"] == "completed"
+    assert collector["total"] == 2
+    assert "queued 2 of 2 download job(s)" in collector["message"]
+    assert len(fake.search_calls) == 1
+    children = wait_bulk_children(api, collector)
+    assert len(children) == 2
+    assert sorted(child["items"][0]["work_id"] for child in children) == [1001, 1002]
+    assert [child["payload"]["results_start"] for child in children] == [1, 2]
+    assert [child["payload"]["chunk_index"] for child in children] == [1, 2]
+    assert all(child["payload"]["chunk_total"] == 2 for child in children)
+    library = api.post("/api/library/search", json={}).json()
+    assert library["total"] == 2
 
 
 def test_bulk_download_offset(env):
     api, _app, fake, _settings = env
-    # Offset 1 skips the first result on the page and downloads the second.
+    # Offset 1 skips the first result on the page and collects the second.
     response = api.post(
         "/api/downloads/bulk",
         json={"filters": {}, "formats": ["html"], "limit": 1, "offset": 1},
     )
     assert response.status_code == 202
-    job = wait_job(api, response.json()["id"])
-    assert job["status"] == "completed"
-    assert job["payload"]["offset"] == 1
-    assert [item["work_id"] for item in job["items"]] == [1002]
+    collector = wait_job(api, response.json()["id"])
+    assert collector["status"] == "completed"
+    assert collector["payload"]["offset"] == 1
+    children = wait_bulk_children(api, collector)
+    assert len(children) == 1
+    assert [item["work_id"] for item in children[0]["items"]] == [1002]
 
     # Offset 20 starts gathering from search page 2.
     response = api.post(
         "/api/downloads/bulk",
         json={"filters": {}, "formats": ["html"], "limit": 1, "offset": 20},
     )
-    job = wait_job(api, response.json()["id"])
-    assert job["status"] == "completed"
+    collector = wait_job(api, response.json()["id"])
+    assert collector["status"] == "completed"
+    assert collector["total"] == 0
+    assert collector["message"] == "No search results found."
     assert fake.search_calls[-1]["page"] == 2
+    assert wait_bulk_children(api, collector) == []
 
     assert (
         api.post(

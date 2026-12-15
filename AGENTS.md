@@ -89,11 +89,17 @@ tests/
   AO3 lists for that work.
 - Jobs run in a daemon background thread with a `ThreadPoolExecutor`; queued or
   running jobs are marked failed on server restart (`db.init_db`).
-- Bulk jobs carry `{filters, formats, limit, offset}`; `offset` maps to AO3
-  search pages (`offset // 20 + 1`, skipping `offset % 20` on the first page).
-  The UI splits large ranges into multiple `AO3_BULK_MAX`-sized jobs.
+- Bulk requests (`kind='bulk'`) are **collector** jobs: they carry
+  `{filters, formats, limit, offset}` (`offset` maps to AO3 search pages via
+  `offset // 20 + 1`, skipping `offset % 20` on the first page), scrape the
+  requested range once to collect work IDs/titles, then enqueue one or more
+  `kind='download'` jobs **by exact IDs**, each chunked to `AO3_BULK_MAX`
+  works and tagged with `payload.source='bulk'`, `collector_job_id`,
+  `results_start`/`results_end`. `AO3_BULK_COLLECT_MAX` caps results per bulk
+  request. Do not re-run search per download chunk.
 - `GET /api/jobs` returns summaries without `items`; `GET /api/jobs/{id}`
   returns the per-work list, and the queue UI loads it lazily to keep large
-  batch queues light.
+  batch queues light. Collector jobs have no per-work items; their `total` /
+  `completed` track ID collection progress.
 - Auth session cookies are persisted in the `settings` SQLite table; passwords
   are never stored.

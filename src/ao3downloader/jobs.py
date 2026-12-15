@@ -129,6 +129,7 @@ class DownloadManager:
         work_ids: list[int],
         formats: list[str] | None = None,
         titles: dict[int, str] | None = None,
+        meta: dict | None = None,
     ) -> dict:
         ids: list[int] = []
         for raw in work_ids:
@@ -149,10 +150,11 @@ class DownloadManager:
                 continue
         now = db.utcnow()
         with db.connect(self.db_path) as conn:
+            payload = {**(meta or {}), "formats": requested}
             cursor = conn.execute(
                 "INSERT INTO jobs (kind, status, total, payload, message, created_at, updated_at) "
                 "VALUES ('download', 'queued', ?, ?, NULL, ?, ?)",
-                (len(ids), db.json_dumps({"formats": requested}), now, now),
+                (len(ids), db.json_dumps(payload), now, now),
             )
             job_id = cursor.lastrowid
             conn.executemany(
@@ -167,7 +169,7 @@ class DownloadManager:
         self, filters: dict, formats: list[str] | None, limit: int, offset: int = 0
     ) -> dict:
         requested = _normalize_formats(formats)
-        limit = max(1, min(int(limit or self.settings.bulk_limit), self.settings.bulk_max))
+        limit = max(1, min(int(limit or self.settings.bulk_limit), self.settings.bulk_collect_max))
         offset = max(0, int(offset or 0))
         normalized = normalize_filters(filters)
         normalized["page"] = 1
@@ -175,7 +177,7 @@ class DownloadManager:
         with db.connect(self.db_path) as conn:
             cursor = conn.execute(
                 "INSERT INTO jobs (kind, status, total, payload, message, created_at, updated_at) "
-                "VALUES ('bulk', 'queued', 0, ?, 'Collecting search results…', ?, ?)",
+                "VALUES ('bulk', 'queued', 0, ?, 'Collecting search result IDs…', ?, ?)",
                 (
                     db.json_dumps(
                         {
@@ -274,8 +276,8 @@ class DownloadManager:
             )
 
         if kind == "bulk":
-            if not self._gather_bulk(job_id, payload):
-                return
+            self._run_bulk_collector(job_id, payload)
+            return
 
         with db.connect(self.db_path) as conn:
             item_rows = conn.execute(
@@ -303,99 +305,178 @@ class DownloadManager:
 
         self._finalize_job(job_id, payload)
 
-    def _gather_bulk(self, job_id: int, payload: dict) -> bool:
+    def _run_bulk_collector(self, job_id: int, payload: dict) -> None:
+        """Scrape result IDs once, then queue download jobs by those exact IDs."""
         filters = normalize_filters(payload.get("filters") or {})
         formats = _normalize_formats(payload.get("formats"))
         limit = max(
-            1, min(int(payload.get("limit") or self.settings.bulk_limit), self.settings.bulk_max)
+            1,
+            min(
+                int(payload.get("limit") or self.settings.bulk_limit),
+                self.settings.bulk_collect_max,
+            ),
         )
         offset = max(0, int(payload.get("offset") or 0))
         page = offset // 20 + 1
         skip = offset % 20
         first_page = True
-        added = 0
+        collected: list[tuple[int, str | None]] = []
         seen: set[int] = set()
-        try:
-            while added < limit:
-                if self._cancel_requested(job_id):
-                    return True
-                page_filters = dict(filters)
-                page_filters["page"] = page
-                result = self.client.search(page_filters)
-                works = result.get("works") or []
-                if first_page and skip:
-                    works = works[skip:]
-                first_page = False
-                if not works:
-                    pages = result.get("pages") or 0
-                    if pages and page >= pages:
-                        break
-                    page += 1
-                    continue
-                now = db.utcnow()
-                new_items = []
-                for work in works:
-                    wid = int(work["id"])
-                    if wid in seen:
-                        continue
-                    seen.add(wid)
-                    new_items.append(
-                        (job_id, wid, work.get("title"), db.json_dumps(formats), "queued", now)
-                    )
-                    added += 1
-                    if added >= limit:
-                        break
-                with db.connect(self.db_path) as conn:
-                    conn.executemany(
-                        "INSERT INTO job_items (job_id, work_id, title, formats, status, updated_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?)",
-                        new_items,
-                    )
-                    conn.execute(
-                        "UPDATE jobs SET total = ?, message = ?, updated_at = ? WHERE id = ?",
-                        (
-                            added,
-                            f"Found {added} work(s); starting downloads…"
-                            if added < limit
-                            else f"Found {added} work(s)…",
-                            now,
-                            job_id,
-                        ),
-                    )
-                pages = result.get("pages") or 0
-                if pages and page >= pages:
-                    break
-                page += 1
-        except AO3Error as exc:
-            with db.connect(self.db_path) as conn:
-                conn.execute(
-                    "UPDATE jobs SET status = 'failed', error = ?, message = NULL, updated_at = ? WHERE id = ?",
-                    (str(exc), db.utcnow(), job_id),
-                )
-                conn.execute(
-                    "UPDATE job_items SET status = 'cancelled', error = 'Search failed', updated_at = ? "
-                    "WHERE job_id = ? AND status = 'queued'",
-                    (db.utcnow(), job_id),
-                )
-            return False
-        except Exception as exc:
-            logger.exception("Bulk search failed")
-            with db.connect(self.db_path) as conn:
-                conn.execute(
-                    "UPDATE jobs SET status = 'failed', error = ?, message = NULL, updated_at = ? WHERE id = ?",
-                    (f"Search failed: {exc}", db.utcnow(), job_id),
-                )
-            return False
+
         with db.connect(self.db_path) as conn:
             conn.execute(
-                "UPDATE jobs SET message = ?, updated_at = ? WHERE id = ?",
+                "UPDATE jobs SET total = ?, completed = 0, failed = 0, message = ?, updated_at = ? "
+                "WHERE id = ?",
                 (
-                    "No search results found." if added == 0 else f"Downloading {added} work(s)…",
+                    limit,
+                    f"Collecting search result IDs (0 / {limit})…",
                     db.utcnow(),
                     job_id,
                 ),
             )
-        return True
+
+        try:
+            while len(collected) < limit:
+                if self._cancel_requested(job_id):
+                    with db.connect(self.db_path) as conn:
+                        conn.execute(
+                            "UPDATE jobs SET status = 'cancelled', completed = ?, message = ?, "
+                            "error = NULL, updated_at = ? WHERE id = ?",
+                            (
+                                len(collected),
+                                f"Cancelled after collecting {len(collected)} work ID(s).",
+                                db.utcnow(),
+                                job_id,
+                            ),
+                        )
+                    return
+                page_filters = dict(filters)
+                page_filters["page"] = page
+                result = self.client.search(page_filters)
+                works = result.get("works") or []
+                was_first_page = first_page
+                if was_first_page and skip:
+                    works = works[skip:]
+                first_page = False
+                for work in works:
+                    if len(collected) >= limit:
+                        break
+                    wid = int(work["id"])
+                    if wid in seen:
+                        continue
+                    seen.add(wid)
+                    collected.append((wid, work.get("title")))
+                with db.connect(self.db_path) as conn:
+                    conn.execute(
+                        "UPDATE jobs SET total = ?, completed = ?, message = ?, updated_at = ? "
+                        "WHERE id = ?",
+                        (
+                            limit,
+                            len(collected),
+                            f"Collecting search result IDs ({len(collected)} / {limit}, page {page})…",
+                            db.utcnow(),
+                            job_id,
+                        ),
+                    )
+                if len(collected) >= limit:
+                    break
+                pages = result.get("pages") or 0
+                if not works and not (was_first_page and skip):
+                    break
+                if pages and page >= pages:
+                    break
+                page += 1
+                skip = 0
+        except AO3Error as exc:
+            with db.connect(self.db_path) as conn:
+                conn.execute(
+                    "UPDATE jobs SET status = 'failed', error = ?, message = NULL, updated_at = ? "
+                    "WHERE id = ?",
+                    (str(exc), db.utcnow(), job_id),
+                )
+            return
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.exception("Bulk ID collection failed")
+            with db.connect(self.db_path) as conn:
+                conn.execute(
+                    "UPDATE jobs SET status = 'failed', error = ?, message = NULL, updated_at = ? "
+                    "WHERE id = ?",
+                    (f"Search failed: {exc}", db.utcnow(), job_id),
+                )
+            return
+
+        if not collected:
+            with db.connect(self.db_path) as conn:
+                conn.execute(
+                    "UPDATE jobs SET status = 'completed', total = 0, completed = 0, failed = 0, "
+                    "message = ?, error = NULL, updated_at = ? WHERE id = ?",
+                    ("No search results found.", db.utcnow(), job_id),
+                )
+            return
+
+        if self._cancel_requested(job_id):
+            with db.connect(self.db_path) as conn:
+                conn.execute(
+                    "UPDATE jobs SET status = 'cancelled', total = ?, completed = ?, message = ?, "
+                    "error = NULL, updated_at = ? WHERE id = ?",
+                    (
+                        len(collected),
+                        len(collected),
+                        f"Collected {len(collected)} work ID(s); cancelled before queueing downloads.",
+                        db.utcnow(),
+                        job_id,
+                    ),
+                )
+            return
+
+        chunk_size = max(1, self.settings.bulk_max)
+        chunks = [collected[i : i + chunk_size] for i in range(0, len(collected), chunk_size)]
+        queued_job_ids: list[int] = []
+        total_chunks = len(chunks)
+        for idx, chunk in enumerate(chunks):
+            if self._cancel_requested(job_id):
+                break
+            ids = [wid for wid, _title in chunk]
+            titles = {str(wid): title for wid, title in chunk if title}
+            meta = {
+                "source": "bulk",
+                "collector_job_id": job_id,
+                "chunk_index": idx + 1,
+                "chunk_total": total_chunks,
+                "results_start": offset + idx * chunk_size + 1,
+                "results_end": offset + idx * chunk_size + len(chunk),
+            }
+            created = self.submit_download(ids, formats, titles, meta=meta)
+            if created and created.get("id"):
+                queued_job_ids.append(int(created["id"]))
+
+        cancelled = self._cancel_requested(job_id) and len(queued_job_ids) < total_chunks
+        with db.connect(self.db_path) as conn:
+            conn.execute(
+                "UPDATE jobs SET status = ?, total = ?, completed = ?, failed = 0, message = ?, "
+                "error = NULL, payload = ?, updated_at = ? WHERE id = ?",
+                (
+                    "cancelled" if cancelled else "completed",
+                    len(collected),
+                    len(collected),
+                    (
+                        f"Collected {len(collected)} work ID(s); queued {len(queued_job_ids)} of "
+                        f"{total_chunks} download job(s)."
+                    ),
+                    db.json_dumps(
+                        {
+                            **payload,
+                            "filters": filters,
+                            "formats": formats,
+                            "limit": limit,
+                            "offset": offset,
+                            "queued_job_ids": queued_job_ids,
+                        }
+                    ),
+                    db.utcnow(),
+                    job_id,
+                ),
+            )
 
     def _process_item(self, job_id: int, item: dict, payload: dict) -> None:
         now = db.utcnow()

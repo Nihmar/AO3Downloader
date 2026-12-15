@@ -178,6 +178,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "downloads_dir": str(settings.downloads_dir),
                 "bulk_limit": settings.bulk_limit,
                 "bulk_max": settings.bulk_max,
+                "bulk_collect_max": settings.bulk_collect_max,
                 "concurrency": settings.concurrency,
                 "min_interval": settings.min_interval,
                 "default_formats": ["html"],
@@ -308,7 +309,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return manager.submit_bulk(
             payload.filters,
             payload.formats,
-            min(limit, settings.bulk_max),
+            min(limit, settings.bulk_collect_max),
             offset=payload.offset,
         )
 
