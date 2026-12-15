@@ -1,0 +1,674 @@
+[
+  {
+    "code": "so",
+    "name": "af Soomaali"
+  },
+  {
+    "code": "afr",
+    "name": "Afrikaans"
+  },
+  {
+    "code": "akk",
+    "name": "𒀝𒅗𒁺𒌑"
+  },
+  {
+    "code": "ar",
+    "name": "العربية"
+  },
+  {
+    "code": "ase",
+    "name": "American Sign Language"
+  },
+  {
+    "code": "egy",
+    "name": "𓂋𓏺𓈖 𓆎𓅓𓏏𓊖"
+  },
+  {
+    "code": "grc",
+    "name": "Ἑλληνικὴ φωνή"
+  },
+  {
+    "code": "oji",
+    "name": "Anishinaabemowin"
+  },
+  {
+    "code": "arc",
+    "name": "ܐܪܡܝܐ | ארמיא"
+  },
+  {
+    "code": "hy",
+    "name": "հայերեն"
+  },
+  {
+    "code": "ast",
+    "name": "asturianu"
+  },
+  {
+    "code": "ain",
+    "name": "Aynu itak | アイヌ イタㇰ"
+  },
+  {
+    "code": "azj",
+    "name": "Azərbaycan dili | آذربایجان دیلی"
+  },
+  {
+    "code": "id",
+    "name": "Bahasa Indonesia"
+  },
+  {
+    "code": "ms",
+    "name": "Bahasa Malaysia"
+  },
+  {
+    "code": "bg",
+    "name": "Български"
+  },
+  {
+    "code": "bn",
+    "name": "বাংলা"
+  },
+  {
+    "code": "jv",
+    "name": "Basa Jawa"
+  },
+  {
+    "code": "sun",
+    "name": "ᮘᮞ ᮞᮥᮔ᮪ᮓ | Basa Sunda"
+  },
+  {
+    "code": "ba",
+    "name": "Башҡорт теле"
+  },
+  {
+    "code": "be",
+    "name": "беларуская"
+  },
+  {
+    "code": "bar",
+    "name": "Boarisch"
+  },
+  {
+    "code": "bos",
+    "name": "Bosanski"
+  },
+  {
+    "code": "br",
+    "name": "Brezhoneg"
+  },
+  {
+    "code": "bfi",
+    "name": "British Sign Language"
+  },
+  {
+    "code": "bua",
+    "name": "Буряад хэлэн | ᠪᠤᠷᠢᠶᠠᠳ ᠮᠣᠩᠭᠣᠯ ᠬᠡᠯᠡ"
+  },
+  {
+    "code": "ca",
+    "name": "Català"
+  },
+  {
+    "code": "ceb",
+    "name": "Cebuano"
+  },
+  {
+    "code": "cs",
+    "name": "Čeština"
+  },
+  {
+    "code": "chn",
+    "name": "Chinuk Wawa"
+  },
+  {
+    "code": "chv",
+    "name": "Чӑваш чӗлхи"
+  },
+  {
+    "code": "gyn",
+    "name": "Creolese"
+  },
+  {
+    "code": "cy",
+    "name": "Cymraeg"
+  },
+  {
+    "code": "da",
+    "name": "Dansk"
+  },
+  {
+    "code": "de",
+    "name": "Deutsch"
+  },
+  {
+    "code": "div",
+    "name": "ދިވެހި,"
+  },
+  {
+    "code": "et",
+    "name": "eesti keel"
+  },
+  {
+    "code": "el",
+    "name": "Ελληνικά"
+  },
+  {
+    "code": "sux",
+    "name": "𒅴𒂠"
+  },
+  {
+    "code": "ang",
+    "name": "Eald Englisċ"
+  },
+  {
+    "code": "en",
+    "name": "English"
+  },
+  {
+    "code": "es",
+    "name": "Español"
+  },
+  {
+    "code": "eo",
+    "name": "Esperanto"
+  },
+  {
+    "code": "eu",
+    "name": "Euskara"
+  },
+  {
+    "code": "fa",
+    "name": "فارسی"
+  },
+  {
+    "code": "fil",
+    "name": "Filipino"
+  },
+  {
+    "code": "cha",
+    "name": "Finuʼ Chamorro"
+  },
+  {
+    "code": "nld",
+    "name": "Vlaams Nederlands"
+  },
+  {
+    "code": "fr",
+    "name": "Français"
+  },
+  {
+    "code": "frr",
+    "name": "Friisk"
+  },
+  {
+    "code": "fry",
+    "name": "Frysk"
+  },
+  {
+    "code": "fur",
+    "name": "Furlan"
+  },
+  {
+    "code": "ga",
+    "name": "Gaeilge"
+  },
+  {
+    "code": "gd",
+    "name": "Gàidhlig"
+  },
+  {
+    "code": "gl",
+    "name": "Galego"
+  },
+  {
+    "code": "got",
+    "name": "𐌲𐌿𐍄𐌹𐍃𐌺𐌰"
+  },
+  {
+    "code": "ko",
+    "name": "한국어"
+  },
+  {
+    "code": "hau",
+    "name": "Hausa | هَرْشَن هَوْسَ"
+  },
+  {
+    "code": "hi",
+    "name": "हिन्दी"
+  },
+  {
+    "code": "mww",
+    "name": "Hmoob dawb"
+  },
+  {
+    "code": "hr",
+    "name": "Hrvatski"
+  },
+  {
+    "code": "haw",
+    "name": "ʻŌlelo Hawaiʻi"
+  },
+  {
+    "code": "ia",
+    "name": "Interlingua"
+  },
+  {
+    "code": "zu",
+    "name": "isiZulu"
+  },
+  {
+    "code": "is",
+    "name": "Íslenska"
+  },
+  {
+    "code": "it",
+    "name": "Italiano"
+  },
+  {
+    "code": "he",
+    "name": "עברית"
+  },
+  {
+    "code": "kal",
+    "name": "Kalaallisut"
+  },
+  {
+    "code": "xal",
+    "name": "Хальмг Өөрдин келн"
+  },
+  {
+    "code": "moh",
+    "name": "Kanienʼkéha"
+  },
+  {
+    "code": "kan",
+    "name": "ಕನ್ನಡ"
+  },
+  {
+    "code": "kat",
+    "name": "ქართული"
+  },
+  {
+    "code": "cor",
+    "name": "Kernewek"
+  },
+  {
+    "code": "khm",
+    "name": "ភាសាខ្មែរ"
+  },
+  {
+    "code": "qkz",
+    "name": "Khuzdul"
+  },
+  {
+    "code": "sw",
+    "name": "Kiswahili"
+  },
+  {
+    "code": "ht",
+    "name": "kreyòl ayisyen"
+  },
+  {
+    "code": "ku",
+    "name": "Kurdî | کوردی"
+  },
+  {
+    "code": "kir",
+    "name": "Кыргызча"
+  },
+  {
+    "code": "lad",
+    "name": "Ladino / לאדינו"
+  },
+  {
+    "code": "fcs",
+    "name": "Langue des signes québécoise"
+  },
+  {
+    "code": "lv",
+    "name": "Latviešu valoda"
+  },
+  {
+    "code": "lb",
+    "name": "Lëtzebuergesch"
+  },
+  {
+    "code": "lt",
+    "name": "Lietuvių kalba"
+  },
+  {
+    "code": "la",
+    "name": "Lingua latina"
+  },
+  {
+    "code": "hu",
+    "name": "Magyar"
+  },
+  {
+    "code": "mk",
+    "name": "македонски"
+  },
+  {
+    "code": "ml",
+    "name": "മലയാളം"
+  },
+  {
+    "code": "mt",
+    "name": "Malti"
+  },
+  {
+    "code": "mnc",
+    "name": "ᠮᠠᠨᠵᡠ ᡤᡳᠰᡠᠨ"
+  },
+  {
+    "code": "qmd",
+    "name": "Mando'a"
+  },
+  {
+    "code": "mr",
+    "name": "मराठी"
+  },
+  {
+    "code": "mic",
+    "name": "Mi'kmaq"
+  },
+  {
+    "code": "enm",
+    "name": "Middel Englisch"
+  },
+  {
+    "code": "mik",
+    "name": "Mikisúkî"
+  },
+  {
+    "code": "hnj",
+    "name": "Moob leeg"
+  },
+  {
+    "code": "mon",
+    "name": "ᠮᠣᠩᠭᠣᠯ ᠪᠢᠴᠢᠭ᠌ | Монгол Кирилл үсэг"
+  },
+  {
+    "code": "my",
+    "name": "မြန်မာဘာသာ"
+  },
+  {
+    "code": "qnv",
+    "name": "Lìʼfya leNaʼvi"
+  },
+  {
+    "code": "nah",
+    "name": "Nāhuatl"
+  },
+  {
+    "code": "ppl",
+    "name": "Nawat"
+  },
+  {
+    "code": "nl",
+    "name": "Nederlands"
+  },
+  {
+    "code": "ja",
+    "name": "日本語"
+  },
+  {
+    "code": "no",
+    "name": "Norsk"
+  },
+  {
+    "code": "ce",
+    "name": "Нохчийн мотт"
+  },
+  {
+    "code": "ood",
+    "name": "O’odham Ñiok"
+  },
+  {
+    "code": "ota",
+    "name": "لسان عثمانى"
+  },
+  {
+    "code": "ps",
+    "name": "پښتو"
+  },
+  {
+    "code": "pdc",
+    "name": "Pennsilfaanisch Deitsch"
+  },
+  {
+    "code": "nds",
+    "name": "Plattdüütsch"
+  },
+  {
+    "code": "pl",
+    "name": "Polski"
+  },
+  {
+    "code": "ptBR",
+    "name": "Português brasileiro"
+  },
+  {
+    "code": "ptPT",
+    "name": "Português europeu"
+  },
+  {
+    "code": "fuc",
+    "name": "Pulaar"
+  },
+  {
+    "code": "pa",
+    "name": "ਪੰਜਾਬੀ"
+  },
+  {
+    "code": "kaz",
+    "name": "qazaqşa | қазақша"
+  },
+  {
+    "code": "qya",
+    "name": "Quenya"
+  },
+  {
+    "code": "ro",
+    "name": "Română"
+  },
+  {
+    "code": "rom",
+    "name": "RRomani Ćhib"
+  },
+  {
+    "code": "ru",
+    "name": "Русский"
+  },
+  {
+    "code": "smi",
+    "name": "Sámi"
+  },
+  {
+    "code": "sah",
+    "name": "саха тыла"
+  },
+  {
+    "code": "sco",
+    "name": "Scots"
+  },
+  {
+    "code": "sq",
+    "name": "Shqip"
+  },
+  {
+    "code": "sjn",
+    "name": "Sindarin"
+  },
+  {
+    "code": "si",
+    "name": "සිංහල"
+  },
+  {
+    "code": "sk",
+    "name": "Slovenčina"
+  },
+  {
+    "code": "slv",
+    "name": "Slovenščina"
+  },
+  {
+    "code": "sla",
+    "name": "Slověnьskъ Językъ"
+  },
+  {
+    "code": "gem",
+    "name": "Sprēkō Þiudiskō"
+  },
+  {
+    "code": "sr",
+    "name": "Српски"
+  },
+  {
+    "code": "fi",
+    "name": "suomi"
+  },
+  {
+    "code": "sv",
+    "name": "Svenska"
+  },
+  {
+    "code": "ta",
+    "name": "தமிழ்"
+  },
+  {
+    "code": "mri",
+    "name": "te reo Māori"
+  },
+  {
+    "code": "tel",
+    "name": "తెలుగు"
+  },
+  {
+    "code": "tir",
+    "name": "ትግርኛ"
+  },
+  {
+    "code": "th",
+    "name": "ไทย"
+  },
+  {
+    "code": "tqx",
+    "name": "Thermian"
+  },
+  {
+    "code": "bod",
+    "name": "བོད་སྐད་"
+  },
+  {
+    "code": "vi",
+    "name": "Tiếng Việt"
+  },
+  {
+    "code": "cop",
+    "name": "ϯⲙⲉⲧⲣⲉⲙⲛ̀ⲭⲏⲙⲓ"
+  },
+  {
+    "code": "tlh",
+    "name": "tlhIngan-Hol"
+  },
+  {
+    "code": "tpi",
+    "name": "Tok Pisin"
+  },
+  {
+    "code": "tok",
+    "name": "toki pona"
+  },
+  {
+    "code": "trf",
+    "name": "Trinidadian Creole"
+  },
+  {
+    "code": "tsd",
+    "name": "τσακώνικα"
+  },
+  {
+    "code": "chr",
+    "name": "ᏣᎳᎩ ᎦᏬᏂᎯᏍᏗ"
+  },
+  {
+    "code": "tr",
+    "name": "Türkçe"
+  },
+  {
+    "code": "uk",
+    "name": "Українська"
+  },
+  {
+    "code": "ale",
+    "name": "Unangam Tunuu"
+  },
+  {
+    "code": "qlq",
+    "name": "Uncategorized Constructed Languages"
+  },
+  {
+    "code": "urd",
+    "name": "اُردُو"
+  },
+  {
+    "code": "uig",
+    "name": "ئۇيغۇر تىلى"
+  },
+  {
+    "code": "uzb",
+    "name": "O'zbekcha"
+  },
+  {
+    "code": "vol",
+    "name": "Volapük"
+  },
+  {
+    "code": "wln",
+    "name": "Walon"
+  },
+  {
+    "code": "yi",
+    "name": "יידיש"
+  },
+  {
+    "code": "yua",
+    "name": "maayaʼ tʼàan"
+  },
+  {
+    "code": "crh",
+    "name": "къырымтатар тили | qırımtatar tili"
+  },
+  {
+    "code": "tat",
+    "name": "татар теле"
+  },
+  {
+    "code": "myv",
+    "name": "Эрзянь кель"
+  },
+  {
+    "code": "amh",
+    "name": "አማርኛ"
+  },
+  {
+    "code": "wuu",
+    "name": "中文-吴语"
+  },
+  {
+    "code": "hak",
+    "name": "中文-客家话"
+  },
+  {
+    "code": "yue",
+    "name": "中文-广东话 粵語"
+  },
+  {
+    "code": "zh",
+    "name": "中文-普通话 國語"
+  },
+  {
+    "code": "nan",
+    "name": "中文-闽南话 臺語"
+  }
+]
