@@ -1,5 +1,7 @@
 # AO3Downloader — Open Questions / Plan
 
+> **Implementation status:** Answered and implemented (search, full AO3 filters, presets, URL paste, single/bulk downloads with HTML default + available formats, login/cookie auth, local library with AO3-style filters, dark/light responsive desktop + mobile UI). See README.md.
+
 Design-phase questions to resolve before implementation. Answer inline under each
 item, or reply "use defaults" for all.
 

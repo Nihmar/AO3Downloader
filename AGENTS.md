@@ -4,37 +4,85 @@ Guidance for AI coding agents working in this repository.
 
 ## Project
 
-AO3Downloader is a local web app that searches/filters AO3, downloads works in
+AO3 Downloader is a local web app that searches/filters AO3, downloads works in
 AO3's available formats (HTML by default), and manages the downloaded library.
+
+Stack:
+
+- Python 3.12+ (`uv sync`, `uv run ...`, `uv run pytest`, `uv run ruff ...`)
+- FastAPI + Uvicorn backend, SQLite (stdlib `sqlite3`), in-process job runner
+- `httpx` (HTTP/2) + BeautifulSoup for all AO3 access, isolated in
+  `src/ao3downloader/ao3/`
+- Vanilla JS/CSS SPA in `src/ao3downloader/static/` (no Node build step)
 
 ## Non-negotiable constraints
 
-- **Python server + Python AO3 client.** All interactions with AO3 (searching,
-  filters, autocomplete, metadata, downloads) must happen in Python. The
+- **Python server + Python AO3 client.** All interactions with AO3 (search,
+  filters, autocomplete, metadata, login, downloads) happen in Python. The
   frontend must never call AO3 directly.
-- **`uv` is the package manager and runner.** Manage dependencies in
-  `pyproject.toml`/`uv.lock` and document/run commands with `uv sync` and
-  `uv run ...`. Do not introduce a Node/npm build requirement.
-- Keep the app local-first and runnable without external services (no Redis,
-  Postgres, etc.). Use SQLite + local files as needed.
-- Be polite to AO3: centralized HTTP client with rate limiting, retries, and a
-  configurable/identifiable user agent. Never add aggressive scraping.
+- **`uv` is the package manager and runner.** Dependencies live in
+  `pyproject.toml`/`uv.lock`; run commands with `uv sync` and `uv run ...`.
+  Do not introduce Node/npm build requirements or external services.
+- Keep the app local-first: SQLite + local files, no Redis/Postgres/Docker.
+- Be polite to AO3: use the centralized rate limiter in `ao3/client.py`
+  (default 5s interval, concurrency 2), retries/backoff, and a configurable
+  user agent. Never add aggressive scraping or bypasses of AO3 blocks.
 - Do not commit secrets, AO3 session cookies, or downloaded works.
+- Only commit/push when the user asks; keep commits focused.
+
+## Layout
+
+```text
+src/ao3downloader/
+  __main__.py        entry point (uv run ao3downloader)
+  app.py             FastAPI app, API routes, file serving, static mount
+  config.py          env-driven Settings
+  db.py              SQLite schema/connection helpers
+  jobs.py            DownloadManager queue, job items, cancellation, updates
+  ao3/
+    client.py        httpx AO3 client (search/fetch/login/autocomplete/download)
+    parsers.py       BeautifulSoup parsers for AO3 search and work pages
+    filters.py       AO3 filter model, URL builder/parser, tag IDs, metadata
+    errors.py        typed AO3 errors mapped to HTTP statuses
+    languages.json   AO3 language codes/names
+  library/
+    store.py         SQLite repository + AO3-style local library filtering
+    paths.py         sanitization and Fandom/Author/Title (id) layout
+  static/
+    index.html, styles.css, app.js, favicon.svg
+tests/
+  fixtures/          minimal AO3 HTML fixtures
+  test_ao3.py        filters + parsers
+  test_client.py     httpx client with MockTransport
+  test_library.py    store/filter/path tests
+  test_app.py        API + job flow with fake AO3 client
+```
 
 ## Conventions
 
-- Python `>=3.12`, type hints where practical, formatting/linting via `ruff`.
-- Keep AO3 HTML parsing isolated in `src/ao3downloader/ao3/` and cover parsers
-  with fixture-based tests.
-- Store library metadata in SQLite and files under a configurable data
-  directory; never store absolute paths in the DB when relative paths suffice.
-- All user-supplied filenames must be sanitized; serve files only from the
-  configured library directory (avoid path traversal).
-- Add/update tests for meaningful behavior changes; run `uv run pytest` and
-  `uv run ruff check .` before finishing.
-- Update `README.md` when user-facing behavior or configuration changes.
+- Python formatting/linting: `uv run ruff format .`, `uv run ruff check .`
+  (E501 is intentionally ignored; target py312).
+- Keep AO3 parsing in `ao3/parsers.py` and cover changes with fixture tests.
+- API routes are sync `def` (FastAPI runs them in a threadpool). Map AO3 errors
+  to HTTP statuses via the handlers in `app.py`.
+- Filenames/folders are sanitized; any disk path built from DB/relative paths
+  must go through `library.paths.safe_join`.
+- Frontend has no bundler: edit `static/app.js`, `styles.css`, `index.html`
+  directly. Keep it responsive for mobile + desktop, dark + light themes.
+  `node --check src/ao3downloader/static/app.js` catches syntax errors.
+- Tests use temporary data dirs and monkeypatched/fake AO3 clients; never make
+  live AO3 requests in tests.
+- Run `uv run pytest` and `uv run ruff check .` before finishing.
+- Update `README.md` when user-facing behavior/config changes.
 
-## Current status
+## Notes / known trade-offs
 
-Design phase: the product questions in the README/issue discussion must be
-resolved before implementing the full app. Check this section for updates.
+- The AO3 HTTP client is intentionally custom (`httpx` + BeautifulSoup) rather
+  than using `ao3-api`/`ao3downloader`/FanFicFare; see README "How it works".
+- AO3 currently exposes only the formats listed on each work's download menu;
+  the app always offers HTML (with full-work-page fallback) and whatever else
+  AO3 lists for that work.
+- Jobs run in a daemon background thread with a `ThreadPoolExecutor`; queued or
+  running jobs are marked failed on server restart (`db.init_db`).
+- Auth session cookies are persisted in the `settings` SQLite table; passwords
+  are never stored.

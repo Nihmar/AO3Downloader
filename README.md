@@ -1,55 +1,56 @@
-# AO3Downloader
+# AO3 Downloader
 
-A local web app for searching AO3 (Archive of Our Own), downloading works in any
-format AO3 offers, and managing the downloaded library.
+A local web app for searching [Archive of Our Own (AO3)](https://archiveofourown.org),
+downloading works in every available format (HTML by default), and managing a
+local library with AO3-style filters.
 
-> **Status:** design phase. This README describes the intended product and the
-> current proposal; it will be updated as the implementation lands.
+Built with Python + FastAPI, managed and run with [`uv`](https://docs.astral.sh/uv/).
+The UI is responsive (desktop and mobile) with dark and light themes.
 
-## Goals
+## Features
 
-- Browse and filter AO3 works from a web UI: pick a fandom and use the full set
-  of AO3 search filters (ratings, warnings, categories, completion status, word
-  count, dates, language, characters, relationships, additional/excluded tags,
-  sorting, crossovers, etc.).
-- Download a work in any format AO3 exposes for it (`html`, `epub`, `pdf`,
-  `mobi`, `azw3`), with **HTML as the default**.
-- Manage downloaded works locally: list/search the library, inspect metadata,
-  open or re-download files in other formats, and delete entries.
-- Run entirely locally. All AO3 traffic is performed by the Python server; the
-  browser never talks to AO3 directly.
+- **Search AO3 with the full work-filter set**
+  - Fandoms (with AO3 tag autocomplete), characters, relationships, additional
+    tags, other tags to include/exclude
+  - Ratings, archive warnings, categories, and exclusions
+  - Completion status, crossovers, single-chapter filter, word count range,
+    date updated range, language, stats (hits/kudos/comments/bookmarks), title,
+    creator, advanced word count/date expressions
+  - Sorting on every AO3 sort column + direction, pagination
+  - Paste an AO3 **search URL**, **tag works URL**, **work URL**, or **work ID**
+- **Downloads**
+  - HTML is always selected by default (official AO3 HTML download, falling
+    back to the full-work page HTML if the work doesn't list an HTML download)
+  - Detects and offers all formats AO3 makes available for a work: EPUB, PDF,
+    MOBI, AZW3, HTML
+  - One combined file per work/format (multi-chapter works are not split by
+    chapter)
+  - Single work download, download selected search results, or bulk download
+    from the current search with a configurable safety limit
+  - Background queue with progress, per-work status, cancellation, and history
+- **Library manager**
+  - Every downloaded work is stored with metadata (authors, fandoms, tags,
+    ratings, warnings, categories, stats, summary, timestamps)
+  - Filter your local library much like AO3: fandom/character/relationship/tag
+    include and exclude, ratings, warnings, categories, completion, crossovers,
+    word count, date updated, language, stats, title/author, text search, format
+  - Open or save files, view full details, add/re-download formats from AO3,
+    check for/update changed works, delete individual files or whole works
+- **Saved filter presets** shared between AO3 search and the library filters
+- **AO3 account support**
+  - Log in with username/email + password (form) for restricted works
+  - Or paste a browser `Cookie` header from a logged-in AO3 session
+  - Passwords are never stored; session cookies are stored locally in SQLite
+- **Politeness built in:** requests are spaced out (default 5 seconds between
+  requests, concurrency 2) with retries/backoff for rate limiting and server
+  errors.
 
-## Proposed architecture
+## Requirements
 
-- **Dependency management & runtime:** [`uv`](https://docs.astral.sh/uv/)
-  (`uv sync`, `uv run ao3downloader` or `uv run uvicorn ...`).
-- **Server:** Python + FastAPI + Uvicorn.
-- **AO3 client:** Python (`httpx`), responsible for fetching search/filter
-  pages, tag suggestions, work metadata, and download files. Includes rate
-  limiting, retries, and a configurable user agent.
-- **Frontend:** Served by the Python app. Small Jinja2 templates plus vanilla
-  JS/HTMX (or a minimal single-page UI) so no Node toolchain is required.
-- **Library store:** SQLite database for work/file metadata plus a local
-  downloads directory on disk.
-- **Background jobs:** In-process download queue with status reporting to the
-  UI (no external broker required).
+- Linux (or macOS) with [`uv`](https://docs.astral.sh/uv/getting-started/installation/)
+- Internet access to `archiveofourown.org`
 
-### Planned layout
-
-```text
-pyproject.toml
-src/ao3downloader/
-  __main__.py        # entry point
-  app.py             # FastAPI app + routes
-  ao3/               # AO3 HTTP client, URL builders, HTML parsers
-  library/           # SQLite models/repository + file storage
-  jobs.py            # download queue/workers
-  templates/         # UI templates
-  static/            # CSS/JS assets
-tests/
-```
-
-## Intended usage (to be finalized)
+## Run
 
 ```bash
 uv sync
@@ -57,18 +58,106 @@ uv run ao3downloader
 # open http://127.0.0.1:8000
 ```
 
-Configuration (AO3 session cookie, download directory, listen host/port, user
-agent, concurrency) will live in environment variables and/or a local config
-file, with sane defaults.
+To use it from another device on your LAN:
 
-## Legal / etiquette notes
+```bash
+AO3_HOST=0.0.0.0 uv run ao3downloader
+```
 
-- This tool is for personal, respectful use of AO3.
-- It should rate-limit requests and identify itself sensibly.
-- Users are responsible for complying with AO3's Terms of Service and with the
-  wishes of authors regarding their works.
-- Downloading works that require an AO3 account requires the user to supply
-  their own valid session.
+There is no Node/npm build step; the frontend is plain HTML/CSS/JS served by
+the Python server.
+
+## Configuration
+
+Set environment variables before running (all optional):
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `AO3_DATA_DIR` | `~/.local/share/ao3downloader` (or `$XDG_DATA_HOME/ao3downloader`) | SQLite DB and downloads live here |
+| `AO3_HOST` | `127.0.0.1` | Listen address (`0.0.0.0` for LAN) |
+| `AO3_PORT` | `8000` | Listen port |
+| `AO3_MIN_INTERVAL` | `5.0` | Minimum seconds between AO3 requests |
+| `AO3_CONCURRENCY` | `2` | Parallel work downloads |
+| `AO3_TIMEOUT` | `40.0` | HTTP timeout in seconds |
+| `AO3_RETRIES` | `2` | Retries for rate limits/transient errors |
+| `AO3_BULK_LIMIT` | `50` | Default max works per bulk job |
+| `AO3_BULK_MAX` | `200` | Hard cap for bulk jobs |
+| `AO3_USER_AGENT` | Browser-like UA with app suffix | Override the User-Agent |
+| `AO3_BASE_URL` | `https://archiveofourown.org` | AO3 base URL (for tests/mirrors) |
+
+## Data layout
+
+```text
+<AO3_DATA_DIR>/
+  library.db
+  downloads/
+    <Fandom>/
+      <Author(s)>/
+        <Title> (<work-id>)/
+          <Title>.html
+          <Title>.epub
+          ...
+```
+
+File and folder names are sanitized. Multi-author works appear as
+`Author One, Author Two`; the primary (first) fandom is used for the top folder.
+
+## How it works
+
+- **Backend:** FastAPI + Uvicorn. SQLite stores works, normalized tags, files,
+  jobs, presets, settings (including AO3 session cookies), with downloads and
+  background jobs managed in-process.
+- **AO3 client:** `src/ao3downloader/ao3/` uses `httpx` (HTTP/2) and
+  BeautifulSoup. It builds AO3 search URLs directly from the filter object,
+  parses AO3 result/work HTML, uses AO3's tag autocomplete endpoints, logs in
+  with the AO3 login form, and streams official download links.
+- **Why not a third-party AO3 package?** Ready-made Python packages were
+  evaluated: `ao3-api` lacks full work-search filters (warnings, categories,
+  dates, exclusions, etc.), its `Work` wrapper loads full chapter text
+  unnecessarily, and it didn't match current download metadata reliably;
+  `ao3downloader` is GPL-3.0 and requires Python < 3.13; FanFicFare is a
+  heavy ebook converter rather than a filter/search/library backend. Keeping a
+  small dedicated client lets the app support every filter, the current
+  download menu, and our auth/queue needs without unused dependencies.
+- **Frontend:** vanilla JS single-page app in `src/ao3downloader/static/`
+  (hash routing, token inputs with autocomplete, modals, toasts, polling queue).
+  No external CDN or build toolchain.
+
+## AO3 behaviour and troubleshooting
+
+- **HTML default:** if a work lists an official HTML download, that file is
+  saved. If it does not, HTML is downloaded from the full-work page
+  (`?view_full_work=true`) as a fallback. Other formats are only downloaded when
+  AO3 offers them for that work.
+- **429 / 503 "Page Responding Too Slowly" / bot checks:** AO3 sometimes rate
+  limits or challenges clients, especially on shared/VPN IPs or busy periods.
+  The app retries with backoff and surfaces a clear error. Wait a bit and retry,
+  or raise `AO3_MIN_INTERVAL` (be polite: AO3 suggests around 12 requests per
+  minute maximum).
+- **Restricted works:** log in under Settings (or import a session cookie) and
+  then retry the work or download.
+- **Session cookies:** stored in `library.db` on your machine; use Log out to
+  clear them.
+
+## Development
+
+```bash
+uv sync
+uv run pytest
+uv run ruff check .
+uv run ruff format --check .
+```
+
+Tests cover filter URL building/parsing, HTML parsers (search results, work
+pages, restricted works), SQLite library filtering, background jobs/downloads
+with a fake AO3 client, the HTTP client (search, fetch, login, downloads,
+cookies, retries) and API flows.
+
+## Legal / etiquette
+
+This tool is for personal, respectful use of AO3. Keep request rates modest,
+respect authors' wishes, and follow AO3's Terms of Service and local law. You
+are responsible for the works you download and how you use them.
 
 ## License
 
