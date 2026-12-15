@@ -23,7 +23,10 @@ Stack:
 - **`uv` is the package manager and runner.** Dependencies live in
   `pyproject.toml`/`uv.lock`; run commands with `uv sync` and `uv run ...`.
   Do not introduce Node/npm build requirements or external services.
-- Keep the app local-first: SQLite + local files, no Redis/Postgres/Docker.
+- Keep the app local-first: SQLite + local files, no Redis/Postgres/Docker. It
+  binds `0.0.0.0` by default for LAN/Tailscale phone access (configurable via
+  `AO3_HOST`), and there is no app-level login, so do not expose it to the
+  public internet.
 - Be polite to AO3: use the centralized rate limiter in `ao3/client.py`
   (default 5s interval, concurrency 2), retries/backoff, and a configurable
   user agent. Never add aggressive scraping or bypasses of AO3 blocks.

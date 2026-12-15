@@ -58,10 +58,13 @@ uv run ao3downloader
 # open http://127.0.0.1:8000
 ```
 
-To use it from another device on your LAN:
+By default the app listens on all interfaces (`0.0.0.0`) and prints the local,
+LAN, and Tailscale URLs at startup, so you can open it from your phone over
+Tailscale (keep Tailscale connected on the phone and use the printed
+`http://100.x.x.x:8000` URL). Restrict it to this machine only with:
 
 ```bash
-AO3_HOST=0.0.0.0 uv run ao3downloader
+AO3_HOST=127.0.0.1 uv run ao3downloader
 ```
 
 There is no Node/npm build step; the frontend is plain HTML/CSS/JS served by
@@ -74,7 +77,7 @@ Set environment variables before running (all optional):
 | Variable | Default | Description |
 | --- | --- | --- |
 | `AO3_DATA_DIR` | `~/.local/share/ao3downloader` (or `$XDG_DATA_HOME/ao3downloader`) | SQLite DB and downloads live here |
-| `AO3_HOST` | `127.0.0.1` | Listen address (`0.0.0.0` for LAN) |
+| `AO3_HOST` | `0.0.0.0` | Listen address (set `127.0.0.1` for localhost only) |
 | `AO3_PORT` | `8000` | Listen port |
 | `AO3_MIN_INTERVAL` | `5.0` | Minimum seconds between AO3 requests |
 | `AO3_CONCURRENCY` | `2` | Parallel work downloads |

@@ -37,7 +37,7 @@ def default_data_dir() -> Path:
 @dataclass
 class Settings:
     data_dir: Path
-    host: str = "127.0.0.1"
+    host: str = "0.0.0.0"
     port: int = 8000
     min_interval: float = 5.0
     timeout: float = 40.0
@@ -61,7 +61,7 @@ class Settings:
         data_dir = Path(_env("AO3_DATA_DIR", str(default_data_dir()))).expanduser()
         return cls(
             data_dir=data_dir,
-            host=_env("AO3_HOST", "127.0.0.1"),
+            host=_env("AO3_HOST", "0.0.0.0"),
             port=_env_int("AO3_PORT", 8000),
             min_interval=_env_float("AO3_MIN_INTERVAL", 5.0),
             timeout=_env_float("AO3_TIMEOUT", 40.0),
