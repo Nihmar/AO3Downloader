@@ -262,6 +262,7 @@ class AO3Client:
                 "That cookie is not logged in or has expired. Copy the Cookie header while "
                 "logged in to AO3."
             )
+        self.username = username
         return username
 
     def fetch_username(self) -> str | None:

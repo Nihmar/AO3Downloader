@@ -1,0 +1,382 @@
+from __future__ import annotations
+
+import copy
+import math
+import time
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from ao3downloader.app import create_app
+from ao3downloader.config import Settings
+
+
+def make_work(work_id: int = 1001, **overrides) -> dict:
+    work = {
+        "id": work_id,
+        "title": "The First Work" if work_id == 1001 else "Second Work",
+        "authors": ["alice"] if work_id == 1001 else ["bob"],
+        "fandoms": ["Example Fandom"],
+        "rating": "Explicit",
+        "archive_warnings": ["No Archive Warnings Apply"],
+        "categories": ["M/M"],
+        "characters": ["Alice"],
+        "relationships": ["A/B"],
+        "additional_tags": ["Hurt/Comfort"],
+        "language": "English",
+        "language_code": "en",
+        "word_count": 12345 if work_id == 1001 else 500,
+        "chapters_current": 3 if work_id == 1001 else 1,
+        "chapters_total": 3 if work_id == 1001 else 5,
+        "complete": work_id == 1001,
+        "summary": "A summary.",
+        "kudos": 200,
+        "hits": 4000,
+        "bookmarks": 30,
+        "comments": 10,
+        "published_at": "2025-12-01",
+        "updated_at": "2025-12-15",
+        "ao3_updated_at": 1700000000,
+        "restricted": False,
+        "url": f"https://archiveofourown.org/works/{work_id}",
+    }
+    work.update(overrides)
+    return work
+
+
+class FakeAO3:
+    def __init__(self) -> None:
+        self.works = {
+            1001: make_work(1001),
+            1002: make_work(1002, complete=False, chapters_current=1, chapters_total=5),
+        }
+        self.formats = {1001: ["html", "epub"], 1002: ["html"]}
+        self.ts = {1001: 1700000000, 1002: 1700000100}
+        self.search_ids = [1001, 1002]
+        self.calls: list[tuple] = []
+        self.search_calls: list[dict] = []
+
+    def install(self, client) -> None:
+        def fetch_work(work_id):
+            work = copy.deepcopy(self.works[int(work_id)])
+            work["ao3_updated_at"] = self.ts[int(work_id)]
+            fmts = self.formats[int(work_id)]
+            return {
+                "work": work,
+                "formats": list(fmts),
+                "format_urls": {
+                    fmt: f"https://archiveofourown.org/downloads/{work_id}/x.{fmt}" for fmt in fmts
+                },
+                "ao3_url": work["url"],
+            }
+
+        def download_to_path(url, destination, fmt, referer=None):
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            payload = f"{fmt}:{url}".encode()
+            destination.write_bytes(payload)
+            self.calls.append(("download", fmt, str(destination)))
+            return len(payload)
+
+        def download_html_fallback(work_id, destination):
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            payload = f"<html>fallback {work_id}</html>".encode()
+            destination.write_bytes(payload)
+            self.calls.append(("fallback", "html", str(destination)))
+            return len(payload)
+
+        def search(filters):
+            self.search_calls.append(dict(filters))
+            page = int(filters.get("page") or 1)
+            per_page = 20
+            ids = self.search_ids
+            start = (page - 1) * per_page
+            works = []
+            for wid in ids[start : start + per_page]:
+                work = copy.deepcopy(self.works[wid])
+                work["ao3_updated_at"] = self.ts[wid]
+                works.append(work)
+            total = len(ids)
+            return {
+                "works": works,
+                "total": total,
+                "page": page,
+                "pages": math.ceil(total / per_page) if total else 0,
+                "per_page": per_page,
+                "search_url": "https://archiveofourown.org/works/search?test=1",
+                "filters": filters,
+            }
+
+        client.fetch_work = fetch_work
+        client.download_to_path = download_to_path
+        client.download_html_fallback = download_html_fallback
+        client.search = search
+
+
+@pytest.fixture
+def env(tmp_path: Path):
+    settings = Settings(data_dir=tmp_path, min_interval=0, retries=0, concurrency=2)
+    app = create_app(settings)
+    fake = FakeAO3()
+    fake.install(app.state.client)
+    with TestClient(app) as api:
+        yield api, app, fake, settings
+    app.state.manager.stop()
+
+
+def wait_job(api: TestClient, job_id: int, timeout: float = 5.0) -> dict:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        job = api.get(f"/api/jobs/{job_id}").json()
+        if job["status"] in {"completed", "partial", "failed", "cancelled"}:
+            return job
+        time.sleep(0.02)
+    raise AssertionError(f"Job {job_id} did not finish in time")
+
+
+def test_meta_and_static(env):
+    api, _app, _fake, settings = env
+    meta = api.get("/api/meta").json()
+    assert meta["ratings"][0]["name"] == "Not Rated"
+    assert "html" in meta["formats"]
+    assert meta["bulk_max"] == 200
+    assert api.get("/").status_code == 200
+    assert api.get("/api/auth/status").json()["authenticated"] is False
+
+
+def test_download_manage_and_delete(env):
+    api, app, fake, settings = env
+    response = api.post(
+        "/api/downloads",
+        json={
+            "work_ids": [1001],
+            "formats": ["html", "epub"],
+            "titles": {"1001": "The First Work"},
+        },
+    )
+    assert response.status_code == 202
+    job = wait_job(api, response.json()["id"])
+    assert job["status"] == "completed"
+    assert job["total"] == 1 and job["completed"] == 1 and job["failed"] == 0
+    item = job["items"][0]
+    assert item["status"] == "done"
+    assert item["files_created"] == ["html", "epub"]
+
+    work_dir = settings.downloads_dir / "Example Fandom" / "alice" / "The First Work (1001)"
+    html_path = work_dir / "The First Work.html"
+    epub_path = work_dir / "The First Work.epub"
+    assert html_path.is_file() and epub_path.is_file()
+
+    library = api.post("/api/library/search", json={}).json()
+    assert library["total"] == 1
+    work = library["works"][0]
+    assert work["title"] == "The First Work"
+    assert work["complete"] is True
+    assert work["folder"] == "Example Fandom/alice/The First Work (1001)"
+    assert sorted(f["format"] for f in work["files"]) == ["epub", "html"]
+    assert work["first_downloaded_at"] is not None
+
+    open_resp = api.get("/api/library/works/1001/files/html")
+    assert open_resp.status_code == 200
+    assert open_resp.headers["content-type"].startswith("text/html")
+    assert "inline" in open_resp.headers["content-disposition"]
+    assert open_resp.content.startswith(b"html:")
+    download_resp = api.get("/api/library/works/1001/files/epub?download=1")
+    assert download_resp.status_code == 200
+    assert "attachment" in download_resp.headers["content-disposition"]
+
+    filtered = api.post(
+        "/api/library/search",
+        json={
+            "filters": {"fandom_names": ["Example Fandom"], "format": "epub", "query": "summary"}
+        },
+    ).json()
+    assert filtered["total"] == 1
+    assert (
+        api.post("/api/library/search", json={"filters": {"rating_id": "11"}}).json()["total"] == 0
+    )
+
+    facets = api.get("/api/library/facets").json()
+    assert facets["total_works"] == 1
+    assert facets["fandoms"][0]["name"] == "Example Fandom"
+
+    delete_epub = api.delete("/api/library/works/1001/files/epub")
+    assert delete_epub.status_code == 200
+    assert not epub_path.exists()
+    work = api.get("/api/library/works/1001").json()
+    assert [f["format"] for f in work["files"]] == ["html"]
+
+    assert api.delete("/api/library/works/1001").status_code == 200
+    assert not work_dir.exists()
+    assert api.post("/api/library/search", json={}).json()["total"] == 0
+    assert api.get("/api/library/works/1001").status_code == 404
+
+
+def test_html_fallback_and_missing_formats(env):
+    api, _app, fake, settings = env
+    fake.formats[1001] = ["epub"]  # no official HTML -> fallback page download
+    response = api.post("/api/downloads", json={"work_ids": [1001], "formats": ["html"]})
+    job = wait_job(api, response.json()["id"])
+    assert job["status"] == "completed"
+    assert job["items"][0]["files_created"] == ["html"]
+    assert any(call[0] == "fallback" for call in fake.calls)
+    assert (
+        settings.downloads_dir
+        / "Example Fandom"
+        / "alice"
+        / "The First Work (1001)"
+        / "The First Work.html"
+    ).read_text() == "<html>fallback 1001</html>"
+
+    # 1002 only has html. Requesting html + epub should succeed with a warning.
+    response = api.post("/api/downloads", json={"work_ids": [1002], "formats": ["html", "epub"]})
+    job = wait_job(api, response.json()["id"])
+    assert job["status"] == "completed"
+    item = job["items"][0]
+    assert item["status"] == "done"
+    assert item["files_created"] == ["html"]
+    assert "EPUB is not available" in (item["error"] or "")
+
+    # Requesting only an unavailable format fails the item and job.
+    response = api.post("/api/downloads", json={"work_ids": [1002], "formats": ["epub"]})
+    job = wait_job(api, response.json()["id"])
+    assert job["status"] == "failed"
+    assert job["items"][0]["status"] == "failed"
+    assert "EPUB is not available" in job["items"][0]["error"]
+
+
+def test_bulk_download_and_limit(env):
+    api, _app, fake, _settings = env
+    response = api.post(
+        "/api/downloads/bulk",
+        json={"filters": {"fandom_names": ["Example Fandom"]}, "formats": ["html"], "limit": 10},
+    )
+    assert response.status_code == 202
+    job = wait_job(api, response.json()["id"])
+    assert job["status"] == "completed"
+    assert job["total"] == 2 and job["completed"] == 2
+    assert sorted(item["work_id"] for item in job["items"]) == [1001, 1002]
+    assert fake.search_calls[0]["fandom_names"] == ["Example Fandom"]
+
+    # Second bulk job with limit 1 only fetches one work (and skips duplicates by id).
+    response = api.post(
+        "/api/downloads/bulk",
+        json={"filters": {}, "formats": ["html"], "limit": 1},
+    )
+    job = wait_job(api, response.json()["id"])
+    assert job["total"] == 1
+    assert len(job["items"]) == 1
+
+
+def test_update_skipped_changed_and_forced(env):
+    api, _app, fake, _settings = env
+    response = api.post("/api/downloads", json={"work_ids": [1001], "formats": ["html", "epub"]})
+    wait_job(api, response.json()["id"])
+    initial_calls = len(fake.calls)
+
+    response = api.post("/api/library/update", json={"work_ids": [1001]})
+    job = wait_job(api, response.json()["id"])
+    assert job["status"] == "completed"
+    assert job["items"][0]["status"] == "skipped"
+    assert len(fake.calls) == initial_calls
+
+    fake.ts[1001] = 1700009999
+    response = api.post("/api/library/update", json={"work_ids": [1001]})
+    job = wait_job(api, response.json()["id"])
+    assert job["items"][0]["status"] == "done"
+    assert sorted(job["items"][0]["files_created"]) == ["epub", "html"]
+    assert len(fake.calls) == initial_calls + 2
+
+    response = api.post("/api/library/update", json={"work_ids": [1001], "force": True})
+    job = wait_job(api, response.json()["id"])
+    assert job["items"][0]["status"] == "done"
+    assert len(fake.calls) == initial_calls + 4
+
+    work = api.get("/api/library/works/1001").json()
+    assert work["ao3_updated_at"] == 1700009999
+
+
+def test_jobs_cancel_and_clear(env):
+    api, _app, _fake, _settings = env
+    response = api.post("/api/downloads", json={"work_ids": [1001]})
+    job = wait_job(api, response.json()["id"])
+    assert job["status"] == "completed"
+    # Cancelling a finished job is a no-op.
+    cancelled = api.post(f"/api/jobs/{job['id']}/cancel").json()
+    assert cancelled["status"] == "completed"
+    jobs = api.get("/api/jobs").json()["jobs"]
+    assert len(jobs) == 1
+    deleted = api.delete("/api/jobs").json()
+    assert deleted["deleted"] == 1
+    assert api.get("/api/jobs").json()["jobs"] == []
+    assert api.get("/api/jobs/99999").status_code == 404
+
+
+def test_presets_and_url_parsing(env):
+    api, _app, _fake, _settings = env
+    created = api.post(
+        "/api/presets",
+        json={"name": "Comfort fics", "filters": {"query": "fluff", "complete": "T"}},
+    )
+    assert created.status_code == 200
+    preset = created.json()
+    assert preset["filters"]["query"] == "fluff"
+    assert api.post("/api/presets", json={"name": "Comfort fics", "filters": {}}).status_code == 409
+    assert len(api.get("/api/presets").json()["presets"]) == 1
+    assert api.delete(f"/api/presets/{preset['id']}").status_code == 200
+    assert api.delete(f"/api/presets/{preset['id']}").status_code == 404
+
+    parsed = api.post(
+        "/api/search/parse-url",
+        json={"url": "https://archiveofourown.org/works?work_search%5Bquery%5D=test"},
+    )
+    assert parsed.status_code == 200
+    assert parsed.json()["query"] == "test"
+    work_parsed = api.post(
+        "/api/search/parse-url", json={"url": "https://archiveofourown.org/works/555"}
+    )
+    assert work_parsed.json() == {"kind": "work", "work_id": 555}
+    assert api.post("/api/search/parse-url", json={"url": "https://example.com"}).status_code == 400
+
+
+def test_auth_cookie_persistence(tmp_path: Path):
+    settings = Settings(data_dir=tmp_path, min_interval=0, retries=0)
+    app = create_app(settings)
+    client = app.state.client
+    client.verify_session = lambda: "tester"
+    with TestClient(app) as api:
+        response = api.post("/api/auth/cookie", json={"cookie": "_otwarchive_session=abc; other=1"})
+        assert response.status_code == 200
+        status = api.get("/api/auth/status").json()
+        assert status["authenticated"] is True
+        assert status["username"] == "tester"
+        assert status["cookie_count"] >= 1
+
+        # A new app instance restores the stored session.
+        app2 = create_app(settings)
+        with TestClient(app2) as api2:
+            status2 = api2.get("/api/auth/status").json()
+            assert status2["authenticated"] is True
+            assert status2["username"] == "tester"
+            logout = api2.post("/api/auth/logout").json()
+            assert logout["authenticated"] is False
+            assert api2.get("/api/auth/status").json()["authenticated"] is False
+        app2.state.manager.stop()
+        logout1 = api.post("/api/auth/logout").json()
+        assert logout1["authenticated"] is False
+    app.state.manager.stop()
+
+
+def test_missing_file_on_disk_returns_404(env):
+    api, _app, _fake, settings = env
+    response = api.post("/api/downloads", json={"work_ids": [1001], "formats": ["html"]})
+    wait_job(api, response.json()["id"])
+    path = (
+        settings.downloads_dir
+        / "Example Fandom"
+        / "alice"
+        / "The First Work (1001)"
+        / "The First Work.html"
+    )
+    path.unlink()
+    assert api.get("/api/library/works/1001/files/html").status_code == 404

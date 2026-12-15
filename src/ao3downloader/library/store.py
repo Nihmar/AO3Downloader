@@ -111,6 +111,7 @@ def upsert_work(conn: sqlite3.Connection, work: dict, folder: str | None = None)
         "restricted": 1 if work.get("restricted") else 0,
         "url": work.get("url"),
         "folder": folder,
+        "first_downloaded_at": None,
         "last_synced_at": now,
     }
     existing = conn.execute("SELECT id FROM works WHERE id = ?", (params["id"],)).fetchone()
@@ -123,7 +124,7 @@ def upsert_work(conn: sqlite3.Connection, work: dict, folder: str | None = None)
             params,
         )
     else:
-        update_cols = [c for c in WORK_COLUMNS if c not in {"id", "folder"}]
+        update_cols = [c for c in WORK_COLUMNS if c not in {"id", "folder", "first_downloaded_at"}]
         assignments = ", ".join(f"{c} = :{c}" for c in update_cols)
         if folder:
             assignments += ", folder = :folder"
