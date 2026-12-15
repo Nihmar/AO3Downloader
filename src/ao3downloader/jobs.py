@@ -47,7 +47,7 @@ def get_job(db_path: Path, job_id: int, include_items: bool = True) -> dict | No
         return _job_to_dict(row, items)
 
 
-def list_jobs(db_path: Path, limit: int = 20, include_items: bool = True) -> list[dict]:
+def list_jobs(db_path: Path, limit: int = 20, include_items: bool = False) -> list[dict]:
     with db.connect(db_path) as conn:
         rows = conn.execute(
             "SELECT * FROM jobs ORDER BY id DESC LIMIT ?", (max(1, min(100, limit)),)
@@ -163,9 +163,12 @@ class DownloadManager:
         self._queue.put(job_id)
         return get_job(self.db_path, job_id)
 
-    def submit_bulk(self, filters: dict, formats: list[str] | None, limit: int) -> dict:
+    def submit_bulk(
+        self, filters: dict, formats: list[str] | None, limit: int, offset: int = 0
+    ) -> dict:
         requested = _normalize_formats(formats)
         limit = max(1, min(int(limit or self.settings.bulk_limit), self.settings.bulk_max))
+        offset = max(0, int(offset or 0))
         normalized = normalize_filters(filters)
         normalized["page"] = 1
         now = db.utcnow()
@@ -174,7 +177,14 @@ class DownloadManager:
                 "INSERT INTO jobs (kind, status, total, payload, message, created_at, updated_at) "
                 "VALUES ('bulk', 'queued', 0, ?, 'Collecting search results…', ?, ?)",
                 (
-                    db.json_dumps({"filters": normalized, "formats": requested, "limit": limit}),
+                    db.json_dumps(
+                        {
+                            "filters": normalized,
+                            "formats": requested,
+                            "limit": limit,
+                            "offset": offset,
+                        }
+                    ),
                     now,
                     now,
                 ),
@@ -299,7 +309,10 @@ class DownloadManager:
         limit = max(
             1, min(int(payload.get("limit") or self.settings.bulk_limit), self.settings.bulk_max)
         )
-        page = 1
+        offset = max(0, int(payload.get("offset") or 0))
+        page = offset // 20 + 1
+        skip = offset % 20
+        first_page = True
         added = 0
         seen: set[int] = set()
         try:
@@ -310,8 +323,15 @@ class DownloadManager:
                 page_filters["page"] = page
                 result = self.client.search(page_filters)
                 works = result.get("works") or []
+                if first_page and skip:
+                    works = works[skip:]
+                first_page = False
                 if not works:
-                    break
+                    pages = result.get("pages") or 0
+                    if pages and page >= pages:
+                        break
+                    page += 1
+                    continue
                 now = db.utcnow()
                 new_items = []
                 for work in works:

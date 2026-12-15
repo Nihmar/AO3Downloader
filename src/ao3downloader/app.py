@@ -72,6 +72,7 @@ class BulkDownloadRequest(BaseModel):
     filters: dict = Field(default_factory=dict)
     formats: list[str] = Field(default_factory=lambda: ["html"])
     limit: int | None = None
+    offset: int = 0
 
 
 class UpdateRequest(BaseModel):
@@ -302,7 +303,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         limit = payload.limit if payload.limit is not None else settings.bulk_limit
         if limit < 1:
             raise HTTPException(status_code=400, detail="Limit must be at least 1.")
-        return manager.submit_bulk(payload.filters, payload.formats, min(limit, settings.bulk_max))
+        if payload.offset < 0:
+            raise HTTPException(status_code=400, detail="Offset cannot be negative.")
+        return manager.submit_bulk(
+            payload.filters,
+            payload.formats,
+            min(limit, settings.bulk_max),
+            offset=payload.offset,
+        )
 
     @app.post("/api/library/update", status_code=202)
     def library_update(payload: UpdateRequest):
@@ -313,7 +321,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/jobs")
     def jobs_list(limit: int = Query(default=20, ge=1, le=100)):
-        return {"jobs": list_jobs(settings.db_path, limit=limit)}
+        # Job summaries only; fetch /api/jobs/{id} for the per-work item list.
+        return {"jobs": list_jobs(settings.db_path, limit=limit, include_items=False)}
 
     @app.delete("/api/jobs")
     def jobs_clear():

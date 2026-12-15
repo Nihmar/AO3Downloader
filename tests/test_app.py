@@ -268,6 +268,37 @@ def test_bulk_download_and_limit(env):
     assert len(job["items"]) == 1
 
 
+def test_bulk_download_offset(env):
+    api, _app, fake, _settings = env
+    # Offset 1 skips the first result on the page and downloads the second.
+    response = api.post(
+        "/api/downloads/bulk",
+        json={"filters": {}, "formats": ["html"], "limit": 1, "offset": 1},
+    )
+    assert response.status_code == 202
+    job = wait_job(api, response.json()["id"])
+    assert job["status"] == "completed"
+    assert job["payload"]["offset"] == 1
+    assert [item["work_id"] for item in job["items"]] == [1002]
+
+    # Offset 20 starts gathering from search page 2.
+    response = api.post(
+        "/api/downloads/bulk",
+        json={"filters": {}, "formats": ["html"], "limit": 1, "offset": 20},
+    )
+    job = wait_job(api, response.json()["id"])
+    assert job["status"] == "completed"
+    assert fake.search_calls[-1]["page"] == 2
+
+    assert (
+        api.post(
+            "/api/downloads/bulk",
+            json={"filters": {}, "formats": ["html"], "limit": 1, "offset": -1},
+        ).status_code
+        == 400
+    )
+
+
 def test_update_skipped_changed_and_forced(env):
     api, _app, fake, _settings = env
     response = api.post("/api/downloads", json={"work_ids": [1001], "formats": ["html", "epub"]})
@@ -306,6 +337,10 @@ def test_jobs_cancel_and_clear(env):
     assert cancelled["status"] == "completed"
     jobs = api.get("/api/jobs").json()["jobs"]
     assert len(jobs) == 1
+    # The list endpoint returns summaries; item details come from /api/jobs/{id}.
+    assert "items" not in jobs[0]
+    detail = api.get(f"/api/jobs/{job['id']}").json()
+    assert len(detail["items"]) == 1
     deleted = api.delete("/api/jobs").json()
     assert deleted["deleted"] == 1
     assert api.get("/api/jobs").json()["jobs"] == []

@@ -330,6 +330,8 @@ const state = {
   jobs: [],
   jobStatuses: {},
   queueOpen: {},
+  jobDetails: {},
+  jobDetailsLoading: {},
   autocompleteCache: new Map(),
   search: {
     filters: emptyFilters(),
@@ -1879,20 +1881,41 @@ function openBulkDownloadModal() {
   const filters = normalizeFilters({ ...s.filters, page: 1 });
   const activeCount = countActiveFilters(filters);
   const formats = state.meta.formats;
-  const defaultLimit = Math.min(state.meta.bulk_limit || 50, state.meta.bulk_max || 200);
+  const total = Number.isFinite(s.total) && s.total > 0 ? s.total : 0;
+  const chunkSize = Math.max(1, state.meta.bulk_max || 200);
+  const defaultStart = 1;
+  const defaultCount = Math.max(1, Math.min(
+    total ? total : (state.meta.bulk_limit || 50),
+    state.meta.bulk_limit || 50,
+    chunkSize,
+  ));
   const filterNote = activeCount
-    ? `<div class="modal-note success">Using the current search filters (${activeCount} active filter${activeCount === 1 ? '' : 's'}). Results are fetched from AO3 in their current sort order, up to the limit below.</div>`
-    : `<div class="modal-note warning">No search filters are applied. This will pull works from across all of AO3 up to the limit below — consider adding a fandom or other filter first.</div>`;
+    ? `<div class="modal-note success">Using the current search filters (${activeCount} active filter${activeCount === 1 ? '' : 's'}). Results are fetched from AO3 in their current sort order.</div>`
+    : `<div class="modal-note warning">No search filters are applied. This will pull works from across all of AO3 — consider adding a fandom or other filter first.</div>`;
+  const totalNote = total
+    ? `The current search has <strong>${fmtNum(total)}</strong> result${total === 1 ? '' : 's'}.`
+    : '';
   const modal = openModal({
-    title: 'Download all results',
-    subtitle: `Up to ${state.meta.bulk_max} works per bulk job`,
+    title: 'Download results from search',
+    subtitle: `Up to ${fmtNum(chunkSize)} works per background job · larger requests are split automatically`,
     bodyHtml: `
       ${filterNote}
-      <div class="field" style="max-width:220px">
-        <label for="bulk-limit-input">Maximum works to download</label>
-        <input class="input" id="bulk-limit-input" type="number" min="1" max="${state.meta.bulk_max}" value="${defaultLimit}" />
+      ${totalNote ? `<p class="hint" style="margin-bottom:10px">${totalNote}</p>` : ''}
+      <div class="form-grid" style="max-width:460px">
+        <div class="field">
+          <label for="bulk-offset-input">Start at result #</label>
+          <input class="input" id="bulk-offset-input" type="number" min="1" ${total ? `max="${total}"` : ''} value="${defaultStart}" />
+        </div>
+        <div class="field">
+          <label for="bulk-limit-input">How many results</label>
+          <input class="input" id="bulk-limit-input" type="number" min="1" ${total ? `max="${total}"` : ''} value="${defaultCount}" />
+        </div>
       </div>
-      <p class="hint" style="margin-top:8px">AO3 is rate-limited politely; large batches run in the background and can be followed or cancelled in the Queue.</p>
+      <div class="form-row" style="margin-top:8px;align-items:center">
+        ${total ? `<button type="button" class="btn btn-sm" data-bulk-all>Use all ${fmtNum(total)} results</button>` : ''}
+        <span class="hint" data-bulk-summary></span>
+      </div>
+      <p class="hint" style="margin-top:8px">Requests larger than ${fmtNum(chunkSize)} works become separate background jobs of up to ${fmtNum(chunkSize)} works each. AO3 is rate-limited politely; large batches run in the background and can be followed or cancelled in the Queue.</p>
       <p class="field-label" style="margin-top:14px">Formats</p>
       ${formatGridHtml({ formats, selected: ['html'] })}
       <div class="modal-note error hidden" data-modal-error style="margin-top:12px"></div>`,
@@ -1902,7 +1925,38 @@ function openBulkDownloadModal() {
   bindModalCloseButtons(modal);
   const submitBtn = modal.modalEl.querySelector('[data-submit-bulk]');
   const errorBox = modal.modalEl.querySelector('[data-modal-error]');
+  const offsetInput = modal.modalEl.querySelector('#bulk-offset-input');
   const limitInput = modal.modalEl.querySelector('#bulk-limit-input');
+  const summaryEl = modal.modalEl.querySelector('[data-bulk-summary]');
+
+  const readRange = () => {
+    const start = Math.max(1, Math.floor(Number(offsetInput.value) || 1));
+    let count = Math.max(1, Math.floor(Number(limitInput.value) || 1));
+    if (total) count = Math.min(count, Math.max(0, total - start + 1));
+    const jobs = Math.max(1, Math.ceil(count / chunkSize));
+    return { start, count, jobs };
+  };
+  const updateSummary = () => {
+    const { start, count, jobs } = readRange();
+    if (!summaryEl) return;
+    if (count <= 0) {
+      summaryEl.textContent = 'No results in that range.';
+      return;
+    }
+    summaryEl.textContent = `Results ${fmtNum(start)}–${fmtNum(start + count - 1)} · ${fmtNum(count)} work${count === 1 ? '' : 's'} · ${jobs} job${jobs === 1 ? '' : 's'}`;
+  };
+  offsetInput.addEventListener('input', updateSummary);
+  limitInput.addEventListener('input', updateSummary);
+  const allBtn = modal.modalEl.querySelector('[data-bulk-all]');
+  if (allBtn) {
+    allBtn.addEventListener('click', () => {
+      offsetInput.value = '1';
+      limitInput.value = String(total);
+      updateSummary();
+    });
+  }
+  updateSummary();
+
   submitBtn.addEventListener('click', async () => {
     const selected = collectFormats(modal.modalEl);
     if (!selected.length) {
@@ -1910,30 +1964,67 @@ function openBulkDownloadModal() {
       errorBox.classList.remove('hidden');
       return;
     }
-    const limit = Number(limitInput.value);
-    if (!Number.isFinite(limit) || limit < 1) {
-      errorBox.textContent = 'Enter a limit of at least 1.';
+    const start = Math.floor(Number(offsetInput.value) || 1);
+    const requestedCount = Math.floor(Number(limitInput.value) || 0);
+    if (!Number.isFinite(start) || start < 1) {
+      errorBox.textContent = 'Start must be at least 1.';
       errorBox.classList.remove('hidden');
       return;
     }
+    if (!Number.isFinite(requestedCount) || requestedCount < 1) {
+      errorBox.textContent = 'Enter at least 1 result to download.';
+      errorBox.classList.remove('hidden');
+      return;
+    }
+    if (total && start > total) {
+      errorBox.textContent = `Start must be between 1 and ${fmtNum(total)} (the search has ${fmtNum(total)} results).`;
+      errorBox.classList.remove('hidden');
+      return;
+    }
+    const remaining = total ? total - start + 1 : requestedCount;
+    const count = Math.min(requestedCount, remaining);
+    if (count < 1) {
+      errorBox.textContent = 'No results in that range.';
+      errorBox.classList.remove('hidden');
+      return;
+    }
+    const chunks = [];
+    for (let i = 0; i < count; i += chunkSize) {
+      chunks.push({ offset: start - 1 + i, limit: Math.min(chunkSize, count - i) });
+    }
     submitBtn.disabled = true;
     errorBox.classList.add('hidden');
+    let created = 0;
     try {
-      await api('/api/downloads/bulk', {
-        method: 'POST',
-        body: {
-          filters,
-          formats: selected,
-          limit: Math.min(Math.floor(limit), state.meta.bulk_max),
-        },
-      });
+      for (const chunk of chunks) {
+        await api('/api/downloads/bulk', {
+          method: 'POST',
+          body: {
+            filters,
+            formats: selected,
+            limit: chunk.limit,
+            offset: chunk.offset,
+          },
+        });
+        created += 1;
+      }
       modal.close();
-      toast('Bulk download queued. Results are being gathered from AO3.', 'success', {
-        action: { label: 'View queue', run: () => navigate('queue') },
-      });
+      const range = `results ${fmtNum(start)}–${fmtNum(start + count - 1)}`;
+      if (created === 1) {
+        toast(`Bulk download queued for ${fmtNum(count)} work${count === 1 ? '' : 's'} (${range}).`, 'success', {
+          action: { label: 'View queue', run: () => navigate('queue') },
+        });
+      } else {
+        toast(`Queued ${created} bulk jobs for ${fmtNum(count)} works (${range}).`, 'success', {
+          action: { label: 'View queue', run: () => navigate('queue') },
+        });
+      }
       refreshJobs(false);
     } catch (err) {
-      errorBox.textContent = err.message;
+      if (created) refreshJobs(false);
+      errorBox.textContent = created
+        ? `Queued ${created} job${created === 1 ? '' : 's'}, then failed: ${err.message}`
+        : err.message;
       errorBox.classList.remove('hidden');
       submitBtn.disabled = false;
     }
@@ -2485,20 +2576,71 @@ function renderQueueView(root) {
   refreshJobs(false);
 }
 
+function fetchJobDetails(jobId, force = false) {
+  const key = String(jobId);
+  if (!force && state.jobDetails[key]) return Promise.resolve(state.jobDetails[key]);
+  if (state.jobDetailsLoading[key]) return Promise.resolve(null);
+  state.jobDetailsLoading[key] = true;
+  return api(`/api/jobs/${jobId}`)
+    .then((detail) => {
+      state.jobDetails[key] = detail;
+      return detail;
+    })
+    .catch(() => null)
+    .finally(() => {
+      delete state.jobDetailsLoading[key];
+    });
+}
+
 function jobProgress(job) {
   const items = job.items || [];
-  const total = items.length || job.total || 0;
-  const finished = items.filter((item) => !['queued', 'running'].includes(item.status)).length;
-  const failed = items.filter((item) => item.status === 'failed').length;
-  const cancelled = items.filter((item) => item.status === 'cancelled').length;
-  const percent = total > 0 ? Math.round((finished / total) * 100) : (job.status === 'running' ? 100 : 0);
+  const total = job.total || items.length || 0;
+  let finished = 0;
+  let failed = job.failed || 0;
+  let cancelled = 0;
+  if (items.length) {
+    finished = items.filter((item) => !['queued', 'running'].includes(item.status)).length;
+    failed = items.filter((item) => item.status === 'failed').length;
+    cancelled = items.filter((item) => item.status === 'cancelled').length;
+  } else {
+    finished = Math.min(total, (job.completed || 0) + (job.failed || 0));
+    if (total > 0 && ['completed', 'partial', 'failed', 'cancelled'].includes(job.status)) {
+      finished = total;
+    }
+  }
+  let percent = total > 0 ? Math.round((finished / total) * 100) : (job.status === 'running' ? 100 : 0);
+  if (total > 0 && ['completed', 'partial', 'failed', 'cancelled'].includes(job.status)) percent = 100;
   return { total, finished, failed, cancelled, percent };
+}
+
+function jobItemHtml(item) {
+  const files = (item.files_created || []).map((fmt) => (
+    `<a class="file-chip" href="/api/library/works/${item.work_id}/files/${encodeURIComponent(fmt)}" target="_blank" rel="noopener">${esc(fmt)}</a>`
+  )).join('');
+  const formats = (item.formats || []).map((f) => esc(f.toUpperCase())).join(', ');
+  const ao3Link = item.work_id ? `https://archiveofourown.org/works/${item.work_id}` : null;
+  const title = item.title || (item.work_id ? `Work ${item.work_id}` : 'Work');
+  return `<div class="job-item">
+    <div class="job-item-main">
+      <div class="job-item-title">${ao3Link
+        ? `<a href="${esc(ao3Link)}" target="_blank" rel="noopener noreferrer">${esc(title)}</a>`
+        : esc(title)}
+        ${item.work_id ? `<span class="muted"> #${item.work_id}</span>` : ''}
+      </div>
+      <div class="job-item-sub">Requested: ${formats || '—'}</div>
+      ${files ? `<div class="job-item-files">${files}</div>` : ''}
+      ${item.error ? `<div class="job-item-error">${esc(item.error)}</div>` : ''}
+    </div>
+    ${jobStatusBadge(item.status)}
+  </div>`;
 }
 
 function queueJobHtml(job) {
   const kindLabel = JOB_KIND_LABELS[job.kind] || job.kind;
   const progress = jobProgress(job);
-  const items = job.items || [];
+  const detail = state.jobDetails[String(job.id)];
+  const items = (detail && detail.items) || [];
+  const totalWorks = job.total || items.length || 0;
   const isOpen = Object.prototype.hasOwnProperty.call(state.queueOpen, job.id)
     ? state.queueOpen[job.id]
     : isActiveJob(job);
@@ -2506,38 +2648,21 @@ function queueJobHtml(job) {
   if (job.status === 'failed') barClass = 'danger';
   else if (job.status === 'partial') barClass = 'warning';
   else if (job.status === 'completed') barClass = 'success';
-  const titleSuffix = job.kind === 'bulk' && job.payload && job.payload.limit
-    ? ` (limit ${job.payload.limit})`
-    : '';
+  let titleSuffix = '';
+  if (job.kind === 'bulk' && job.payload) {
+    const offset = Number(job.payload.offset || 0);
+    const limit = Number(job.payload.limit || 0);
+    if (limit > 0) titleSuffix = ` (results ${offset + 1}–${offset + limit})`;
+  }
   let itemsHtml = '';
-  if (items.length) {
+  if (totalWorks > 0 || items.length > 0) {
+    const count = items.length || totalWorks;
+    const body = detail
+      ? items.map(jobItemHtml).join('')
+      : '<div class="job-item-sub">Loading work list…</div>';
     itemsHtml = `<details class="job-details" data-job-details="${job.id}" ${isOpen ? 'open' : ''}>
-      <summary>${items.length} work${items.length === 1 ? '' : 's'}</summary>
-      <div class="job-items">
-        ${items.map((item) => {
-          const files = (item.files_created || []).map((fmt) => (
-            `<a class="file-chip" href="/api/library/works/${item.work_id}/files/${encodeURIComponent(fmt)}" target="_blank" rel="noopener">${esc(fmt)}</a>`
-          )).join('');
-          const formats = (item.formats || []).map((f) => esc(f.toUpperCase())).join(', ');
-          const ao3Link = item.work_id
-            ? `https://archiveofourown.org/works/${item.work_id}`
-            : null;
-          const title = item.title || (item.work_id ? `Work ${item.work_id}` : 'Work');
-          return `<div class="job-item">
-            <div class="job-item-main">
-              <div class="job-item-title">${ao3Link
-                ? `<a href="${esc(ao3Link)}" target="_blank" rel="noopener noreferrer">${esc(title)}</a>`
-                : esc(title)}
-                ${item.work_id ? `<span class="muted"> #${item.work_id}</span>` : ''}
-              </div>
-              <div class="job-item-sub">Requested: ${formats || '—'}</div>
-              ${files ? `<div class="job-item-files">${files}</div>` : ''}
-              ${item.error ? `<div class="job-item-error">${esc(item.error)}</div>` : ''}
-            </div>
-            ${jobStatusBadge(item.status)}
-          </div>`;
-        }).join('')}
-      </div>
+      <summary>${count} work${count === 1 ? '' : 's'}</summary>
+      <div class="job-items">${body}</div>
     </details>`;
   }
   const canCancel = (job.status === 'queued' || job.status === 'running') && !job.cancel_requested;
@@ -2576,8 +2701,13 @@ function renderQueueList() {
   }
   container.innerHTML = `<div class="queue-list">${jobs.map(queueJobHtml).join('')}</div>`;
   container.querySelectorAll('details[data-job-details]').forEach((details) => {
-    details.addEventListener('toggle', () => {
-      state.queueOpen[Number(details.dataset.jobDetails)] = details.open;
+    details.addEventListener('toggle', async () => {
+      const jobId = Number(details.dataset.jobDetails);
+      state.queueOpen[jobId] = details.open;
+      if (details.open && !state.jobDetails[String(jobId)]) {
+        const detail = await fetchJobDetails(jobId);
+        if (detail && state.view === 'queue') renderQueueList();
+      }
     });
   });
   container.querySelectorAll('[data-action="cancel-job"]').forEach((btn) => {
@@ -2612,7 +2742,7 @@ function jobSummaryMessage(job) {
 async function refreshJobs(notify = true) {
   let data;
   try {
-    data = await api('/api/jobs', { params: { limit: 20 } });
+    data = await api('/api/jobs', { params: { limit: 100 } });
   } catch (err) {
     return;
   }
@@ -2637,9 +2767,23 @@ async function refreshJobs(notify = true) {
     }
   }
   state.jobStatuses = Object.fromEntries(jobs.map((job) => [job.id, job.status]));
+  const currentIds = new Set(jobs.map((job) => String(job.id)));
+  for (const key of Object.keys(state.jobDetails)) {
+    if (!currentIds.has(key)) delete state.jobDetails[key];
+  }
   state.jobs = jobs;
   updateChrome();
-  if (state.view === 'queue') renderQueueList();
+  if (state.view === 'queue') {
+    await Promise.all(jobs.map(async (job) => {
+      const key = String(job.id);
+      if (isActiveJob(job) && job.total > 0) {
+        await fetchJobDetails(job.id, true);
+      } else if (state.queueOpen[job.id] && !state.jobDetails[key]) {
+        await fetchJobDetails(job.id);
+      }
+    }));
+    if (state.view === 'queue') renderQueueList();
+  }
   if (libraryNeedsRefresh && state.view === 'library') refreshLibraryCurrent();
 }
 

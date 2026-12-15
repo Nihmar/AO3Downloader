@@ -89,5 +89,11 @@ tests/
   AO3 lists for that work.
 - Jobs run in a daemon background thread with a `ThreadPoolExecutor`; queued or
   running jobs are marked failed on server restart (`db.init_db`).
+- Bulk jobs carry `{filters, formats, limit, offset}`; `offset` maps to AO3
+  search pages (`offset // 20 + 1`, skipping `offset % 20` on the first page).
+  The UI splits large ranges into multiple `AO3_BULK_MAX`-sized jobs.
+- `GET /api/jobs` returns summaries without `items`; `GET /api/jobs/{id}`
+  returns the per-work list, and the queue UI loads it lazily to keep large
+  batch queues light.
 - Auth session cookies are persisted in the `settings` SQLite table; passwords
   are never stored.
