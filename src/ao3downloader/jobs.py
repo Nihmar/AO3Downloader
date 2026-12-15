@@ -1,0 +1,600 @@
+from __future__ import annotations
+
+import logging
+import queue
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+from . import db
+from .ao3 import AO3Client, DownloadError, LoginRequiredError
+from .ao3.errors import AO3Error
+from .ao3.filters import FORMATS, normalize_filters
+from .config import Settings
+from .library import store
+from .library.paths import filename_for_format, folder_for_work, safe_join
+
+logger = logging.getLogger(__name__)
+
+
+def _item_to_dict(row) -> dict:
+    item = dict(row)
+    item["formats"] = db.json_loads(item.get("formats"), ["html"])
+    item["files_created"] = db.json_loads(item.get("files_created"), [])
+    return item
+
+
+def _job_to_dict(row, items: list[dict] | None = None) -> dict:
+    job = dict(row)
+    job["payload"] = db.json_loads(job.get("payload"), {})
+    job["cancel_requested"] = bool(job.get("cancel_requested"))
+    if items is not None:
+        job["items"] = items
+    return job
+
+
+def get_job(db_path: Path, job_id: int, include_items: bool = True) -> dict | None:
+    with db.connect(db_path) as conn:
+        row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        if row is None:
+            return None
+        items = None
+        if include_items:
+            item_rows = conn.execute(
+                "SELECT * FROM job_items WHERE job_id = ? ORDER BY id", (job_id,)
+            ).fetchall()
+            items = [_item_to_dict(item) for item in item_rows]
+        return _job_to_dict(row, items)
+
+
+def list_jobs(db_path: Path, limit: int = 20, include_items: bool = True) -> list[dict]:
+    with db.connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM jobs ORDER BY id DESC LIMIT ?", (max(1, min(100, limit)),)
+        ).fetchall()
+        jobs: list[dict] = []
+        for row in rows:
+            items = None
+            if include_items:
+                item_rows = conn.execute(
+                    "SELECT * FROM job_items WHERE job_id = ? ORDER BY id", (row["id"],)
+                ).fetchall()
+                items = [_item_to_dict(item) for item in item_rows]
+            jobs.append(_job_to_dict(row, items))
+        return jobs
+
+
+def cancel_job(db_path: Path, job_id: int) -> dict | None:
+    now = db.utcnow()
+    with db.connect(db_path) as conn:
+        row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        if row is None:
+            return None
+        status = row["status"]
+        if status in {"queued", "running"}:
+            conn.execute(
+                "UPDATE jobs SET cancel_requested = 1, updated_at = ? WHERE id = ?",
+                (now, job_id),
+            )
+            if status == "queued":
+                conn.execute(
+                    "UPDATE jobs SET status = 'cancelled', updated_at = ? WHERE id = ?",
+                    (now, job_id),
+                )
+                conn.execute(
+                    "UPDATE job_items SET status = 'cancelled', error = 'Cancelled', updated_at = ? "
+                    "WHERE job_id = ? AND status = 'queued'",
+                    (now, job_id),
+                )
+    return get_job(db_path, job_id)
+
+
+def clear_finished_jobs(db_path: Path) -> int:
+    with db.connect(db_path) as conn:
+        cursor = conn.execute(
+            "DELETE FROM jobs WHERE status IN ('completed', 'partial', 'failed', 'cancelled')"
+        )
+        return cursor.rowcount
+
+
+def _normalize_formats(formats: list[str] | None) -> list[str]:
+    result: list[str] = []
+    for fmt in formats or []:
+        fmt = str(fmt).strip().lower()
+        if fmt in FORMATS and fmt not in result:
+            result.append(fmt)
+    return result or ["html"]
+
+
+class DownloadManager:
+    """Queues and executes download/update jobs in background threads."""
+
+    def __init__(self, settings: Settings, client: AO3Client) -> None:
+        self.settings = settings
+        self.client = client
+        self.db_path = settings.db_path
+        self.settings.ensure_dirs()
+        self._queue: queue.Queue[int | None] = queue.Queue()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._job_loop, name="ao3-job-runner", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._queue.put(None)
+
+    # -------------------------------------------------------------- submitting
+    def submit_download(
+        self,
+        work_ids: list[int],
+        formats: list[str] | None = None,
+        titles: dict[int, str] | None = None,
+    ) -> dict:
+        ids: list[int] = []
+        for raw in work_ids:
+            try:
+                wid = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if wid not in ids:
+                ids.append(wid)
+        if not ids:
+            raise ValueError("No works selected.")
+        requested = _normalize_formats(formats)
+        title_map: dict[int, str] = {}
+        for key, value in (titles or {}).items():
+            try:
+                title_map[int(key)] = value
+            except (TypeError, ValueError):
+                continue
+        now = db.utcnow()
+        with db.connect(self.db_path) as conn:
+            cursor = conn.execute(
+                "INSERT INTO jobs (kind, status, total, payload, message, created_at, updated_at) "
+                "VALUES ('download', 'queued', ?, ?, NULL, ?, ?)",
+                (len(ids), db.json_dumps({"formats": requested}), now, now),
+            )
+            job_id = cursor.lastrowid
+            conn.executemany(
+                "INSERT INTO job_items (job_id, work_id, title, formats, status, updated_at) "
+                "VALUES (?, ?, ?, ?, 'queued', ?)",
+                [(job_id, wid, title_map.get(wid), db.json_dumps(requested), now) for wid in ids],
+            )
+        self._queue.put(job_id)
+        return get_job(self.db_path, job_id)
+
+    def submit_bulk(self, filters: dict, formats: list[str] | None, limit: int) -> dict:
+        requested = _normalize_formats(formats)
+        limit = max(1, min(int(limit or self.settings.bulk_limit), self.settings.bulk_max))
+        normalized = normalize_filters(filters)
+        normalized["page"] = 1
+        now = db.utcnow()
+        with db.connect(self.db_path) as conn:
+            cursor = conn.execute(
+                "INSERT INTO jobs (kind, status, total, payload, message, created_at, updated_at) "
+                "VALUES ('bulk', 'queued', 0, ?, 'Collecting search results…', ?, ?)",
+                (
+                    db.json_dumps({"filters": normalized, "formats": requested, "limit": limit}),
+                    now,
+                    now,
+                ),
+            )
+            job_id = cursor.lastrowid
+        self._queue.put(job_id)
+        return get_job(self.db_path, job_id)
+
+    def submit_update(self, work_ids: list[int], force: bool = False) -> dict:
+        ids: list[int] = []
+        for raw in work_ids:
+            try:
+                wid = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if wid not in ids:
+                ids.append(wid)
+        if not ids:
+            raise ValueError("No works selected.")
+        now = db.utcnow()
+        with db.connect(self.db_path) as conn:
+            items = []
+            for wid in ids:
+                work = store.get_work(conn, wid)
+                if work is None:
+                    continue
+                formats = [f["format"] for f in work.get("files", [])] or ["html"]
+                items.append((wid, work.get("title"), db.json_dumps(formats), now))
+            if not items:
+                raise ValueError("Selected works are not in the library.")
+            cursor = conn.execute(
+                "INSERT INTO jobs (kind, status, total, payload, created_at, updated_at) "
+                "VALUES ('update', 'queued', ?, ?, ?, ?)",
+                (len(items), db.json_dumps({"force": bool(force)}), now, now),
+            )
+            job_id = cursor.lastrowid
+            conn.executemany(
+                "INSERT INTO job_items (job_id, work_id, title, formats, status, updated_at) "
+                "VALUES (?, ?, ?, ?, 'queued', ?)",
+                [(job_id, wid, title, fmts, ts) for wid, title, fmts, ts in items],
+            )
+        self._queue.put(job_id)
+        return get_job(self.db_path, job_id)
+
+    # ---------------------------------------------------------------- runner
+    def _job_loop(self) -> None:
+        while not self._stop.is_set():
+            job_id = self._queue.get()
+            if job_id is None:
+                self._queue.task_done()
+                break
+            try:
+                self._run_job(job_id)
+            except Exception as exc:  # pragma: no cover - defensive outer guard
+                logger.exception("Job %s crashed", job_id)
+                with db.connect(self.db_path) as conn:
+                    conn.execute(
+                        "UPDATE jobs SET status = 'failed', error = ?, updated_at = ? WHERE id = ?",
+                        (f"Unexpected error: {exc}", db.utcnow(), job_id),
+                    )
+            finally:
+                self._queue.task_done()
+
+    def _cancel_requested(self, job_id: int) -> bool:
+        with db.connect(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT cancel_requested, status FROM jobs WHERE id = ?", (job_id,)
+            ).fetchone()
+            return bool(row is None or row["cancel_requested"] or row["status"] == "cancelled")
+
+    def _run_job(self, job_id: int) -> None:
+        with db.connect(self.db_path) as conn:
+            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if row is None:
+                return
+            if row["status"] == "cancelled" or row["cancel_requested"]:
+                conn.execute(
+                    "UPDATE jobs SET status = 'cancelled', updated_at = ? WHERE id = ?",
+                    (db.utcnow(), job_id),
+                )
+                return
+            kind = row["kind"]
+            payload = db.json_loads(row["payload"], {})
+            conn.execute(
+                "UPDATE jobs SET status = 'running', updated_at = ? WHERE id = ?",
+                (db.utcnow(), job_id),
+            )
+
+        if kind == "bulk":
+            if not self._gather_bulk(job_id, payload):
+                return
+
+        with db.connect(self.db_path) as conn:
+            item_rows = conn.execute(
+                "SELECT * FROM job_items WHERE job_id = ? AND status = 'queued' ORDER BY id",
+                (job_id,),
+            ).fetchall()
+            items = [_item_to_dict(item) for item in item_rows]
+            conn.execute(
+                "UPDATE jobs SET total = (SELECT COUNT(*) FROM job_items WHERE job_id = ?), "
+                "updated_at = ? WHERE id = ?",
+                (job_id, db.utcnow(), job_id),
+            )
+
+        if items:
+            workers = max(1, self.settings.concurrency)
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ao3-dl") as pool:
+                futures = {
+                    pool.submit(self._process_item, job_id, item, payload): item for item in items
+                }
+                for future in as_completed(futures):
+                    try:
+                        future.result()
+                    except Exception as exc:  # pragma: no cover - defensive
+                        logger.exception("Job item crashed: %s", exc)
+
+        self._finalize_job(job_id, payload)
+
+    def _gather_bulk(self, job_id: int, payload: dict) -> bool:
+        filters = normalize_filters(payload.get("filters") or {})
+        formats = _normalize_formats(payload.get("formats"))
+        limit = max(
+            1, min(int(payload.get("limit") or self.settings.bulk_limit), self.settings.bulk_max)
+        )
+        page = 1
+        added = 0
+        seen: set[int] = set()
+        try:
+            while added < limit:
+                if self._cancel_requested(job_id):
+                    return True
+                page_filters = dict(filters)
+                page_filters["page"] = page
+                result = self.client.search(page_filters)
+                works = result.get("works") or []
+                if not works:
+                    break
+                now = db.utcnow()
+                new_items = []
+                for work in works:
+                    wid = int(work["id"])
+                    if wid in seen:
+                        continue
+                    seen.add(wid)
+                    new_items.append(
+                        (job_id, wid, work.get("title"), db.json_dumps(formats), "queued", now)
+                    )
+                    added += 1
+                    if added >= limit:
+                        break
+                with db.connect(self.db_path) as conn:
+                    conn.executemany(
+                        "INSERT INTO job_items (job_id, work_id, title, formats, status, updated_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        new_items,
+                    )
+                    conn.execute(
+                        "UPDATE jobs SET total = ?, message = ?, updated_at = ? WHERE id = ?",
+                        (
+                            added,
+                            f"Found {added} work(s); starting downloads…"
+                            if added < limit
+                            else f"Found {added} work(s)…",
+                            now,
+                            job_id,
+                        ),
+                    )
+                pages = result.get("pages") or 0
+                if pages and page >= pages:
+                    break
+                page += 1
+        except AO3Error as exc:
+            with db.connect(self.db_path) as conn:
+                conn.execute(
+                    "UPDATE jobs SET status = 'failed', error = ?, message = NULL, updated_at = ? WHERE id = ?",
+                    (str(exc), db.utcnow(), job_id),
+                )
+                conn.execute(
+                    "UPDATE job_items SET status = 'cancelled', error = 'Search failed', updated_at = ? "
+                    "WHERE job_id = ? AND status = 'queued'",
+                    (db.utcnow(), job_id),
+                )
+            return False
+        except Exception as exc:
+            logger.exception("Bulk search failed")
+            with db.connect(self.db_path) as conn:
+                conn.execute(
+                    "UPDATE jobs SET status = 'failed', error = ?, message = NULL, updated_at = ? WHERE id = ?",
+                    (f"Search failed: {exc}", db.utcnow(), job_id),
+                )
+            return False
+        with db.connect(self.db_path) as conn:
+            conn.execute(
+                "UPDATE jobs SET message = ?, updated_at = ? WHERE id = ?",
+                (
+                    "No search results found." if added == 0 else f"Downloading {added} work(s)…",
+                    db.utcnow(),
+                    job_id,
+                ),
+            )
+        return True
+
+    def _process_item(self, job_id: int, item: dict, payload: dict) -> None:
+        now = db.utcnow()
+        if self._cancel_requested(job_id):
+            with db.connect(self.db_path) as conn:
+                conn.execute(
+                    "UPDATE job_items SET status = 'cancelled', error = 'Cancelled', updated_at = ? "
+                    "WHERE id = ?",
+                    (now, item["id"]),
+                )
+                self._update_job_counts(conn, job_id)
+            return
+
+        with db.connect(self.db_path) as conn:
+            conn.execute(
+                "UPDATE job_items SET status = 'running', updated_at = ? WHERE id = ?",
+                (now, item["id"]),
+            )
+
+        kind_row = None
+        with db.connect(self.db_path) as conn:
+            kind_row = conn.execute("SELECT kind FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        kind = kind_row["kind"] if kind_row else "download"
+
+        status = "done"
+        error: str | None = None
+        files: list[str] = []
+        try:
+            if kind == "update":
+                result = self._update_one(item, payload)
+            else:
+                result = self._download_one(item["work_id"], item["formats"])
+            status = result.get("status", "done")
+            files = result.get("files", [])
+            warnings = result.get("warnings") or []
+            if warnings:
+                error = "; ".join(warnings)
+        except (AO3Error, ValueError) as exc:
+            status = "failed"
+            error = str(exc)
+        except Exception as exc:
+            logger.exception("Unexpected download error")
+            status = "failed"
+            error = f"Unexpected error: {exc}"
+
+        with db.connect(self.db_path) as conn:
+            conn.execute(
+                "UPDATE job_items SET status = ?, error = ?, files_created = ?, updated_at = ? "
+                "WHERE id = ?",
+                (status, error, db.json_dumps(files), db.utcnow(), item["id"]),
+            )
+            self._update_job_counts(conn, job_id)
+
+    def _update_job_counts(self, conn, job_id: int) -> None:
+        rows = conn.execute(
+            "SELECT status, COUNT(*) AS count FROM job_items WHERE job_id = ? GROUP BY status",
+            (job_id,),
+        ).fetchall()
+        counts = {row["status"]: row["count"] for row in rows}
+        total = sum(counts.values())
+        completed = counts.get("done", 0) + counts.get("skipped", 0)
+        failed = counts.get("failed", 0)
+        conn.execute(
+            "UPDATE jobs SET total = ?, completed = ?, failed = ?, updated_at = ? WHERE id = ?",
+            (total, completed, failed, db.utcnow(), job_id),
+        )
+
+    def _finalize_job(self, job_id: int, payload: dict) -> None:
+        with db.connect(self.db_path) as conn:
+            self._update_job_counts(conn, job_id)
+            job = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if job is None:
+                return
+            if job["status"] in {"failed", "cancelled"}:
+                return
+            rows = conn.execute(
+                "SELECT status, COUNT(*) AS count FROM job_items WHERE job_id = ? GROUP BY status",
+                (job_id,),
+            ).fetchall()
+            counts = {row["status"]: row["count"] for row in rows}
+            total = sum(counts.values())
+            failed = counts.get("failed", 0)
+            cancelled = counts.get("cancelled", 0)
+            if self._cancel_requested(job_id):
+                conn.execute(
+                    "UPDATE job_items SET status = 'cancelled', error = COALESCE(error, 'Cancelled'), "
+                    "updated_at = ? WHERE job_id = ? AND status = 'queued'",
+                    (db.utcnow(), job_id),
+                )
+            if cancelled or (job["cancel_requested"] and cancelled):
+                status = "cancelled"
+            elif total == 0:
+                status = "completed"
+            elif failed == total:
+                status = "failed"
+            elif failed > 0:
+                status = "partial"
+            else:
+                status = "completed"
+            error = job["error"]
+            if status == "failed" and not error:
+                first_error = conn.execute(
+                    "SELECT error FROM job_items WHERE job_id = ? AND status = 'failed' AND error IS NOT NULL LIMIT 1",
+                    (job_id,),
+                ).fetchone()
+                if first_error:
+                    error = first_error["error"]
+            conn.execute(
+                "UPDATE jobs SET status = ?, error = ?, message = NULL, updated_at = ? WHERE id = ?",
+                (status, error, db.utcnow(), job_id),
+            )
+            self._update_job_counts(conn, job_id)
+
+    # ------------------------------------------------------------- work logic
+    def _download_one(
+        self, work_id: int, formats: list[str] | None, prefetched: dict | None = None
+    ) -> dict:
+        requested = _normalize_formats(formats)
+        fetch = prefetched or self.client.fetch_work(work_id)
+        work_meta = fetch["work"]
+        available_urls: dict[str, str] = fetch.get("format_urls") or {}
+        work_id = int(work_id)
+
+        with db.connect(self.db_path) as conn:
+            existing = store.get_work(conn, work_id)
+        existing_folder = existing.get("folder") if existing else None
+        folder = existing_folder or folder_for_work(work_meta)
+
+        downloaded: list[tuple[str, str, int]] = []
+        warnings: list[str] = []
+        fatal_login: LoginRequiredError | None = None
+
+        for fmt in requested:
+            filename = filename_for_format(work_meta.get("title"), work_id, fmt)
+            relative = f"{folder}/{filename}"
+            destination = safe_join(self.settings.downloads_dir, relative)
+            try:
+                if fmt in available_urls:
+                    size = self.client.download_to_path(
+                        available_urls[fmt],
+                        destination,
+                        fmt,
+                        referer=f"{self.client.base_url}/works/{work_id}",
+                    )
+                elif fmt == "html":
+                    size = self.client.download_html_fallback(work_id, destination)
+                else:
+                    warnings.append(f"{fmt.upper()} is not available for this work")
+                    continue
+            except LoginRequiredError as exc:
+                fatal_login = exc
+                if not downloaded:
+                    raise
+                warnings.append(f"{fmt.upper()}: {exc}")
+                break
+            except AO3Error as exc:
+                warnings.append(f"{fmt.upper()}: {exc}")
+                continue
+            downloaded.append((fmt, relative, size))
+
+        now = db.utcnow()
+        with db.connect(self.db_path) as conn:
+            existing = store.get_work(conn, work_id)
+            old_files = {f["format"]: f for f in (existing or {}).get("files", [])}
+            if existing or downloaded:
+                store.upsert_work(conn, work_meta, folder=folder)
+                for fmt, relative, size in downloaded:
+                    store.set_work_folder(conn, work_id, folder)
+                    store.record_file(conn, work_id, fmt, relative, size, now)
+                    old = old_files.get(fmt)
+                    if old and old["relative_path"] != relative:
+                        try:
+                            old_path = safe_join(self.settings.downloads_dir, old["relative_path"])
+                            old_path.unlink(missing_ok=True)
+                        except (OSError, ValueError):
+                            pass
+            if fatal_login and not downloaded:
+                raise fatal_login
+            if not downloaded:
+                message = "; ".join(warnings) or "No requested formats could be downloaded."
+                if existing and available_urls:
+                    # Metadata was refreshed; report the per-format failures.
+                    pass
+                raise DownloadError(message)
+
+        return {
+            "status": "done",
+            "files": [fmt for fmt, _, _ in downloaded],
+            "warnings": warnings,
+        }
+
+    def _update_one(self, item: dict, payload: dict) -> dict:
+        work_id = int(item["work_id"])
+        force = bool(payload.get("force"))
+        fetch = self.client.fetch_work(work_id)
+        work_meta = fetch["work"]
+        with db.connect(self.db_path) as conn:
+            existing = store.get_work(conn, work_id)
+        if existing is None:
+            raise DownloadError(f"Work {work_id} is not in the library. Download it first.")
+
+        stored_ts = existing.get("ao3_updated_at")
+        new_ts = work_meta.get("ao3_updated_at")
+        content_changed = bool(new_ts is not None and stored_ts is not None and new_ts != stored_ts)
+        chapter_changed = existing.get("chapters_current") != work_meta.get("chapters_current")
+        missing_files = False
+        for file in existing.get("files", []):
+            try:
+                path = safe_join(self.settings.downloads_dir, file["relative_path"])
+                if not path.is_file():
+                    missing_files = True
+            except ValueError:
+                missing_files = True
+        if not force and not content_changed and not chapter_changed and not missing_files:
+            with db.connect(self.db_path) as conn:
+                store.upsert_work(conn, work_meta, folder=existing.get("folder"))
+            return {"status": "skipped", "files": [], "warnings": []}
+
+        formats = [file["format"] for file in existing.get("files", [])] or ["html"]
+        result = self._download_one(work_id, formats, prefetched=fetch)
+        result["status"] = "done"
+        return result

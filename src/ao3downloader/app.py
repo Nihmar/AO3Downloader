@@ -1,0 +1,437 @@
+from __future__ import annotations
+
+import logging
+import shutil
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Annotated
+
+from fastapi import Body, FastAPI, HTTPException, Query
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import __version__, db
+from .ao3 import (
+    AO3Client,
+    AO3Error,
+    AO3RateLimited,
+    AO3Unavailable,
+    InvalidURL,
+    LoginRequiredError,
+    WorkNotFoundError,
+    option_metadata,
+    parse_search_url,
+)
+from .ao3.errors import AO3AuthError
+from .config import Settings
+from .jobs import (
+    DownloadManager,
+    cancel_job,
+    clear_finished_jobs,
+    get_job,
+    list_jobs,
+)
+from .library import store
+from .library.paths import safe_join
+
+logger = logging.getLogger(__name__)
+STATIC_DIR = Path(__file__).parent / "static"
+
+MEDIA_TYPES = {
+    "html": "text/html; charset=utf-8",
+    "pdf": "application/pdf",
+    "epub": "application/epub+zip",
+    "mobi": "application/x-mobipocket-ebook",
+    "azw3": "application/vnd.amazon.ebook",
+}
+INLINE_FORMATS = {"html", "pdf"}
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class CookieRequest(BaseModel):
+    cookie: str
+
+
+class UrlRequest(BaseModel):
+    url: str
+
+
+class DownloadRequest(BaseModel):
+    work_ids: list[int] = Field(min_length=1)
+    formats: list[str] = Field(default_factory=lambda: ["html"])
+    titles: dict[str, str] = Field(default_factory=dict)
+
+
+class BulkDownloadRequest(BaseModel):
+    filters: dict = Field(default_factory=dict)
+    formats: list[str] = Field(default_factory=lambda: ["html"])
+    limit: int | None = None
+
+
+class UpdateRequest(BaseModel):
+    work_ids: list[int] = Field(min_length=1)
+    force: bool = False
+
+
+class PresetRequest(BaseModel):
+    name: str
+    filters: dict = Field(default_factory=dict)
+
+
+class LibrarySearchRequest(BaseModel):
+    filters: dict = Field(default_factory=dict)
+    page: int = 1
+    per_page: int = 20
+
+
+def _public_work(work: dict) -> dict:
+    files = []
+    for file in work.get("files", []):
+        fmt = file["format"]
+        files.append(
+            {
+                **file,
+                "open_url": f"/api/library/works/{work['id']}/files/{fmt}",
+                "download_url": f"/api/library/works/{work['id']}/files/{fmt}?download=1",
+            }
+        )
+    result = dict(work)
+    result["files"] = files
+    return result
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or Settings.from_env()
+    settings.ensure_dirs()
+    db.init_db(settings.db_path)
+
+    client = AO3Client(settings)
+    with db.connect(settings.db_path) as conn:
+        cookies = db.json_loads(store.get_setting(conn, "ao3_cookies"), [])
+        username = store.get_setting(conn, "ao3_username")
+    if cookies:
+        client.load_cookies(cookies)
+    if username:
+        client.username = username
+
+    manager = DownloadManager(settings, client)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        yield
+        manager.stop()
+
+    app = FastAPI(title="AO3Downloader", version=__version__, lifespan=lifespan)
+    app.state.settings = settings
+    app.state.client = client
+    app.state.manager = manager
+
+    # ------------------------------------------------------------- handlers
+    @app.exception_handler(AO3RateLimited)
+    async def rate_limit_handler(_request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=429)
+
+    @app.exception_handler(AO3Unavailable)
+    async def unavailable_handler(_request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=503)
+
+    @app.exception_handler(LoginRequiredError)
+    async def login_required_handler(_request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=401)
+
+    @app.exception_handler(AO3AuthError)
+    async def auth_error_handler(_request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=401)
+
+    @app.exception_handler(WorkNotFoundError)
+    async def not_found_handler(_request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=404)
+
+    @app.exception_handler(InvalidURL)
+    async def invalid_url_handler(_request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=400)
+
+    @app.exception_handler(AO3Error)
+    async def ao3_error_handler(_request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=502)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_handler(_request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=422)
+
+    # ----------------------------------------------------------------- meta
+    @app.get("/api/meta")
+    def meta():
+        data = option_metadata()
+        data.update(
+            {
+                "version": __version__,
+                "data_dir": str(settings.data_dir),
+                "downloads_dir": str(settings.downloads_dir),
+                "bulk_limit": settings.bulk_limit,
+                "bulk_max": settings.bulk_max,
+                "concurrency": settings.concurrency,
+                "min_interval": settings.min_interval,
+                "default_formats": ["html"],
+            }
+        )
+        return data
+
+    # ----------------------------------------------------------------- auth
+    def _auth_status() -> dict:
+        cookies = client.cookies_for_storage()
+        return {
+            "authenticated": bool(client.username),
+            "username": client.username,
+            "cookie_count": len(cookies),
+        }
+
+    def _persist_auth() -> None:
+        with db.connect(settings.db_path) as conn:
+            store.set_setting(conn, "ao3_cookies", db.json_dumps(client.cookies_for_storage()))
+            if client.username:
+                store.set_setting(conn, "ao3_username", client.username)
+            else:
+                store.delete_setting(conn, "ao3_username")
+
+    @app.get("/api/auth/status")
+    def auth_status():
+        return _auth_status()
+
+    @app.post("/api/auth/login")
+    def auth_login(payload: LoginRequest):
+        username = client.login(payload.username, payload.password)
+        _persist_auth()
+        return {"authenticated": True, "username": username}
+
+    @app.post("/api/auth/cookie")
+    def auth_cookie(payload: CookieRequest):
+        username = client.login_with_cookie(payload.cookie)
+        _persist_auth()
+        return {"authenticated": True, "username": username}
+
+    @app.post("/api/auth/verify")
+    def auth_verify():
+        if not client.cookies_for_storage():
+            client.username = None
+            _persist_auth()
+            return _auth_status()
+        try:
+            client.verify_session()
+        except AO3Error:
+            raise
+        if not client.username:
+            client.clear_session()
+        _persist_auth()
+        return _auth_status()
+
+    @app.post("/api/auth/logout")
+    def auth_logout():
+        client.clear_session()
+        _persist_auth()
+        return _auth_status()
+
+    # --------------------------------------------------------------- search
+    @app.post("/api/search")
+    def search(filters: Annotated[dict | None, Body()] = None):
+        return client.search(filters or {})
+
+    @app.post("/api/search/parse-url")
+    def search_parse_url(payload: UrlRequest):
+        return parse_search_url(payload.url)
+
+    @app.get("/api/autocomplete")
+    def autocomplete(
+        type: str = Query(default="fandom"),
+        q: str = Query(default=""),
+    ):
+        return {"results": client.autocomplete(type, q)}
+
+    @app.get("/api/ao3/work/{work_id}")
+    def ao3_work(work_id: int):
+        data = client.fetch_work(work_id)
+        return {
+            "work": data["work"],
+            "formats": data["formats"],
+            "ao3_url": data["ao3_url"],
+        }
+
+    # -------------------------------------------------------------- presets
+    @app.get("/api/presets")
+    def presets_list():
+        with db.connect(settings.db_path) as conn:
+            return {"presets": store.list_presets(conn)}
+
+    @app.post("/api/presets")
+    def presets_create(payload: PresetRequest):
+        try:
+            with db.connect(settings.db_path) as conn:
+                preset = store.create_preset(conn, payload.name, payload.filters)
+        except Exception as exc:
+            if "UNIQUE" in str(exc).upper():
+                raise HTTPException(
+                    status_code=409, detail="A preset with that name already exists."
+                ) from exc
+            raise
+        return preset
+
+    @app.delete("/api/presets/{preset_id}")
+    def presets_delete(preset_id: int):
+        with db.connect(settings.db_path) as conn:
+            if not store.delete_preset(conn, preset_id):
+                raise HTTPException(status_code=404, detail="Preset not found.")
+        return {"deleted": True}
+
+    # --------------------------------------------------------------- jobs
+    @app.post("/api/downloads", status_code=202)
+    def downloads_create(payload: DownloadRequest):
+        try:
+            return manager.submit_download(payload.work_ids, payload.formats, payload.titles)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/downloads/bulk", status_code=202)
+    def downloads_bulk(payload: BulkDownloadRequest):
+        limit = payload.limit if payload.limit is not None else settings.bulk_limit
+        if limit < 1:
+            raise HTTPException(status_code=400, detail="Limit must be at least 1.")
+        return manager.submit_bulk(payload.filters, payload.formats, min(limit, settings.bulk_max))
+
+    @app.post("/api/library/update", status_code=202)
+    def library_update(payload: UpdateRequest):
+        try:
+            return manager.submit_update(payload.work_ids, payload.force)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/jobs")
+    def jobs_list(limit: int = Query(default=20, ge=1, le=100)):
+        return {"jobs": list_jobs(settings.db_path, limit=limit)}
+
+    @app.delete("/api/jobs")
+    def jobs_clear():
+        return {"deleted": clear_finished_jobs(settings.db_path)}
+
+    @app.get("/api/jobs/{job_id}")
+    def jobs_get(job_id: int):
+        job = get_job(settings.db_path, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Job not found.")
+        return job
+
+    @app.post("/api/jobs/{job_id}/cancel")
+    def jobs_cancel(job_id: int):
+        job = cancel_job(settings.db_path, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Job not found.")
+        return job
+
+    # -------------------------------------------------------------- library
+    @app.post("/api/library/search")
+    def library_search(payload: LibrarySearchRequest):
+        with db.connect(settings.db_path) as conn:
+            result = store.list_works(
+                conn, payload.filters, page=payload.page, per_page=payload.per_page
+            )
+        result["works"] = [_public_work(work) for work in result["works"]]
+        return result
+
+    @app.get("/api/library/facets")
+    def library_facets():
+        with db.connect(settings.db_path) as conn:
+            return store.facets(conn)
+
+    @app.get("/api/library/works/{work_id}")
+    def library_work(work_id: int):
+        with db.connect(settings.db_path) as conn:
+            work = store.get_work(conn, work_id)
+        if work is None:
+            raise HTTPException(status_code=404, detail="Work not found in library.")
+        return _public_work(work)
+
+    @app.get("/api/library/works/{work_id}/files/{fmt}")
+    def library_file(work_id: int, fmt: str, download: bool = False):
+        fmt = fmt.lower()
+        with db.connect(settings.db_path) as conn:
+            work = store.get_work(conn, work_id)
+            file = store.get_file(conn, work_id, fmt)
+        if work is None or file is None:
+            raise HTTPException(status_code=404, detail="File not found in library.")
+        try:
+            path = safe_join(settings.downloads_dir, file["relative_path"])
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid file path.") from exc
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="File is missing from disk.")
+        inline = fmt in INLINE_FORMATS and not download
+        return FileResponse(
+            path,
+            media_type=MEDIA_TYPES.get(fmt, "application/octet-stream"),
+            filename=path.name,
+            content_disposition_type="inline" if inline else "attachment",
+        )
+
+    @app.delete("/api/library/works/{work_id}/files/{fmt}")
+    def library_file_delete(work_id: int, fmt: str):
+        fmt = fmt.lower()
+        with db.connect(settings.db_path) as conn:
+            work = store.get_work(conn, work_id)
+            file = store.delete_file_record(conn, work_id, fmt)
+            if work is None or file is None:
+                raise HTTPException(status_code=404, detail="File not found in library.")
+            try:
+                path = safe_join(settings.downloads_dir, file["relative_path"])
+                path.unlink(missing_ok=True)
+            except (OSError, ValueError):
+                pass
+            remaining = store.get_work(conn, work_id)
+            if remaining is not None and not remaining["files"]:
+                folder = remaining.get("folder")
+                store.delete_work(conn, work_id)
+                if folder:
+                    try:
+                        folder_path = safe_join(settings.downloads_dir, folder)
+                        if folder_path.is_dir():
+                            shutil.rmtree(folder_path, ignore_errors=True)
+                    except ValueError:
+                        pass
+        return {"deleted": True}
+
+    @app.delete("/api/library/works/{work_id}")
+    def library_work_delete(work_id: int):
+        with db.connect(settings.db_path) as conn:
+            work = store.get_work(conn, work_id)
+            if work is None:
+                raise HTTPException(status_code=404, detail="Work not found in library.")
+            store.delete_work(conn, work_id)
+        folder = work.get("folder")
+        if folder:
+            try:
+                folder_path = safe_join(settings.downloads_dir, folder)
+                if folder_path.is_dir():
+                    shutil.rmtree(folder_path, ignore_errors=True)
+            except ValueError:
+                logger.warning("Refusing to remove unsafe folder path: %s", folder)
+        return {"deleted": True}
+
+    # --------------------------------------------------------------- static
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+    @app.get("/", include_in_schema=False)
+    def index():
+        return FileResponse(STATIC_DIR / "index.html")
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon():
+        icon = STATIC_DIR / "favicon.svg"
+        if icon.is_file():
+            return FileResponse(icon, media_type="image/svg+xml")
+        raise HTTPException(status_code=404)
+
+    return app

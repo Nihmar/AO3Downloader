@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS works (
     title TEXT NOT NULL,
     authors TEXT NOT NULL DEFAULT '[]',
     fandoms TEXT NOT NULL DEFAULT '[]',
+    fandom_count INTEGER NOT NULL DEFAULT 0,
     rating TEXT,
     archive_warnings TEXT NOT NULL DEFAULT '[]',
     categories TEXT NOT NULL DEFAULT '[]',
@@ -69,6 +70,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     failed INTEGER NOT NULL DEFAULT 0,
     message TEXT,
     error TEXT,
+    payload TEXT NOT NULL DEFAULT '{}',
+    cancel_requested INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
