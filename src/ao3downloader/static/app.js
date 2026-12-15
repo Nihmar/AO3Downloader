@@ -2832,12 +2832,13 @@ function renderSettingsView(root) {
       <div class="page-header">
         <div>
           <h1 class="page-title">Settings</h1>
-          <p class="page-subtitle">AO3 account, local storage, and app information.</p>
+          <p class="page-subtitle">AO3 account, download settings, local storage, and app information.</p>
         </div>
       </div>
       <div class="settings-grid">
         <div class="cards-stack settings-stack">
           <section class="card settings-card" id="settings-account-card"></section>
+          <section class="card settings-card" id="settings-runtime-card"></section>
           <section class="card settings-card">
             <h2>Saved filter presets</h2>
             <p class="hint">Presets are shared by AO3 search and the local library filters.</p>
@@ -2849,16 +2850,11 @@ function renderSettingsView(root) {
             <h2>App information</h2>
             <dl class="info-list">
               <div class="info-row"><dt>Version</dt><dd>${esc(meta.version)}</dd></div>
+              <div class="info-row"><dt>Listen address</dt><dd class="mono">${esc(meta.host)}:${esc(meta.port)}</dd></div>
               <div class="info-row"><dt>Data directory</dt><dd class="mono">${esc(meta.data_dir)}</dd></div>
               <div class="info-row"><dt>Downloads folder</dt><dd class="mono">${esc(meta.downloads_dir)}</dd></div>
-              <div class="info-row"><dt>Parallel jobs</dt><dd>${esc(meta.job_workers)}</dd></div>
-              <div class="info-row"><dt>Parallel works per job</dt><dd>${esc(meta.concurrency)}</dd></div>
-              <div class="info-row"><dt>Max parallel work slots</dt><dd>${esc(meta.job_workers * meta.concurrency)}</dd></div>
-              <div class="info-row"><dt>AO3 request spacing</dt><dd>${esc(meta.min_interval)}s</dd></div>
-              <div class="info-row"><dt>Bulk default / max per job</dt><dd>${esc(meta.bulk_limit)} / ${esc(meta.bulk_max)} works</dd></div>
-              <div class="info-row"><dt>Bulk collect max</dt><dd>${fmtNum(meta.bulk_collect_max)} results</dd></div>
             </dl>
-            <p class="hint" style="margin-top:12px">All files and the SQLite database stay in your data directory. Configure these with <span class="mono">AO3_DATA_DIR</span>, <span class="mono">AO3_CONCURRENCY</span>, etc.</p>
+            <p class="hint" style="margin-top:12px">Listen address, port, data directory, and AO3 base URL come from environment variables (<span class="mono">AO3_HOST</span>, <span class="mono">AO3_PORT</span>, <span class="mono">AO3_DATA_DIR</span>, <span class="mono">AO3_BASE_URL</span>) and need a restart to change. Download, worker, bulk, and timeout settings are editable in the card on the left and apply immediately.</p>
           </section>
           <section class="card settings-card">
             <h2>Respectful use</h2>
@@ -2869,6 +2865,7 @@ function renderSettingsView(root) {
     </div>`;
 
   renderSettingsAccount();
+  renderSettingsRuntime();
   root.querySelector('#settings-presets').addEventListener('click', async (event) => {
     const useBtn = event.target.closest('[data-settings-use-preset]');
     if (useBtn) {
@@ -2904,6 +2901,97 @@ function renderSettingsView(root) {
       } catch (err) {
         toast(err.message, 'error');
       }
+    }
+  });
+}
+
+
+function renderSettingsRuntime() {
+  const card = document.getElementById('settings-runtime-card');
+  if (!card) return;
+  const meta = state.meta;
+  const numField = (field, label, min, max, step = 1) => `
+    <div class="field">
+      <label for="setting-${field}">${esc(label)}</label>
+      <input class="input" id="setting-${field}" data-setting="${field}" type="number"
+        min="${min}" max="${max}" step="${step}" value="${esc(meta[field])}" />
+    </div>`;
+  card.innerHTML = `
+    <h2>Download &amp; AO3 settings</h2>
+    <p class="hint">Saved locally and applied immediately to new requests and jobs. Listener address, port, and data directory are environment-only and need a restart.</p>
+    <form id="runtime-settings-form" autocomplete="off" style="margin-top:12px">
+      <div class="form-grid">
+        ${numField('job_workers', 'Parallel background jobs', 1, 32)}
+        ${numField('concurrency', 'Parallel works per job', 1, 32)}
+        ${numField('min_interval', 'AO3 request spacing (seconds)', 0, 300, 0.5)}
+        ${numField('timeout', 'Request timeout (seconds)', 1, 600, 1)}
+        ${numField('retries', 'Retries on rate limit / errors', 0, 10)}
+        ${numField('bulk_limit', 'Bulk default results', 1, 100000)}
+        ${numField('bulk_max', 'Max works per download job', 1, 100000)}
+        ${numField('bulk_collect_max', 'Max results per bulk collect', 1, 1000000)}
+      </div>
+      <div class="field" style="margin-top:10px">
+        <label for="setting-user_agent">User-Agent</label>
+        <input class="input" id="setting-user_agent" data-setting="user_agent" type="text" maxlength="500" value="${esc(meta.user_agent || '')}" />
+      </div>
+      <p class="hint" style="margin-top:8px">Effective parallel work slots: <strong data-runtime-slots>${esc(meta.job_workers * meta.concurrency)}</strong> (parallel jobs × works per job). All AO3 requests still share one global request-spacing limiter.</p>
+      <div class="modal-note error hidden" data-runtime-error style="margin-top:10px"></div>
+      <div class="form-row" style="margin-top:12px">
+        <button type="submit" class="btn btn-primary">Save settings</button>
+        <button type="button" class="btn" data-runtime-reset>Reset to env defaults</button>
+      </div>
+    </form>`;
+
+  const form = card.querySelector('#runtime-settings-form');
+  const errorBox = card.querySelector('[data-runtime-error]');
+  const slotsEl = card.querySelector('[data-runtime-slots]');
+  const updateSlots = () => {
+    const jobs = Number(form.querySelector('[data-setting="job_workers"]').value) || 1;
+    const works = Number(form.querySelector('[data-setting="concurrency"]').value) || 1;
+    if (slotsEl) slotsEl.textContent = String(Math.max(1, Math.floor(jobs)) * Math.max(1, Math.floor(works)));
+  };
+  form.querySelector('[data-setting="job_workers"]').addEventListener('input', updateSlots);
+  form.querySelector('[data-setting="concurrency"]').addEventListener('input', updateSlots);
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const payload = {};
+    form.querySelectorAll('[data-setting]').forEach((input) => {
+      const field = input.dataset.setting;
+      payload[field] = field === 'user_agent' ? input.value.trim() : Number(input.value);
+    });
+    const submitBtn = form.querySelector('button[type="submit"]');
+    submitBtn.disabled = true;
+    errorBox.classList.add('hidden');
+    try {
+      const updated = await api('/api/settings', { method: 'PUT', body: payload });
+      state.meta = updated;
+      updateChrome();
+      toast('Settings saved and applied.', 'success');
+      renderCurrentView();
+    } catch (err) {
+      errorBox.textContent = err.message;
+      errorBox.classList.remove('hidden');
+      submitBtn.disabled = false;
+    }
+  });
+
+  card.querySelector('[data-runtime-reset]').addEventListener('click', async () => {
+    const ok = await confirmDialog({
+      title: 'Reset download settings?',
+      message: 'Reset download, worker, bulk, timeout, and User-Agent settings to the values from the environment (and built-in defaults)?',
+      confirmLabel: 'Reset settings',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const updated = await api('/api/settings/reset', { method: 'POST' });
+      state.meta = updated;
+      updateChrome();
+      toast('Settings reset to environment defaults.', 'success');
+      renderCurrentView();
+    } catch (err) {
+      toast(err.message, 'error');
     }
   });
 }

@@ -119,20 +119,44 @@ class DownloadManager:
         self._stop = threading.Event()
         self._work_locks: dict[int, threading.Lock] = {}
         self._work_locks_guard = threading.Lock()
-        worker_count = max(1, settings.job_workers)
-        self._threads = [
-            threading.Thread(target=self._job_loop, name=f"ao3-job-{i + 1}", daemon=True)
-            for i in range(worker_count)
-        ]
-        for thread in self._threads:
-            thread.start()
+        self._worker_lock = threading.Lock()
+        self._worker_seq = 0
+        self._threads: list[threading.Thread] = []
+        self._target_workers = max(1, min(32, int(settings.job_workers)))
+        self.set_job_workers(self._target_workers)
+
+    def _alive_workers_locked(self) -> list[threading.Thread]:
+        self._threads = [t for t in self._threads if t.is_alive()]
+        return self._threads
+
+    def set_job_workers(self, count: int) -> None:
+        """Grow or shrink the background job worker pool without a restart."""
+        count = max(1, min(32, int(count)))
+        with self._worker_lock:
+            self._target_workers = count
+            alive = self._alive_workers_locked()
+            if len(alive) < count:
+                for _ in range(count - len(alive)):
+                    self._worker_seq += 1
+                    thread = threading.Thread(
+                        target=self._job_loop, name=f"ao3-job-{self._worker_seq}", daemon=True
+                    )
+                    self._threads.append(thread)
+                    thread.start()
+            elif len(alive) > count:
+                for _ in range(len(alive) - count):
+                    self._queue.put(None)
 
     def stop(self) -> None:
         if self._stop.is_set():
             return
         self._stop.set()
-        for _ in self._threads:
+        with self._worker_lock:
+            alive = self._alive_workers_locked()
+        for _ in alive:
             self._queue.put(None)
+        for thread in alive:
+            thread.join(timeout=0.5)
 
     def _work_lock(self, work_id: int) -> threading.Lock:
         with self._work_locks_guard:
@@ -252,12 +276,42 @@ class DownloadManager:
         return get_job(self.db_path, job_id)
 
     # ---------------------------------------------------------------- runner
+    def _worker_should_exit(self) -> bool:
+        current = threading.current_thread()
+        with self._worker_lock:
+            alive = self._alive_workers_locked()
+            if len(alive) > self._target_workers and current in alive:
+                self._threads.remove(current)
+                return True
+        return False
+
+    def _remove_current_worker(self) -> None:
+        current = threading.current_thread()
+        with self._worker_lock:
+            if current in self._threads:
+                self._threads.remove(current)
+
     def _job_loop(self) -> None:
         while not self._stop.is_set():
-            job_id = self._queue.get()
+            if self._worker_should_exit():
+                return
+            try:
+                job_id = self._queue.get(timeout=0.2)
+            except queue.Empty:
+                continue
             if job_id is None:
                 self._queue.task_done()
-                break
+                current = threading.current_thread()
+                with self._worker_lock:
+                    alive = self._alive_workers_locked()
+                    should_exit = self._stop.is_set() or (
+                        len(alive) > self._target_workers and current in alive
+                    )
+                    if should_exit and current in self._threads:
+                        self._threads.remove(current)
+                if should_exit:
+                    return
+                continue
             try:
                 self._run_job(job_id)
             except Exception as exc:  # pragma: no cover - defensive outer guard

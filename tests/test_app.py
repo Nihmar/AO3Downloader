@@ -9,8 +9,10 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from ao3downloader import db
 from ao3downloader.app import create_app
 from ao3downloader.config import Settings
+from ao3downloader.library import store
 
 
 def make_work(work_id: int = 1001, **overrides) -> dict:
@@ -539,6 +541,115 @@ def test_auth_cookie_persistence(tmp_path: Path):
         app2.state.manager.stop()
         logout1 = api.post("/api/auth/logout").json()
         assert logout1["authenticated"] is False
+    app.state.manager.stop()
+
+
+def _wait_threads(manager, expected: int, timeout: float = 2.0) -> None:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        alive = [t for t in manager._threads if t.is_alive()]
+        if len(alive) == expected:
+            return
+        time.sleep(0.02)
+    alive = [t for t in manager._threads if t.is_alive()]
+    raise AssertionError(f"Expected {expected} live job workers, got {len(alive)}")
+
+
+def test_runtime_settings_update_persist_reset_and_validation(tmp_path: Path, monkeypatch):
+    for var in (
+        "AO3_MIN_INTERVAL",
+        "AO3_TIMEOUT",
+        "AO3_RETRIES",
+        "AO3_CONCURRENCY",
+        "AO3_JOB_WORKERS",
+        "AO3_BULK_LIMIT",
+        "AO3_BULK_MAX",
+        "AO3_BULK_COLLECT_MAX",
+        "AO3_USER_AGENT",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    settings = Settings(data_dir=tmp_path)
+    app = create_app(settings)
+    with TestClient(app) as api:
+        meta = api.get("/api/meta").json()
+        assert meta["job_workers"] == 2 and meta["concurrency"] == 2
+        assert meta["host"] == "0.0.0.0" and meta["port"] == 8000
+        assert "user_agent" in meta
+
+        response = api.put(
+            "/api/settings",
+            json={
+                "job_workers": 3,
+                "concurrency": 4,
+                "min_interval": 1.5,
+                "timeout": 25,
+                "retries": 1,
+                "bulk_limit": 10,
+                "bulk_max": 5,
+                "bulk_collect_max": 50,
+                "user_agent": "TestAgent/1.0",
+            },
+        )
+        assert response.status_code == 200, response.text
+        updated = response.json()
+        assert updated["job_workers"] == 3 and updated["concurrency"] == 4
+        assert updated["min_interval"] == 1.5 and updated["timeout"] == 25
+        assert updated["retries"] == 1 and updated["user_agent"] == "TestAgent/1.0"
+        assert updated["bulk_limit"] == 10 and updated["bulk_max"] == 5
+        assert updated["bulk_collect_max"] == 50
+        assert settings.concurrency == 4 and settings.bulk_max == 5
+        assert app.state.client.base_headers["User-Agent"] == "TestAgent/1.0"
+        assert app.state.client.limiter.min_interval == 1.5
+        _wait_threads(app.state.manager, 3)
+
+        runtime = api.get("/api/settings").json()["runtime"]
+        assert runtime["job_workers"] == 3 and runtime["bulk_collect_max"] == 50
+        read_only = api.get("/api/settings").json()["read_only"]
+        assert read_only["data_dir"] == str(tmp_path)
+
+        # Validation errors do not mutate settings.
+        for bad in (
+            {"bulk_max": 100, "bulk_collect_max": 50},
+            {"job_workers": 0},
+            {"concurrency": 999},
+            {"min_interval": -1},
+            {"retries": 11},
+            {"user_agent": "   "},
+            {"bulk_limit": 60, "bulk_collect_max": 50},
+        ):
+            assert api.put("/api/settings", json=bad).status_code == 400, bad
+        assert settings.job_workers == 3 and settings.bulk_collect_max == 50
+
+        # Shrinking the worker pool works without a restart.
+        response = api.put("/api/settings", json={"job_workers": 1})
+        assert response.status_code == 200
+        _wait_threads(app.state.manager, 1)
+
+        # A new app instance loads the persisted runtime overrides.
+        app2 = create_app(Settings(data_dir=tmp_path))
+        with TestClient(app2) as api2:
+            meta2 = api2.get("/api/meta").json()
+            assert meta2["job_workers"] == 1 and meta2["concurrency"] == 4
+            assert meta2["min_interval"] == 1.5 and meta2["timeout"] == 25
+            assert meta2["bulk_max"] == 5 and meta2["bulk_collect_max"] == 50
+            assert meta2["user_agent"] == "TestAgent/1.0"
+            assert app2.state.client.base_headers["User-Agent"] == "TestAgent/1.0"
+            assert app2.state.client.limiter.min_interval == 1.5
+            _wait_threads(app2.state.manager, 1)
+
+            reset = api2.post("/api/settings/reset")
+            assert reset.status_code == 200
+            defaults = reset.json()
+            assert defaults["job_workers"] == 2 and defaults["concurrency"] == 2
+            assert defaults["min_interval"] == 5.0 and defaults["timeout"] == 40.0
+            assert defaults["retries"] == 2 and defaults["bulk_limit"] == 50
+            assert defaults["bulk_max"] == 200 and defaults["bulk_collect_max"] == 10000
+            assert defaults["user_agent"] != "TestAgent/1.0"
+            _wait_threads(app2.state.manager, 2)
+            with db.connect(tmp_path / "library.db") as conn:
+                assert store.get_setting(conn, "runtime_settings") is None
+        app2.state.manager.stop()
     app.state.manager.stop()
 
 

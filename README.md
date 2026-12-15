@@ -44,6 +44,10 @@ The UI is responsive (desktop and mobile) with dark and light themes.
   - Open or save files, view full details, add/re-download formats from AO3,
     check for/update changed works, delete individual files or whole works
 - **Saved filter presets** shared between AO3 search and the library filters
+- **Editable settings in the web app** (Settings → Download & AO3 settings):
+  request spacing, workers, concurrency, timeout, retries, bulk limits, and
+  User-Agent apply immediately and persist locally; one click resets them to
+  environment defaults
 - **AO3 account support**
   - Log in with username/email + password (form) for restricted works
   - Or paste a browser `Cookie` header from a logged-in AO3 session
@@ -79,6 +83,13 @@ the Python server.
 
 ## Configuration
 
+Most download, worker, bulk, timeout, and User-Agent settings can be changed at
+runtime in the web app under **Settings → Download & AO3 settings**. Changes are
+saved in `library.db`, apply immediately to new requests/jobs, and override the
+environment values below; **Reset to env defaults** restores the environment
+values. Listener address, port, data directory, and AO3 base URL are read-only in
+the UI and still require editing the environment and restarting.
+
 Set environment variables before running (all optional):
 
 | Variable | Default | Description |
@@ -96,6 +107,10 @@ Set environment variables before running (all optional):
 | `AO3_BULK_COLLECT_MAX` | `10000` | Max results that one bulk request can collect IDs for |
 | `AO3_USER_AGENT` | Browser-like UA with app suffix | Override the User-Agent |
 | `AO3_BASE_URL` | `https://archiveofourown.org` | AO3 base URL (for tests/mirrors) |
+
+Editable in the web app: request spacing, timeout, retries, background jobs,
+works per job, bulk default/max/collect limits, and User-Agent. Environment-only
+(requires restart): `AO3_HOST`, `AO3_PORT`, `AO3_DATA_DIR`, `AO3_BASE_URL`.
 
 ## Data layout
 

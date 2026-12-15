@@ -35,6 +35,10 @@ class RateLimiter:
         self._lock = threading.Lock()
         self._last = 0.0
 
+    def set_interval(self, min_interval: float) -> None:
+        with self._lock:
+            self.min_interval = max(0.0, float(min_interval))
+
     def wait(self) -> None:
         if self.min_interval <= 0:
             return

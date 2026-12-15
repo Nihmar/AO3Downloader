@@ -25,7 +25,7 @@ from .ao3 import (
     parse_search_url,
 )
 from .ao3.errors import AO3AuthError
-from .config import Settings
+from .config import Settings, merge_runtime_settings, runtime_settings_dict
 from .jobs import (
     DownloadManager,
     cancel_job,
@@ -91,6 +91,18 @@ class LibrarySearchRequest(BaseModel):
     per_page: int = 20
 
 
+class RuntimeSettingsRequest(BaseModel):
+    min_interval: float | None = None
+    timeout: float | None = None
+    retries: int | None = None
+    concurrency: int | None = None
+    job_workers: int | None = None
+    bulk_limit: int | None = None
+    bulk_max: int | None = None
+    bulk_collect_max: int | None = None
+    user_agent: str | None = None
+
+
 def _public_work(work: dict) -> dict:
     files = []
     for file in work.get("files", []):
@@ -111,6 +123,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     settings.ensure_dirs()
     db.init_db(settings.db_path)
+
+    with db.connect(settings.db_path) as conn:
+        saved_runtime = db.json_loads(store.get_setting(conn, "runtime_settings"), {})
+    try:
+        merge_runtime_settings(settings, saved_runtime)
+    except ValueError as exc:
+        logger.warning("Ignoring invalid saved runtime settings: %s", exc)
 
     client = AO3Client(settings)
     with db.connect(settings.db_path) as conn:
@@ -168,12 +187,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return JSONResponse({"detail": str(exc)}, status_code=422)
 
     # ----------------------------------------------------------------- meta
-    @app.get("/api/meta")
-    def meta():
+    def _meta_payload() -> dict:
         data = option_metadata()
         data.update(
             {
                 "version": __version__,
+                "host": settings.host,
+                "port": settings.port,
                 "data_dir": str(settings.data_dir),
                 "downloads_dir": str(settings.downloads_dir),
                 "bulk_limit": settings.bulk_limit,
@@ -182,10 +202,62 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "concurrency": settings.concurrency,
                 "job_workers": settings.job_workers,
                 "min_interval": settings.min_interval,
+                "timeout": settings.timeout,
+                "retries": settings.retries,
+                "user_agent": settings.user_agent,
                 "default_formats": ["html"],
             }
         )
         return data
+
+    def _apply_runtime_services() -> None:
+        client.base_headers["User-Agent"] = settings.user_agent
+        client.limiter.set_interval(settings.min_interval)
+        manager.set_job_workers(settings.job_workers)
+
+    def _persist_runtime_settings() -> None:
+        with db.connect(settings.db_path) as conn:
+            store.set_setting(
+                conn, "runtime_settings", db.json_dumps(runtime_settings_dict(settings))
+            )
+
+    @app.get("/api/meta")
+    def meta():
+        return _meta_payload()
+
+    @app.get("/api/settings")
+    def settings_get():
+        return {
+            "runtime": runtime_settings_dict(settings),
+            "read_only": {
+                "version": __version__,
+                "host": settings.host,
+                "port": settings.port,
+                "data_dir": str(settings.data_dir),
+                "downloads_dir": str(settings.downloads_dir),
+                "ao3_base_url": settings.ao3_base_url,
+            },
+        }
+
+    @app.put("/api/settings")
+    def settings_update(payload: RuntimeSettingsRequest):
+        updates = payload.model_dump(exclude_none=True)
+        try:
+            merge_runtime_settings(settings, updates)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _apply_runtime_services()
+        _persist_runtime_settings()
+        return _meta_payload()
+
+    @app.post("/api/settings/reset")
+    def settings_reset():
+        defaults = Settings.from_env()
+        merge_runtime_settings(settings, runtime_settings_dict(defaults))
+        _apply_runtime_services()
+        with db.connect(settings.db_path) as conn:
+            store.delete_setting(conn, "runtime_settings")
+        return _meta_payload()
 
     # ----------------------------------------------------------------- auth
     def _auth_status() -> dict:

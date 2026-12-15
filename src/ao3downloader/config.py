@@ -28,6 +28,59 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+RUNTIME_NUMERIC_BOUNDS: dict[str, tuple[type, float, float, str]] = {
+    "min_interval": (float, 0.0, 300.0, "AO3 request spacing (seconds)"),
+    "timeout": (float, 1.0, 600.0, "Request timeout (seconds)"),
+    "retries": (int, 0, 10, "Retries"),
+    "concurrency": (int, 1, 32, "Parallel works per job"),
+    "job_workers": (int, 1, 32, "Parallel background jobs"),
+    "bulk_limit": (int, 1, 100000, "Bulk default results"),
+    "bulk_max": (int, 1, 100000, "Max works per download job"),
+    "bulk_collect_max": (int, 1, 1000000, "Max results per bulk collect"),
+}
+RUNTIME_FIELDS: list[str] = [*RUNTIME_NUMERIC_BOUNDS, "user_agent"]
+
+
+def runtime_settings_dict(settings: Settings) -> dict:
+    return {field: getattr(settings, field) for field in RUNTIME_FIELDS}
+
+
+def merge_runtime_settings(settings: Settings, updates: dict | None) -> None:
+    """Validate and apply editable runtime settings onto ``settings``."""
+    if not updates:
+        return
+    candidate = runtime_settings_dict(settings)
+    for field, raw in updates.items():
+        if field not in candidate or raw is None:
+            continue
+        if field == "user_agent":
+            text = str(raw).strip()
+            if not text:
+                raise ValueError("User-Agent cannot be empty.")
+            if len(text) > 500:
+                raise ValueError("User-Agent is too long (maximum 500 characters).")
+            candidate[field] = text
+            continue
+        caster, minimum, maximum, label = RUNTIME_NUMERIC_BOUNDS[field]
+        if isinstance(raw, bool):
+            raise ValueError(f"{label} must be a number.")
+        try:
+            number = caster(raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{label} must be a number.") from exc
+        if not minimum <= number <= maximum:
+            raise ValueError(f"{label} must be between {minimum:g} and {maximum:g}.")
+        candidate[field] = number
+    if candidate["bulk_collect_max"] < candidate["bulk_max"]:
+        raise ValueError(
+            "Max results per bulk collect must be at least Max works per download job."
+        )
+    if candidate["bulk_limit"] > candidate["bulk_collect_max"]:
+        raise ValueError("Bulk default results cannot exceed Max results per bulk collect.")
+    for field, value in candidate.items():
+        setattr(settings, field, value)
+
+
 def default_data_dir() -> Path:
     xdg = os.environ.get("XDG_DATA_HOME")
     base = Path(xdg).expanduser() if xdg else Path.home() / ".local" / "share"

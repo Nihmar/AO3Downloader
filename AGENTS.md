@@ -107,5 +107,14 @@ tests/
   returns the per-work list, and the queue UI loads it lazily to keep large
   batch queues light. Collector jobs have no per-work items; their `total` /
   `completed` track ID collection progress.
+- Runtime-editable settings (`min_interval`, `timeout`, `retries`,
+  `concurrency`, `job_workers`, `bulk_limit`, `bulk_max`, `bulk_collect_max`,
+  `user_agent`) are validated in `config.merge_runtime_settings`, persisted in
+  the `settings` table under `runtime_settings`, loaded at startup before
+  creating the client/manager, and updated live via `PUT /api/settings`
+  (limiter interval, client User-Agent, and `DownloadManager.set_job_workers`
+  resize worker threads). `POST /api/settings/reset` restores env defaults and
+  deletes the override. `host`, `port`, `data_dir`, and `ao3_base_url` remain
+  environment-only and require restart.
 - Auth session cookies are persisted in the `settings` SQLite table; passwords
   are never stored.
