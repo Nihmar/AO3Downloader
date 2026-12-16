@@ -140,15 +140,49 @@ def init_db(db_path: Path) -> None:
     with connect(db_path) as conn:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA)
-        # Jobs running when the process stopped can never finish.
+        # Recover jobs that were pending/running when the process stopped so a
+        # restart resumes them instead of dropping work. In-flight items go back
+        # to the queue; completed items stay done.
         now = utcnow()
         conn.execute(
-            "UPDATE jobs SET status = 'failed', error = 'Interrupted by server restart', updated_at = ? "
-            "WHERE status IN ('queued', 'running')",
+            "UPDATE jobs SET status = 'cancelled', message = COALESCE(message, 'Cancelled'), "
+            "updated_at = ? WHERE status IN ('queued', 'running') AND cancel_requested = 1",
             (now,),
         )
         conn.execute(
-            "UPDATE job_items SET status = 'failed', error = 'Interrupted by server restart', updated_at = ? "
-            "WHERE status IN ('queued', 'running')",
+            "UPDATE job_items SET status = 'cancelled', error = 'Cancelled', updated_at = ? "
+            "WHERE status IN ('queued', 'running') AND job_id IN "
+            "(SELECT id FROM jobs WHERE status = 'cancelled')",
             (now,),
         )
+        conn.execute(
+            "UPDATE job_items SET status = 'queued', error = NULL, updated_at = ? "
+            "WHERE status = 'running' AND job_id IN "
+            "(SELECT id FROM jobs WHERE status IN ('queued', 'running'))",
+            (now,),
+        )
+        active_jobs = conn.execute(
+            "SELECT id, kind FROM jobs WHERE status IN ('queued', 'running')"
+        ).fetchall()
+        for job in active_jobs:
+            job_id = job["id"]
+            if job["kind"] == "bulk":
+                conn.execute(
+                    "UPDATE jobs SET status = 'queued', total = 0, completed = 0, failed = 0, "
+                    "message = 'Collecting search result IDs…', updated_at = ? WHERE id = ?",
+                    (now, job_id),
+                )
+                continue
+            rows = conn.execute(
+                "SELECT status, COUNT(*) AS count FROM job_items WHERE job_id = ? GROUP BY status",
+                (job_id,),
+            ).fetchall()
+            counts = {row["status"]: row["count"] for row in rows}
+            total = sum(counts.values())
+            completed = counts.get("done", 0) + counts.get("skipped", 0)
+            failed = counts.get("failed", 0)
+            conn.execute(
+                "UPDATE jobs SET status = 'queued', total = ?, completed = ?, failed = ?, "
+                "updated_at = ? WHERE id = ?",
+                (total, completed, failed, now, job_id),
+            )

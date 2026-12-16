@@ -124,6 +124,15 @@ class DownloadManager:
         self._threads: list[threading.Thread] = []
         self._target_workers = max(1, min(32, int(settings.job_workers)))
         self.set_job_workers(self._target_workers)
+        self._requeue_pending_jobs()
+
+    def _requeue_pending_jobs(self) -> None:
+        with db.connect(self.db_path) as conn:
+            rows = conn.execute(
+                "SELECT id FROM jobs WHERE status = 'queued' ORDER BY id"
+            ).fetchall()
+        for row in rows:
+            self._queue.put(int(row["id"]))
 
     def _alive_workers_locked(self) -> list[threading.Thread]:
         self._threads = [t for t in self._threads if t.is_alive()]

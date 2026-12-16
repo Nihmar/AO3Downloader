@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -218,6 +219,27 @@ def test_cookie_import_and_persistence(tmp_path):
         assert client2.verify_session() == "tester"
         client.close()
         client2.close()
+
+
+def test_autocomplete_does_not_wait_behind_slow_download_limiter(tmp_path):
+    def handler(req):
+        if req["path"] == "/autocomplete/fandom":
+            return (
+                200,
+                {"Content-Type": "application/json"},
+                json.dumps([{"id": "Example Fandom", "name": "Example Fandom"}]),
+            )
+        return 404, {}, "not found"
+
+    with ao3_server(handler) as srv:
+        client = make_client(tmp_path, srv.base_url)
+        client.limiter.min_interval = 100.0  # downloads/search are effectively paused
+        started = time.monotonic()
+        assert client.autocomplete("fandom", "Example") == ["Example Fandom"]
+        assert client.autocomplete("fandom", "Other") == ["Example Fandom"]
+        elapsed = time.monotonic() - started
+        assert elapsed < 2.0, elapsed
+        client.close()
 
 
 def test_archive_cookie_domain_handling(tmp_path):

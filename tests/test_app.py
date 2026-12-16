@@ -5,6 +5,7 @@ import math
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -651,6 +652,128 @@ def test_runtime_settings_update_persist_reset_and_validation(tmp_path: Path, mo
                 assert store.get_setting(conn, "runtime_settings") is None
         app2.state.manager.stop()
     app.state.manager.stop()
+
+
+def test_db_recovers_pending_jobs_on_restart(tmp_path: Path):
+    db_path = tmp_path / "library.db"
+    db.init_db(db_path)
+    now = db.utcnow()
+    with db.connect(db_path) as conn:
+        cur = conn.execute(
+            "INSERT INTO jobs (kind, status, total, completed, failed, payload, created_at, updated_at) "
+            "VALUES ('download', 'running', 2, 1, 0, ?, ?, ?)",
+            (db.json_dumps({"formats": ["html"]}), now, now),
+        )
+        download_id = cur.lastrowid
+        conn.execute(
+            "INSERT INTO job_items (job_id, work_id, title, formats, status, files_created, updated_at) "
+            "VALUES (?, ?, ?, ?, 'done', ?, ?)",
+            (
+                download_id,
+                1001,
+                "The First Work",
+                db.json_dumps(["html"]),
+                db.json_dumps(["html"]),
+                now,
+            ),
+        )
+        conn.execute(
+            "INSERT INTO job_items (job_id, work_id, title, formats, status, updated_at) "
+            "VALUES (?, ?, ?, ?, 'running', ?)",
+            (download_id, 1002, "Second Work", db.json_dumps(["html"]), now),
+        )
+        cur2 = conn.execute(
+            "INSERT INTO jobs (kind, status, total, completed, failed, payload, created_at, updated_at) "
+            "VALUES ('bulk', 'queued', 0, 0, 0, ?, ?, ?)",
+            (
+                db.json_dumps({"filters": {}, "formats": ["html"], "limit": 5, "offset": 0}),
+                now,
+                now,
+            ),
+        )
+        bulk_id = cur2.lastrowid
+        cur3 = conn.execute(
+            "INSERT INTO jobs (kind, status, total, completed, failed, payload, cancel_requested, "
+            "created_at, updated_at) VALUES ('download', 'queued', 1, 0, 0, ?, 1, ?, ?)",
+            (db.json_dumps({"formats": ["html"]}), now, now),
+        )
+        cancelled_id = cur3.lastrowid
+        conn.execute(
+            "INSERT INTO job_items (job_id, work_id, formats, status, updated_at) "
+            "VALUES (?, ?, ?, 'queued', ?)",
+            (cancelled_id, 1001, db.json_dumps(["html"]), now),
+        )
+
+    # A restart runs schema init again: work should be preserved, not failed.
+    db.init_db(db_path)
+    with db.connect(db_path) as conn:
+        job = conn.execute("SELECT * FROM jobs WHERE id = ?", (download_id,)).fetchone()
+        assert job["status"] == "queued"
+        assert job["total"] == 2 and job["completed"] == 1 and job["failed"] == 0
+        statuses = [
+            row["status"]
+            for row in conn.execute(
+                "SELECT status FROM job_items WHERE job_id = ? ORDER BY id", (download_id,)
+            )
+        ]
+        assert statuses == ["done", "queued"]
+        bulk = conn.execute("SELECT * FROM jobs WHERE id = ?", (bulk_id,)).fetchone()
+        assert bulk["status"] == "queued" and bulk["message"].startswith("Collecting")
+        cancelled = conn.execute("SELECT * FROM jobs WHERE id = ?", (cancelled_id,)).fetchone()
+        assert cancelled["status"] == "cancelled"
+        item = conn.execute(
+            "SELECT status FROM job_items WHERE job_id = ?", (cancelled_id,)
+        ).fetchone()
+        assert item["status"] == "cancelled"
+
+
+def test_manager_requeues_pending_jobs_and_only_runs_unfinished_items(tmp_path: Path):
+    from ao3downloader.jobs import DownloadManager, get_job
+
+    settings = Settings(data_dir=tmp_path, min_interval=0, retries=0, job_workers=1, concurrency=1)
+    settings.ensure_dirs()
+    db.init_db(settings.db_path)
+    now = db.utcnow()
+    with db.connect(settings.db_path) as conn:
+        cur = conn.execute(
+            "INSERT INTO jobs (kind, status, total, completed, failed, payload, created_at, updated_at) "
+            "VALUES ('download', 'running', 2, 1, 0, ?, ?, ?)",
+            (db.json_dumps({"formats": ["html"]}), now, now),
+        )
+        job_id = cur.lastrowid
+        conn.execute(
+            "INSERT INTO job_items (job_id, work_id, title, formats, status, files_created, updated_at) "
+            "VALUES (?, 1001, 'The First Work', ?, 'done', ?, ?)",
+            (job_id, db.json_dumps(["html"]), db.json_dumps(["html"]), now),
+        )
+        conn.execute(
+            "INSERT INTO job_items (job_id, work_id, title, formats, status, updated_at) "
+            "VALUES (?, 1002, 'Second Work', ?, 'running', ?)",
+            (job_id, db.json_dumps(["html"]), now),
+        )
+    db.init_db(settings.db_path)
+
+    fake = FakeAO3()
+    client = SimpleNamespace(base_url="https://archiveofourown.org")
+    fake.install(client)
+    manager = DownloadManager(settings, client)
+    try:
+        deadline = time.time() + 5
+        job = None
+        while time.time() < deadline:
+            job = get_job(settings.db_path, job_id)
+            if job and job["status"] == "completed":
+                break
+            time.sleep(0.02)
+        assert job and job["status"] == "completed", job
+        assert job["total"] == 2 and job["completed"] == 2 and job["failed"] == 0
+        assert [item["status"] for item in job["items"]] == ["done", "done"]
+        # The previously done item was not downloaded again; only work 1002 ran.
+        downloads = [call for call in fake.calls if call[0] == "download"]
+        assert len(downloads) == 1
+        assert "Second Work (1002)" in downloads[0][2]
+    finally:
+        manager.stop()
 
 
 def test_missing_file_on_disk_returns_404(env):

@@ -70,16 +70,21 @@ class AO3Client:
             "Accept-Language": "en-US,en;q=0.9",
         }
         self.http = curl_requests.Session(impersonate="chrome")
+        # Autocomplete is a small interactive endpoint; give it its own session
+        # and limiter so it never queues behind slow download requests.
+        self.autocomplete_http = curl_requests.Session(impersonate="chrome")
         self.limiter = RateLimiter(settings.min_interval)
+        self.autocomplete_limiter = RateLimiter(0.25)
         self.username: str | None = None
         self._autocomplete_cache: dict[tuple[str, str], tuple[float, list[str]]] = {}
         self._cache_lock = threading.Lock()
 
     def close(self) -> None:
-        try:
-            self.http.close()
-        except Exception:  # pragma: no cover
-            pass
+        for http in (self.http, self.autocomplete_http):
+            try:
+                http.close()
+            except Exception:  # pragma: no cover
+                pass
 
     def _headers(self, extra: dict | None = None) -> dict:
         headers = dict(self.base_headers)
@@ -344,22 +349,43 @@ class AO3Client:
         params = {"term": term}
         if kind == "tag":
             params["type"] = "all"
-        response = self._request(
-            "GET",
-            f"{self.base_url}/autocomplete/{kind}",
-            params=params,
-            headers={
+        headers = self._headers(
+            {
                 "Accept": "application/json, text/javascript, */*; q=0.01",
                 "X-Requested-With": "XMLHttpRequest",
                 "Referer": f"{self.base_url}/works/search",
-            },
+            }
         )
-        if response.status_code != 200:
-            raise AO3Error(f"AO3 autocomplete failed (HTTP {response.status_code}).")
-        try:
-            payload = response.json()
-        except ValueError as exc:
-            raise AO3Error("AO3 returned an invalid autocomplete response.") from exc
+        timeout = min(12.0, float(self.settings.timeout))
+        last_status: int | None = None
+        payload = None
+        for attempt in range(2):
+            self.autocomplete_limiter.wait()
+            try:
+                response = self.autocomplete_http.get(
+                    f"{self.base_url}/autocomplete/{kind}",
+                    params=params,
+                    headers=headers,
+                    timeout=timeout,
+                )
+            except _NETWORK_ERRORS as exc:
+                if attempt == 0:
+                    time.sleep(0.4)
+                    continue
+                raise AO3Error("AO3 autocomplete did not respond in time.") from exc
+            last_status = response.status_code
+            if response.status_code == 200:
+                try:
+                    payload = response.json()
+                except ValueError as exc:
+                    raise AO3Error("AO3 returned an invalid autocomplete response.") from exc
+                break
+            if response.status_code in {429, 500, 502, 503, 504} and attempt == 0:
+                time.sleep(0.6)
+                continue
+            break
+        if payload is None:
+            raise AO3Error(f"AO3 autocomplete failed (HTTP {last_status}).")
         results: list[str] = []
         if isinstance(payload, list):
             for item in payload:
