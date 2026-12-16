@@ -6,7 +6,8 @@ from pathlib import Path
 
 DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36 AO3Downloader/0.1"
+    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36 "
+    "AO3Downloader/0.1 (+https://github.com/Nihmar/AO3Downloader)"
 )
 
 
@@ -29,7 +30,7 @@ def _env_float(name: str, default: float) -> float:
 
 
 RUNTIME_NUMERIC_BOUNDS: dict[str, tuple[type, float, float, str]] = {
-    "min_interval": (float, 0.0, 300.0, "AO3 request spacing (seconds)"),
+    "min_interval": (float, 1.0, 300.0, "AO3 request spacing (seconds)"),
     "timeout": (float, 1.0, 600.0, "Request timeout (seconds)"),
     "retries": (int, 0, 10, "Retries"),
     "concurrency": (int, 1, 32, "Parallel works per job"),
@@ -120,7 +121,7 @@ class Settings:
             data_dir=data_dir,
             host=_env("AO3_HOST", "0.0.0.0"),
             port=_env_int("AO3_PORT", 8000),
-            min_interval=_env_float("AO3_MIN_INTERVAL", 5.0),
+            min_interval=max(1.0, _env_float("AO3_MIN_INTERVAL", 5.0)),
             timeout=_env_float("AO3_TIMEOUT", 40.0),
             retries=_env_int("AO3_RETRIES", 2),
             concurrency=max(1, _env_int("AO3_CONCURRENCY", 2)),

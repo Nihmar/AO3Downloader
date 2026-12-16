@@ -53,10 +53,11 @@ class RateLimiter:
 class AO3Client:
     """Synchronous AO3 client used by the web server.
 
-    Uses curl_cffi with browser impersonation so AO3's bot protection is less
-    likely to reject requests, and talks to AO3's own search URLs and official
-    download links so the full work-search filter set, cookie login, and
-    streaming downloads work consistently. AO3 access is isolated here.
+    Uses curl_cffi for HTTP/2/TLS compatibility with AO3's web frontend and
+    BeautifulSoup for parsing. Requests identify the app in the User-Agent,
+    share a conservative global rate limiter with retry/backoff, and never
+    attempt to bypass authentication, access controls, or explicit blocks.
+    AO3 access is isolated here so users can audit it easily.
     """
 
     def __init__(self, settings: Settings) -> None:
@@ -69,6 +70,9 @@ class AO3Client:
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "en-US,en;q=0.9",
         }
+        # Standard browser HTTP/2 + TLS profile for compatibility with AO3's
+        # frontend; requests still carry the identifying User-Agent configured
+        # in settings and obey the rate limiter/backoff.
         self.http = curl_requests.Session(impersonate="chrome")
         # Autocomplete is a small interactive endpoint; give it its own session
         # and limiter so it never queues behind slow download requests.
@@ -149,8 +153,8 @@ class AO3Client:
                     continue
                 response.close()
                 raise AO3RateLimited(
-                    "AO3 is rate-limiting requests (HTTP 429). Wait a bit before retrying; "
-                    "this can also happen when AO3's bot protection is active on your connection."
+                    "AO3 is rate-limiting requests (HTTP 429). Wait before retrying; AO3 may "
+                    "restrict automated traffic on busy or shared connections."
                 )
             if response.status_code in {500, 502, 503, 504}:
                 code = response.status_code

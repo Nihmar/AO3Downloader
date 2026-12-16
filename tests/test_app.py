@@ -615,6 +615,7 @@ def test_runtime_settings_update_persist_reset_and_validation(tmp_path: Path, mo
             {"job_workers": 0},
             {"concurrency": 999},
             {"min_interval": -1},
+            {"min_interval": 0},
             {"retries": 11},
             {"user_agent": "   "},
             {"bulk_limit": 60, "bulk_collect_max": 50},

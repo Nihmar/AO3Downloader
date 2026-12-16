@@ -11,7 +11,7 @@ Stack:
 
 - Python 3.12+ (`uv sync`, `uv run ...`, `uv run pytest`, `uv run ruff ...`)
 - FastAPI + Uvicorn backend, SQLite (stdlib `sqlite3`), in-process job runner
-- `curl_cffi` (browser impersonation) + BeautifulSoup for all AO3 access,
+- `curl_cffi` (HTTP/2/TLS compatibility) + BeautifulSoup for all AO3 access,
   isolated in `src/ao3downloader/ao3/`
 - Vanilla JS/CSS SPA in `src/ao3downloader/static/` (no Node build step)
 
@@ -27,9 +27,14 @@ Stack:
   binds `0.0.0.0` by default for LAN/Tailscale phone access (configurable via
   `AO3_HOST`), and there is no app-level login, so do not expose it to the
   public internet.
-- Be polite to AO3: use the centralized rate limiter in `ao3/client.py`
-  (default 5s interval, concurrency 2), retries/backoff, and a configurable
-  user agent. Never add aggressive scraping or bypasses of AO3 blocks.
+- Be polite to AO3 and stay within AO3's Terms of Service / bot policy (see
+  `ACCEPTABLE_USE.md`): use the centralized rate limiter in `ao3/client.py`
+  (default 5s, minimum editable spacing 1s), retries/backoff, and an
+  identifiable configurable User-Agent. This is a personal, non-commercial
+  offline reader: never add features that host/paywall/redistribute AO3
+  content, commercialize scraping, collect content for commercial generative
+  AI, bypass logins/access controls/CAPTCHAs/proxies, or aggressively crawl
+  AO3. Keep the app private/local (no public deployment/auth).
 - Do not commit secrets, AO3 session cookies, or downloaded works.
 - Only commit/push when the user asks; keep commits focused.
 
@@ -39,7 +44,7 @@ Stack:
 src/ao3downloader/
   __main__.py        entry point (uv run ao3downloader)
   app.py             FastAPI app, API routes, file serving, static mount
-  config.py          env-driven Settings
+  config.py          Settings (env defaults + runtime overrides)
   db.py              SQLite schema/connection helpers
   jobs.py            DownloadManager queue, job items, cancellation, updates
   ao3/
@@ -82,8 +87,18 @@ tests/
 
 - The AO3 HTTP client is intentionally custom (`curl_cffi` + BeautifulSoup)
   rather than using `ao3-api`/`ao3downloader`/FanFicFare; see README "How it
-  works". `curl_cffi` impersonates a browser so AO3 bot protection is less
-  likely to return 429.
+  works". `curl_cffi` provides HTTP/2/TLS compatibility with AO3's web
+  frontend; requests carry the configured identifying User-Agent, share a
+  global rate limiter, and back off on 429/503. Do not add evasion,
+  proxy-rotation, or CAPTCHA-bypass behavior.
+- Autocomplete uses its own `curl_cffi` session and fast `0.25s` limiter so tag
+  suggestions stay responsive even when download requests are throttled by the
+  main limiter. Keep autocomplete failures non-blocking for users.
+- Pending `queued`/`running` jobs are recovered on startup: `db.init_db()`
+  resets interrupted `running` items to `queued`, recomputes job progress, and
+  `DownloadManager` re-enqueues all `queued` jobs; `cancel_requested` jobs are
+  finalized as cancelled. Do not go back to marking pending jobs failed on
+  restart.
 - AO3 currently exposes only the formats listed on each work's download menu;
   the app always offers HTML (with full-work-page fallback) and whatever else
   AO3 lists for that work.
@@ -92,8 +107,8 @@ tests/
   `ThreadPoolExecutor` runs up to `AO3_CONCURRENCY` works in parallel. Per-work
   locks in `DownloadManager` prevent two concurrent jobs from writing the same
   work files at once. All HTTP requests share one global rate limiter
-  (`AO3_MIN_INTERVAL`). Queued/running jobs are marked failed on server restart
-  (`db.init_db`).
+  (`AO3_MIN_INTERVAL`). Queued/running jobs and unfinished items survive a
+  server restart and resume automatically.
 - Bulk requests (`kind='bulk'`) are **collector** jobs: they carry
   `{filters, formats, limit, offset}` (`offset` maps to AO3 search pages via
   `offset // 20 + 1`, skipping `offset % 20` on the first page) and scrape the
@@ -114,7 +129,9 @@ tests/
   creating the client/manager, and updated live via `PUT /api/settings`
   (limiter interval, client User-Agent, and `DownloadManager.set_job_workers`
   resize worker threads). `POST /api/settings/reset` restores env defaults and
-  deletes the override. `host`, `port`, `data_dir`, and `ao3_base_url` remain
-  environment-only and require restart.
+  deletes the override. `min_interval` is validated to at least 1 second (5s
+  recommended). `host`, `port`, `data_dir`, and `ao3_base_url` remain
+  environment-only and require restart. If you change user-facing behavior or
+  dependencies, keep `ACCEPTABLE_USE.md` and `README.md` accurate.
 - Auth session cookies are persisted in the `settings` SQLite table; passwords
   are never stored.

@@ -7,6 +7,11 @@ local library with AO3-style filters.
 Built with Python + FastAPI, managed and run with [`uv`](https://docs.astral.sh/uv/).
 The UI is responsive (desktop and mobile) with dark and light themes.
 
+> **Unofficial project:** not affiliated with or endorsed by AO3 or the OTW.
+> Intended for personal, non-commercial offline reading only; do not deploy it
+> publicly or use it to host, redistribute, or commercialize AO3 content. See
+> [ACCEPTABLE_USE.md](ACCEPTABLE_USE.md) and AO3's Terms of Service before use.
+
 ## Features
 
 - **Search AO3 with the full work-filter set**
@@ -33,8 +38,9 @@ The UI is responsive (desktop and mobile) with dark and light themes.
     results change while it runs
   - Each ID chunk is queued as soon as it is collected, and the default two
     job workers let ID collection and download jobs run concurrently
-  - Background queue with progress, per-work status, cancellation, history, and
-    on-demand work lists
+  - Background queue with progress, per-work status, cancellation, history,
+    and on-demand work lists; pending jobs resume automatically after a server
+    restart
 - **Library manager**
   - Every downloaded work is stored with metadata (authors, fandoms, tags,
     ratings, warnings, categories, stats, summary, timestamps)
@@ -87,8 +93,10 @@ Most download, worker, bulk, timeout, and User-Agent settings can be changed at
 runtime in the web app under **Settings → Download & AO3 settings**. Changes are
 saved in `library.db`, apply immediately to new requests/jobs, and override the
 environment values below; **Reset to env defaults** restores the environment
-values. Listener address, port, data directory, and AO3 base URL are read-only in
-the UI and still require editing the environment and restarting.
+values. Request spacing is editable from 1 to 300 seconds (default and
+recommended: 5 seconds). Listener address, port, data directory, and AO3 base
+URL are read-only in the UI and still require editing the environment and
+restarting.
 
 Set environment variables before running (all optional):
 
@@ -97,7 +105,7 @@ Set environment variables before running (all optional):
 | `AO3_DATA_DIR` | `~/.local/share/ao3downloader` (or `$XDG_DATA_HOME/ao3downloader`) | SQLite DB and downloads live here |
 | `AO3_HOST` | `0.0.0.0` | Listen address (set `127.0.0.1` for localhost only) |
 | `AO3_PORT` | `8000` | Listen port |
-| `AO3_MIN_INTERVAL` | `5.0` | Minimum seconds between AO3 requests (global across all workers) |
+| `AO3_MIN_INTERVAL` | `5.0` | Minimum seconds between AO3 requests (global; minimum 1.0) |
 | `AO3_JOB_WORKERS` | `2` | Background jobs processed simultaneously (collector + download jobs overlap when ≥ 2) |
 | `AO3_CONCURRENCY` | `2` | Works downloaded in parallel inside each download job |
 | `AO3_TIMEOUT` | `40.0` | HTTP timeout in seconds |
@@ -105,7 +113,7 @@ Set environment variables before running (all optional):
 | `AO3_BULK_LIMIT` | `50` | Default works per bulk request in the modal |
 | `AO3_BULK_MAX` | `200` | Max works per download job; collected IDs are split into download jobs of this size |
 | `AO3_BULK_COLLECT_MAX` | `10000` | Max results that one bulk request can collect IDs for |
-| `AO3_USER_AGENT` | Browser-like UA with app suffix | Override the User-Agent |
+| `AO3_USER_AGENT` | Browser-like UA with app name and repo URL | Identifiable User-Agent sent to AO3 |
 | `AO3_BASE_URL` | `https://archiveofourown.org` | AO3 base URL (for tests/mirrors) |
 
 Editable in the web app: request spacing, timeout, retries, background jobs,
@@ -134,10 +142,15 @@ File and folder names are sanitized. Multi-author works appear as
 - **Backend:** FastAPI + Uvicorn. SQLite stores works, normalized tags, files,
   jobs, presets, settings (including AO3 session cookies), with downloads and
   background jobs managed in-process.
-- **AO3 client:** `src/ao3downloader/ao3/` uses `curl_cffi` with browser
-  impersonation (to work reliably with AO3's bot protection) and BeautifulSoup. It builds AO3 search URLs directly from the filter object,
-  parses AO3 result/work HTML, uses AO3's tag autocomplete endpoints, logs in
-  with the AO3 login form, and streams official download links.
+- **AO3 client:** `src/ao3downloader/ao3/` uses `curl_cffi` for HTTP/2/TLS
+  compatibility with AO3's web frontend and BeautifulSoup for parsing. It
+  builds AO3 search URLs directly from the filter object, parses AO3
+  result/work HTML, uses AO3's tag autocomplete endpoints (with a separate
+  fast session so suggestions stay responsive during downloads), logs in with
+  the AO3 login form, and streams official download links. Requests identify
+  the app in the User-Agent and share a conservative global rate limiter with
+  retries/backoff; it does not bypass authentication, access controls, or
+  explicit blocks.
 - **Why not a third-party AO3 package?** Ready-made Python packages were
   evaluated: `ao3-api` lacks full work-search filters (warnings, categories,
   dates, exclusions, etc.), its `Work` wrapper loads full chapter text
@@ -156,11 +169,12 @@ File and folder names are sanitized. Multi-author works appear as
   saved. If it does not, HTML is downloaded from the full-work page
   (`?view_full_work=true`) as a fallback. Other formats are only downloaded when
   AO3 offers them for that work.
-- **429 / 503 "Page Responding Too Slowly" / bot checks:** AO3 sometimes rate
-  limits or challenges clients, especially on shared/VPN IPs or busy periods.
-  The app retries with backoff and surfaces a clear error. Wait a bit and retry,
-  or raise `AO3_MIN_INTERVAL` (be polite: AO3 suggests around 12 requests per
-  minute maximum).
+- **429 / 503 "Page Responding Too Slowly" / rate limits:** AO3 sometimes rate
+  limits or restricts automated clients, especially on busy or shared/VPN IPs.
+  The app backs off and surfaces a clear error. Wait before retrying, raise
+  request spacing, and keep usage personal and low-volume. Do not attempt to
+  evade AO3's restrictions; if AO3 asks you to stop, stop and review
+  [ACCEPTABLE_USE.md](ACCEPTABLE_USE.md).
 - **Downloading more than 200 works:** in the bulk dialog set *Start at result #*
   and *How many results*, or press *Use all N results* (up to
   `AO3_BULK_COLLECT_MAX`, default 10,000 per request). A background collection
@@ -175,19 +189,19 @@ File and folder names are sanitized. Multi-author works appear as
   sequential jobs.
 - **Increasing parallelism:** effective simultaneous work slots are roughly
   `AO3_JOB_WORKERS × AO3_CONCURRENCY` (default `2 × 2 = 4`), plus the collector
-  in its own worker. Example for a faster machine:
-  `AO3_JOB_WORKERS=4 AO3_CONCURRENCY=4 AO3_MIN_INTERVAL=2 uv run ao3downloader`.
-  Note that all HTTP requests share one global limiter, so `AO3_MIN_INTERVAL`
-  caps the total request rate regardless of worker count. Higher workers help
-  overlap parsing/disk I/O and keep jobs busy; lowering the interval raises the
-  request rate and the risk of AO3 429/bot challenges.
+  in its own worker. You can raise both in Settings (or with
+  `AO3_JOB_WORKERS=4 AO3_CONCURRENCY=4 uv run ao3downloader`) to overlap
+  parsing/disk I/O and keep jobs busy. Note that all HTTP requests share one
+  global limiter, so `AO3_MIN_INTERVAL` caps the total request rate regardless
+  of worker count; keep the default 5 seconds unless you have a specific reason
+  to change it (the minimum is 1 second).
 - **Time and rate limits for large batches:** with the default 5-second request
   spacing, collecting 4,000 result IDs takes ~17 minutes (200 search pages) and
   downloads begin after the first 200 IDs are collected; each work needs at
   least two AO3 requests (work page + file), so expect roughly 10 seconds per
   work overall (~11 hours for 4,000 works). Jobs can be cancelled in the Queue.
-  You can lower `AO3_MIN_INTERVAL` (e.g. `2`) for faster downloads, but AO3 may
-  rate limit or challenge your connection; keep it polite.
+  Large bulk downloads are intentionally slow to be considerate of AO3; please
+  keep the conservative defaults and review [ACCEPTABLE_USE.md](ACCEPTABLE_USE.md).
 - **Restricted works:** log in under Settings (or import a session cookie) and
   then retry the work or download.
 - **Session cookies:** stored in `library.db` on your machine; use Log out to
@@ -207,12 +221,33 @@ pages, restricted works), SQLite library filtering, background jobs/downloads
 with a fake AO3 client, the HTTP client (search, fetch, login, downloads,
 cookies, retries) and API flows.
 
-## Legal / etiquette
+## AO3 Terms of Service and acceptable use
 
-This tool is for personal, respectful use of AO3. Keep request rates modest,
-respect authors' wishes, and follow AO3's Terms of Service and local law. You
-are responsible for the works you download and how you use them.
+This is an unofficial personal-use client. AO3's FAQ says bots/scripts for
+purposes that do not violate their policies are generally allowed, but scraping
+for commercial activity, advertising, commercial generative AI, or apps that
+host/paywall AO3 content is forbidden, and AO3 may restrict bots via
+robots.txt/rate limits or ban abusive programs. Please use this tool only for
+personal offline reading, keep request rates conservative, do not expose it
+publicly, do not host/redistribute/paywall downloaded works, do not bypass
+logins or access controls, and stop if AO3 restricts or asks you to stop.
+
+See [ACCEPTABLE_USE.md](ACCEPTABLE_USE.md) for the full acceptable-use notes and
+links to AO3's official policies (Terms of Service, Content Policy, ToS FAQ,
+Downloading Fanworks FAQ, and robots.txt). This project is not affiliated with
+AO3 or the OTW, is not legal advice, and comes with no warranty.
+
+## Credits
+
+- AO3 language names/codes in `src/ao3downloader/ao3/languages.json` are
+  factual language metadata adapted via the MIT-licensed lnreader-plugins AO3
+  plugin list; they correspond to AO3's language selector.
+- Python dependencies are listed in `pyproject.toml`/`uv.lock` with their own
+  licenses (FastAPI, Uvicorn, curl_cffi, BeautifulSoup/lxml, and others).
+- Test fixtures are small hand-written HTML snippets; no AO3 works, user
+  cookies, or credentials are included in this repository.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE). The license applies to this project's source code
+only, not to any AO3 content you download or to AO3's trademarks/content.

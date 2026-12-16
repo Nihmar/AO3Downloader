@@ -2923,7 +2923,7 @@ function renderSettingsRuntime() {
       <div class="form-grid">
         ${numField('job_workers', 'Parallel background jobs', 1, 32)}
         ${numField('concurrency', 'Parallel works per job', 1, 32)}
-        ${numField('min_interval', 'AO3 request spacing (seconds)', 0, 300, 0.5)}
+        ${numField('min_interval', 'AO3 request spacing (seconds, min 1)', 1, 300, 0.5)}
         ${numField('timeout', 'Request timeout (seconds)', 1, 600, 1)}
         ${numField('retries', 'Retries on rate limit / errors', 0, 10)}
         ${numField('bulk_limit', 'Bulk default results', 1, 100000)}
@@ -2934,7 +2934,7 @@ function renderSettingsRuntime() {
         <label for="setting-user_agent">User-Agent</label>
         <input class="input" id="setting-user_agent" data-setting="user_agent" type="text" maxlength="500" value="${esc(meta.user_agent || '')}" />
       </div>
-      <p class="hint" style="margin-top:8px">Effective parallel work slots: <strong data-runtime-slots>${esc(meta.job_workers * meta.concurrency)}</strong> (parallel jobs × works per job). All AO3 requests still share one global request-spacing limiter.</p>
+      <p class="hint" style="margin-top:8px">Effective parallel work slots: <strong data-runtime-slots>${esc(meta.job_workers * meta.concurrency)}</strong> (parallel jobs × works per job). All AO3 requests still share one global request-spacing limiter (minimum 1s; 5s recommended).</p>
       <div class="modal-note error hidden" data-runtime-error style="margin-top:10px"></div>
       <div class="form-row" style="margin-top:12px">
         <button type="submit" class="btn btn-primary">Save settings</button>
