@@ -169,6 +169,17 @@ File and folder names are sanitized. Multi-author works appear as
   saved. If it does not, HTML is downloaded from the full-work page
   (`?view_full_work=true`) as a fallback. Other formats are only downloaded when
   AO3 offers them for that work.
+- **Faster search:** interactive requests (AO3 search, work lookups, login)
+  use a **high-priority fast lane** in the shared rate limiter, so a search
+  doesn't queue behind several queued download requests — it waits only for the
+  next normal spacing slot (if downloads are active; otherwise immediately).
+  The global default spacing (5s) is still respected. Identical searches/pages
+  are also cached in memory for 60 seconds per server process (cleared on
+  login/logout and restart), so pressing Search again or revisiting a page is
+  instant and makes no AO3 request. Tag autocomplete uses its own fast session
+  and limiter as well. Response time still depends on AO3 itself; using a
+  specific fandom/tags rather than very broad queries generally helps, and the
+  cache only applies to unchanged filters + page.
 - **429 / 503 "Page Responding Too Slowly" / rate limits:** AO3 sometimes rate
   limits or restricts automated clients, especially on busy or shared/VPN IPs.
   The app backs off and surfaces a clear error. Wait before retrying, raise

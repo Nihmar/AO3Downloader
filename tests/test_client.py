@@ -18,6 +18,7 @@ from ao3downloader.ao3 import (
     DownloadError,
     LoginRequiredError,
 )
+from ao3downloader.ao3.client import RateLimiter
 from ao3downloader.config import Settings
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -239,6 +240,53 @@ def test_autocomplete_does_not_wait_behind_slow_download_limiter(tmp_path):
         assert client.autocomplete("fandom", "Other") == ["Example Fandom"]
         elapsed = time.monotonic() - started
         assert elapsed < 2.0, elapsed
+        client.close()
+
+
+def test_rate_limiter_fast_lane_for_interactive_requests():
+    limiter = RateLimiter(0.2)
+    limiter.wait("high")  # occupy the current slot
+    order: list[str] = []
+
+    def worker(label: str, priority: str) -> None:
+        limiter.wait(priority)
+        order.append(label)
+
+    low = threading.Thread(target=worker, args=("low", "low"))
+    low.start()
+    time.sleep(0.05)
+    high = threading.Thread(target=worker, args=("high", "high"))
+    high.start()
+    low.join(timeout=3)
+    high.join(timeout=3)
+    assert order == ["high", "low"], order
+
+
+def test_search_results_are_cached_briefly(tmp_path):
+    search_calls = {"count": 0}
+
+    def handler(req):
+        if req["path"] == "/works/search":
+            search_calls["count"] += 1
+            return 200, {"Content-Type": "text/html"}, fixture("search_results.html")
+        return 404, {}, "not found"
+
+    with ao3_server(handler) as srv:
+        client = make_client(tmp_path, srv.base_url)
+        first = client.search({"query": "test"})
+        assert first["cached"] is False
+        second = client.search({"query": "test"})
+        assert second["cached"] is True
+        assert second["total"] == first["total"] == 42
+        assert search_calls["count"] == 1
+        # Changing filters/page or logging out bypasses/clears the cache.
+        third = client.search({"query": "test", "page": 2})
+        assert third["cached"] is False
+        assert search_calls["count"] == 2
+        client.clear_session()
+        fourth = client.search({"query": "test"})
+        assert fourth["cached"] is False
+        assert search_calls["count"] == 3
         client.close()
 
 

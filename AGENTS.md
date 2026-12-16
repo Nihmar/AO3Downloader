@@ -94,6 +94,13 @@ tests/
 - Autocomplete uses its own `curl_cffi` session and fast `0.25s` limiter so tag
   suggestions stay responsive even when download requests are throttled by the
   main limiter. Keep autocomplete failures non-blocking for users.
+- `RateLimiter.wait(priority="high"|"low")` keeps global request spacing while
+  letting interactive calls (search, fetch_work, login/session) take the next
+  slot ahead of queued background download requests. `AO3Client.search()`
+  caches identical normalized filter queries (including page) in memory for 60
+  seconds (max 50 entries; cleared by `clear_session()`); responses include
+  `cached: true/false`. Preserve request spacing; do not turn priority into
+  extra request rate.
 - Pending `queued`/`running` jobs are recovered on startup: `db.init_db()`
   resets interrupted `running` items to `queued`, recomputes job progress, and
   `DownloadManager` re-enqueues all `queued` jobs; `cancel_requested` jobs are

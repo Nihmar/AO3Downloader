@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 import logging
 import os
 import threading
@@ -30,24 +31,49 @@ _NETWORK_ERRORS = (curl_requests.errors.RequestsError, curl_requests.errors.Curl
 
 
 class RateLimiter:
+    """Global spacing limiter with a fast lane for interactive requests.
+
+    Background downloads wait in the low-priority lane; user-triggered searches
+    and work lookups use ``priority="high"`` so they only wait for the next
+    available spacing slot instead of queueing behind queued downloads. The
+    global minimum interval is still respected for every request.
+    """
+
     def __init__(self, min_interval: float) -> None:
-        self.min_interval = max(0.0, min_interval)
-        self._lock = threading.Lock()
-        self._last = 0.0
+        self.min_interval = max(0.0, float(min_interval))
+        self._cond = threading.Condition()
+        self._next_allowed = 0.0
+        self._high_waiting = 0
 
     def set_interval(self, min_interval: float) -> None:
-        with self._lock:
+        with self._cond:
             self.min_interval = max(0.0, float(min_interval))
+            self._cond.notify_all()
 
-    def wait(self) -> None:
-        if self.min_interval <= 0:
-            return
-        with self._lock:
-            now = time.monotonic()
-            delay = self._last + self.min_interval - now
-            if delay > 0:
-                time.sleep(delay)
-            self._last = time.monotonic()
+    def wait(self, priority: str = "low") -> None:
+        high = priority == "high"
+        with self._cond:
+            if high:
+                self._high_waiting += 1
+                # Wake low-priority waiters so they yield the next slot.
+                self._cond.notify_all()
+            try:
+                while True:
+                    if not high and self._high_waiting > 0 and self.min_interval > 0:
+                        self._cond.wait(timeout=0.25)
+                        continue
+                    now = time.monotonic()
+                    wait_for = self._next_allowed - now
+                    if wait_for > 0 and self.min_interval > 0:
+                        self._cond.wait(timeout=wait_for)
+                        continue
+                    self._next_allowed = now + self.min_interval
+                    self._cond.notify_all()
+                    return
+            finally:
+                if high:
+                    self._high_waiting -= 1
+                self._cond.notify_all()
 
 
 class AO3Client:
@@ -81,6 +107,7 @@ class AO3Client:
         self.autocomplete_limiter = RateLimiter(0.25)
         self.username: str | None = None
         self._autocomplete_cache: dict[tuple[str, str], tuple[float, list[str]]] = {}
+        self._search_cache: dict[str, tuple[float, dict]] = {}
         self._cache_lock = threading.Lock()
 
     def close(self) -> None:
@@ -120,11 +147,12 @@ class AO3Client:
         data: dict | None = None,
         headers: dict | None = None,
         allow_redirects: bool = True,
+        priority: str = "low",
     ) -> curl_requests.Response:
         attempts = max(0, self.settings.retries) + 1
         last_error: Exception | None = None
         for attempt in range(attempts):
-            self.limiter.wait()
+            self.limiter.wait(priority)
             try:
                 response = self.http.request(
                     method,
@@ -173,8 +201,10 @@ class AO3Client:
             return response
         raise AO3Unavailable("Could not reach AO3.") from last_error
 
-    def _get_html(self, url: str, params: dict | None = None) -> curl_requests.Response:
-        response = self._request("GET", url, params=params)
+    def _get_html(
+        self, url: str, params: dict | None = None, priority: str = "low"
+    ) -> curl_requests.Response:
+        response = self._request("GET", url, params=params, priority=priority)
         if response.status_code == 404:
             raise WorkNotFoundError("The requested AO3 page was not found (HTTP 404).")
         if response.status_code == 403:
@@ -191,6 +221,8 @@ class AO3Client:
     def clear_session(self) -> None:
         self.http.cookies.clear()
         self.username = None
+        with self._cache_lock:
+            self._search_cache.clear()
 
     def cookies_for_storage(self) -> list[dict[str, str]]:
         cookies = []
@@ -242,7 +274,7 @@ class AO3Client:
 
     def verify_session(self) -> str | None:
         """Ask AO3's homepage whether the current cookies are logged in."""
-        response = self._get_html(f"{self.base_url}/")
+        response = self._get_html(f"{self.base_url}/", priority="high")
         username = parse_username(response.text)
         self.username = username
         return username
@@ -254,7 +286,7 @@ class AO3Client:
             raise AO3AuthError("Username and password are required.")
         self.clear_session()
         login_url = f"{self.base_url}/users/login"
-        page = self._get_html(login_url)
+        page = self._get_html(login_url, priority="high")
         soup = BeautifulSoup(page.text, "lxml")
         token_input = soup.select_one("input[name='authenticity_token']")
         if token_input is None or not token_input.get("value"):
@@ -271,6 +303,7 @@ class AO3Client:
             },
             headers={"Referer": login_url},
             allow_redirects=False,
+            priority="high",
         )
         if response.status_code in {301, 302, 303, 307, 308}:
             if response.headers.get("location", "").endswith("/users/login"):
@@ -322,11 +355,17 @@ class AO3Client:
     # ---------------------------------------------------------------- search
     def search(self, filters: dict | None) -> dict:
         f = normalize_filters(filters)
+        cache_key = json.dumps(f, sort_keys=True, ensure_ascii=False)
+        now = time.time()
+        with self._cache_lock:
+            cached = self._search_cache.get(cache_key)
+            if cached and now - cached[0] < 60:
+                return {**cached[1], "cached": True}
         url = build_search_url(f, base_url=self.base_url)
-        response = self._get_html(url)
+        response = self._get_html(url, priority="high")
         works, total = parse_search_page(response.text, base_url=self.base_url)
         pages = (total + 19) // 20 if total else 0
-        return {
+        result = {
             "works": works,
             "total": total,
             "page": f["page"],
@@ -334,7 +373,14 @@ class AO3Client:
             "per_page": 20,
             "search_url": url,
             "filters": f,
+            "cached": False,
         }
+        with self._cache_lock:
+            if len(self._search_cache) >= 50:
+                oldest = next(iter(self._search_cache))
+                self._search_cache.pop(oldest, None)
+            self._search_cache[cache_key] = (time.time(), result)
+        return result
 
     def autocomplete(self, kind: str, term: str) -> list[str]:
         kind = kind.strip().lower()
@@ -408,7 +454,7 @@ class AO3Client:
     # ----------------------------------------------------------------- works
     def fetch_work(self, work_id: int) -> dict:
         url = f"{self.base_url}/works/{work_id}?view_adult=true"
-        response = self._get_html(url)
+        response = self._get_html(url, priority="high")
         if "/users/login" in str(response.url):
             raise LoginRequiredError("This work is restricted to logged-in AO3 users.")
         work, formats = parse_work_page(response.text, work_id, base_url=self.base_url)
