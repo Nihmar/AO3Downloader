@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS files (
     relative_path TEXT NOT NULL,
     size INTEGER NOT NULL DEFAULT 0,
     downloaded_at TEXT NOT NULL,
+    origin TEXT NOT NULL DEFAULT 'ao3',
     UNIQUE(work_id, format)
 );
 
@@ -94,6 +95,14 @@ CREATE TABLE IF NOT EXISTS presets (
     name TEXT NOT NULL UNIQUE,
     filters TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS reading_progress (
+    work_id INTEGER PRIMARY KEY REFERENCES works(id) ON DELETE CASCADE,
+    chapter_index INTEGER NOT NULL DEFAULT 0,
+    scroll_percent REAL NOT NULL DEFAULT 0,
+    chapter_title TEXT,
+    updated_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS settings (
@@ -140,6 +149,10 @@ def init_db(db_path: Path) -> None:
     with connect(db_path) as conn:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA)
+        # Migration for databases created before files.origin existed.
+        file_columns = {row["name"] for row in conn.execute("PRAGMA table_info(files)")}
+        if "origin" not in file_columns:
+            conn.execute("ALTER TABLE files ADD COLUMN origin TEXT NOT NULL DEFAULT 'ao3'")
         # Recover jobs that were pending/running when the process stopped so a
         # restart resumes them instead of dropping work. In-flight items go back
         # to the queue; completed items stay done.

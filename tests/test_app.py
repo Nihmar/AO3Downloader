@@ -13,7 +13,9 @@ from fastapi.testclient import TestClient
 from ao3downloader import db
 from ao3downloader.app import create_app
 from ao3downloader.config import Settings
+from ao3downloader.library import epub as epub_lib
 from ao3downloader.library import store
+from ao3downloader.library.paths import filename_for_format, folder_for_work, safe_join
 
 
 def make_work(work_id: int = 1001, **overrides) -> dict:
@@ -775,6 +777,170 @@ def test_manager_requeues_pending_jobs_and_only_runs_unfinished_items(tmp_path: 
         assert "Second Work (1002)" in downloads[0][2]
     finally:
         manager.stop()
+
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def seed_html_work(settings: Settings, work_id: int = 1001, title: str | None = None) -> dict:
+    work = make_work(
+        work_id,
+        title=title or ("The First Work" if work_id == 1001 else "Second Work"),
+    )
+    folder = folder_for_work(work)
+    relative = f"{folder}/{filename_for_format(work['title'], work_id, 'html')}"
+    path = safe_join(settings.downloads_dir, relative)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text((FIXTURES / "ao3_download.html").read_text(encoding="utf-8"), encoding="utf-8")
+    with db.connect(settings.db_path) as conn:
+        store.upsert_work(conn, work, folder=folder)
+        store.record_file(conn, work_id, "html", relative, path.stat().st_size, origin="ao3")
+    return work
+
+
+def test_reader_endpoint_and_progress_persistence(env):
+    api, _app, _fake, settings = env
+    seed_html_work(settings, 1001)
+    response = api.get("/api/library/works/1001/reader")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["title"] == "Test Work"
+    assert data["authors"] == ["Author One", "Author Two"]
+    assert [chapter["title"] for chapter in data["chapters"]] == [
+        "Chapter 1: Start",
+        "Chapter 2: Finish",
+    ]
+    assert "Short summary." in data["intro_html"]
+    assert "First chapter note." in data["chapters"][0]["html"]
+    assert "alert(" not in data["chapters"][0]["html"]
+    assert data["progress"] is None
+
+    saved = api.post(
+        "/api/library/works/1001/progress",
+        json={"chapter_index": 1, "scroll_percent": 42.5, "chapter_title": "Chapter 2: Finish"},
+    )
+    assert saved.status_code == 200
+    assert saved.json()["chapter_index"] == 1
+    assert saved.json()["scroll_percent"] == 42.5
+    assert saved.json()["chapter_title"] == "Chapter 2: Finish"
+
+    again = api.get("/api/library/works/1001/reader").json()
+    assert again["progress"]["chapter_index"] == 1
+    assert again["progress"]["scroll_percent"] == 42.5
+
+    library = api.post("/api/library/search", json={}).json()
+    work = library["works"][0]
+    assert work["progress"]["chapter_index"] == 1
+    assert work["progress"]["scroll_percent"] == 42.5
+
+    # Saving is clamped and progress disappears with the work.
+    clamped = api.post(
+        "/api/library/works/1001/progress",
+        json={"chapter_index": -5, "scroll_percent": 999},
+    ).json()
+    assert clamped["chapter_index"] == 0 and clamped["scroll_percent"] == 100.0
+
+    assert api.get("/api/library/works/1002/reader").status_code == 404
+    assert (
+        api.post("/api/library/works/99999/progress", json={"chapter_index": 0}).status_code == 404
+    )
+    assert api.delete("/api/library/works/1001").status_code == 200
+    with db.connect(settings.db_path) as conn:
+        assert store.get_progress(conn, 1001) is None
+
+
+def test_convert_single_work_to_epub(env, monkeypatch):
+    api, _app, _fake, settings = env
+    monkeypatch.setattr(epub_lib.EpubImageFetcher, "fetch", lambda self, url: None)
+    seed_html_work(settings, 1001)
+    response = api.post("/api/library/works/1001/convert-epub")
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["converted"] is True
+    files = {file["format"]: file for file in data["work"]["files"]}
+    assert files["epub"]["origin"] == "converted"
+    assert files["html"]["origin"] == "ao3"
+    path = safe_join(settings.downloads_dir, files["epub"]["relative_path"])
+    assert path.is_file() and path.stat().st_size > 500
+    zip_bytes = path.read_bytes()
+    assert zip_bytes[:2] == b"PK"
+    served = api.get("/api/library/works/1001/files/epub")
+    assert served.status_code == 200
+    assert served.headers["content-type"].startswith("application/epub+zip")
+    assert served.content == zip_bytes
+
+    # A converted EPUB may be rebuilt.
+    again = api.post("/api/library/works/1001/convert-epub")
+    assert again.status_code == 200
+
+    # An official AO3 EPUB is never overwritten.
+    seed_html_work(settings, 1002)
+    with db.connect(settings.db_path) as conn:
+        store.record_file(conn, 1002, "epub", "somewhere/official.epub", 10, origin="ao3")
+    conflict = api.post("/api/library/works/1002/convert-epub")
+    assert conflict.status_code == 409
+    assert "ao3" in conflict.json()["detail"].lower()
+
+    # No HTML file -> 400.
+    api.post("/api/library/search", json={})  # no-op sanity
+    with db.connect(settings.db_path) as conn:
+        store.upsert_work(conn, make_work(1003, title="No HTML"))
+    missing = api.post("/api/library/works/1003/convert-epub")
+    assert missing.status_code == 400
+    assert "No HTML" in missing.json()["detail"]
+
+
+def test_convert_selection_and_whole_library_jobs(env, monkeypatch):
+    api, _app, _fake, settings = env
+    monkeypatch.setattr(epub_lib.EpubImageFetcher, "fetch", lambda self, url: None)
+    seed_html_work(settings, 1001)
+    seed_html_work(settings, 1002)
+    with db.connect(settings.db_path) as conn:
+        store.upsert_work(conn, make_work(1003, title="No HTML Work"))
+
+    response = api.post("/api/library/convert-epub", json={"work_ids": [1001]})
+    assert response.status_code == 202, response.text
+    job = wait_job(api, response.json()["id"])
+    assert job["kind"] == "convert"
+    assert job["status"] == "completed"
+    assert job["items"][0]["status"] == "done"
+    assert job["items"][0]["files_created"] == ["epub"]
+    work = api.get("/api/library/works/1001").json()
+    assert any(f["format"] == "epub" and f["origin"] == "converted" for f in work["files"])
+
+    # Whole-library conversion only targets works with HTML and no EPUB yet.
+    response = api.post("/api/library/convert-epub", json={"all": True})
+    assert response.status_code == 202, response.text
+    job = wait_job(api, response.json()["id"])
+    assert job["status"] == "completed"
+    assert job["total"] == 1
+    assert job["items"][0]["work_id"] == 1002
+    work2 = api.get("/api/library/works/1002").json()
+    assert any(f["format"] == "epub" and f["origin"] == "converted" for f in work2["files"])
+    no_html = api.get("/api/library/works/1003").json()
+    assert [f["format"] for f in no_html["files"]] == []
+
+    nothing = api.post("/api/library/convert-epub", json={"all": True})
+    assert nothing.status_code == 400
+    assert "No works" in nothing.json()["detail"]
+
+    empty = api.post("/api/library/convert-epub", json={"work_ids": []})
+    assert empty.status_code == 400
+
+
+def test_convert_job_skips_work_without_html(env, monkeypatch):
+    api, _app, _fake, settings = env
+    monkeypatch.setattr(epub_lib.EpubImageFetcher, "fetch", lambda self, url: None)
+    seed_html_work(settings, 1001)
+    with db.connect(settings.db_path) as conn:
+        store.upsert_work(conn, make_work(1002, title="No HTML Work"))
+    response = api.post("/api/library/convert-epub", json={"work_ids": [1001, 1002]})
+    job = wait_job(api, response.json()["id"])
+    assert job["status"] == "completed"
+    statuses = {item["work_id"]: item["status"] for item in job["items"]}
+    assert statuses == {1001: "done", 1002: "skipped"}
+    skipped = next(item for item in job["items"] if item["work_id"] == 1002)
+    assert "No HTML" in (skipped["error"] or "")
 
 
 def test_missing_file_on_disk_returns_404(env):

@@ -24,6 +24,7 @@ from .ao3 import (
     option_metadata,
     parse_search_url,
 )
+from .ao3.book import parse_ao3_html
 from .ao3.errors import AO3AuthError
 from .config import Settings, merge_runtime_settings, runtime_settings_dict
 from .jobs import (
@@ -34,6 +35,7 @@ from .jobs import (
     list_jobs,
 )
 from .library import store
+from .library.epub import EpubConversionError, convert_work_to_epub
 from .library.paths import safe_join
 
 logger = logging.getLogger(__name__)
@@ -89,6 +91,17 @@ class LibrarySearchRequest(BaseModel):
     filters: dict = Field(default_factory=dict)
     page: int = 1
     per_page: int = 20
+
+
+class ConvertRequest(BaseModel):
+    work_ids: list[int] | None = None
+    all: bool = False
+
+
+class ProgressRequest(BaseModel):
+    chapter_index: int = 0
+    scroll_percent: float = 0.0
+    chapter_title: str | None = None
 
 
 class RuntimeSettingsRequest(BaseModel):
@@ -460,6 +473,95 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             filename=path.name,
             content_disposition_type="inline" if inline else "attachment",
         )
+
+    def _load_reader_book(work_id: int) -> tuple[dict, dict]:
+        with db.connect(settings.db_path) as conn:
+            work = store.get_work(conn, work_id)
+            file = store.get_file(conn, work_id, "html")
+        if work is None:
+            raise HTTPException(status_code=404, detail="Work not found in library.")
+        if file is None:
+            raise HTTPException(
+                status_code=404,
+                detail="No HTML file is available for this work. Download the HTML format first.",
+            )
+        try:
+            path = safe_join(settings.downloads_dir, file["relative_path"])
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid file path.") from exc
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="HTML file is missing from disk.")
+        html_text = path.read_text(encoding="utf-8", errors="replace")
+        book = parse_ao3_html(
+            html_text,
+            fallback_title=work.get("title") or "",
+            fallback_authors=work.get("authors") or [],
+            fallback_language=work.get("language_code") or work.get("language"),
+            fallback_source=work.get("url") or f"https://archiveofourown.org/works/{work_id}",
+            work_id=work_id,
+            reader_links=True,
+        )
+        return work, book
+
+    @app.get("/api/library/works/{work_id}/reader")
+    def library_reader(work_id: int):
+        work, book = _load_reader_book(work_id)
+        return {
+            "work": _public_work(work),
+            "title": book.title or work.get("title"),
+            "authors": book.authors or work.get("authors") or [],
+            "intro_html": book.intro_html,
+            "chapters": [{"title": c.title, "html": c.html} for c in book.chapters],
+            "progress": work.get("progress"),
+            "source": book.source or work.get("url"),
+        }
+
+    @app.post("/api/library/works/{work_id}/progress")
+    def library_progress(work_id: int, payload: ProgressRequest):
+        with db.connect(settings.db_path) as conn:
+            work = store.get_work(conn, work_id)
+            if work is None:
+                raise HTTPException(status_code=404, detail="Work not found in library.")
+            chapter_index = max(0, int(payload.chapter_index))
+            scroll_percent = max(0.0, min(100.0, float(payload.scroll_percent)))
+            title = (payload.chapter_title or "").strip()[:300] or None
+            progress = store.save_progress(conn, work_id, chapter_index, scroll_percent, title)
+        return progress
+
+    @app.post("/api/library/works/{work_id}/convert-epub")
+    def library_convert_epub_one(work_id: int):
+        try:
+            work = convert_work_to_epub(settings, work_id)
+        except EpubConversionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        return {"work": _public_work(work), "converted": True}
+
+    @app.post("/api/library/convert-epub", status_code=202)
+    def library_convert_epub_bulk(payload: ConvertRequest):
+        with db.connect(settings.db_path) as conn:
+            if payload.all:
+                rows = conn.execute(
+                    "SELECT w.id, w.title FROM works w "
+                    "WHERE EXISTS (SELECT 1 FROM files f WHERE f.work_id = w.id AND f.format = 'html') "
+                    "AND NOT EXISTS (SELECT 1 FROM files f WHERE f.work_id = w.id AND f.format = 'epub') "
+                    "ORDER BY w.id"
+                ).fetchall()
+                if not rows:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="No works with HTML need EPUB conversion.",
+                    )
+                ids = [int(row["id"]) for row in rows]
+                titles = {str(row["id"]): row["title"] for row in rows}
+            else:
+                ids = [int(wid) for wid in (payload.work_ids or [])]
+                if not ids:
+                    raise HTTPException(status_code=400, detail="No works selected.")
+                titles = {}
+        try:
+            return manager.submit_convert(ids, titles)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.delete("/api/library/works/{work_id}/files/{fmt}")
     def library_file_delete(work_id: int, fmt: str):

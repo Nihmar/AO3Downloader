@@ -218,6 +218,39 @@ class DownloadManager:
         self._queue.put(job_id)
         return get_job(self.db_path, job_id)
 
+    def submit_convert(self, work_ids: list[int], titles: dict[str, str] | None = None) -> dict:
+        ids: list[int] = []
+        for raw in work_ids:
+            try:
+                wid = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if wid not in ids:
+                ids.append(wid)
+        if not ids:
+            raise ValueError("No works selected.")
+        title_map: dict[int, str] = {}
+        for key, value in (titles or {}).items():
+            try:
+                title_map[int(key)] = value
+            except (TypeError, ValueError):
+                continue
+        now = db.utcnow()
+        with db.connect(self.db_path) as conn:
+            cursor = conn.execute(
+                "INSERT INTO jobs (kind, status, total, payload, message, created_at, updated_at) "
+                "VALUES ('convert', 'queued', ?, ?, NULL, ?, ?)",
+                (len(ids), db.json_dumps({"formats": ["epub"]}), now, now),
+            )
+            job_id = cursor.lastrowid
+            conn.executemany(
+                "INSERT INTO job_items (job_id, work_id, title, formats, status, updated_at) "
+                "VALUES (?, ?, ?, ?, 'queued', ?)",
+                [(job_id, wid, title_map.get(wid), db.json_dumps(["epub"]), now) for wid in ids],
+            )
+        self._queue.put(job_id)
+        return get_job(self.db_path, job_id)
+
     def submit_bulk(
         self, filters: dict, formats: list[str] | None, limit: int, offset: int = 0
     ) -> dict:
@@ -604,6 +637,8 @@ class DownloadManager:
         try:
             if kind == "update":
                 result = self._update_one(item, payload)
+            elif kind == "convert":
+                result = self._convert_one(item)
             else:
                 result = self._download_one(item["work_id"], item["formats"])
             status = result.get("status", "done")
@@ -770,6 +805,19 @@ class DownloadManager:
             "files": [fmt for fmt, _, _ in downloaded],
             "warnings": warnings,
         }
+
+    def _convert_one(self, item: dict) -> dict:
+        from .library.epub import EpubConversionError, convert_work_to_epub
+
+        work_id = int(item["work_id"])
+        try:
+            with self._locked_work(work_id):
+                convert_work_to_epub(self.settings, work_id, skip_existing=True)
+            return {"status": "done", "files": ["epub"], "warnings": []}
+        except EpubConversionError as exc:
+            if exc.skipped:
+                return {"status": "skipped", "files": [], "warnings": [str(exc)]}
+            raise
 
     def _update_one(self, item: dict, payload: dict) -> dict:
         work_id = int(item["work_id"])

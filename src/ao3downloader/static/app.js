@@ -364,6 +364,20 @@ const state = {
     facets: null,
     panel: null,
     resultsEl: null,
+    selected: new Set(),
+  },
+  reader: {
+    workId: null,
+    data: null,
+    loading: false,
+    error: null,
+    chapterIndex: 0,
+    fontSize: 18,
+    restoring: false,
+    renderToken: 0,
+    saveTimer: null,
+    el: null,
+    pendingAnchor: null,
   },
 };
 
@@ -411,8 +425,9 @@ function navigate(view) {
 }
 
 function updateChrome() {
+  const activeView = state.view === 'read' ? 'library' : state.view;
   document.querySelectorAll('.nav-item[data-view]').forEach((el) => {
-    el.classList.toggle('active', el.dataset.view === state.view);
+    el.classList.toggle('active', el.dataset.view === activeView);
   });
   const authEl = document.getElementById('sidebar-auth');
   if (authEl) {
@@ -434,18 +449,33 @@ function updateChrome() {
   }
 }
 
-function handleRoute() {
-  const raw = (window.location.hash || '#/search').replace(/^#\/?/, '').split(/[/?]/)[0];
-  const view = ['search', 'library', 'queue', 'settings'].includes(raw) ? raw : 'search';
-  if (view !== raw) {
-    window.location.replace('#/search');
-    return;
+function parseRoute() {
+  const hash = (window.location.hash || '#/search').replace(/^#\/?/, '');
+  const parts = hash.split(/[/?]/);
+  if (parts[0] === 'read' && parts[1] && /^\d+$/.test(parts[1])) {
+    return { view: 'read', workId: Number(parts[1]) };
   }
-  state.view = view;
+  const view = ['search', 'library', 'queue', 'settings'].includes(parts[0]) ? parts[0] : 'search';
+  return { view, workId: null };
+}
+
+function handleRoute() {
+  const route = parseRoute();
+  const previousView = state.view;
+  const previousWorkId = state.reader.workId;
+  if (previousView === 'read' && (route.view !== 'read' || route.workId !== previousWorkId)) {
+    persistReaderProgress({ keepalive: true });
+  }
+  if (route.view !== 'read' && state.reader.data) {
+    state.reader.data = null;
+    state.reader.workId = null;
+  }
+  state.view = route.view;
+  state.readerRouteWorkId = route.workId;
   closeDrawer();
   renderCurrentView();
   updateChrome();
-  window.scrollTo({ top: 0, behavior: 'auto' });
+  if (route.view !== 'read') window.scrollTo({ top: 0, behavior: 'auto' });
 }
 
 function renderCurrentView() {
@@ -460,8 +490,9 @@ function renderCurrentView() {
   else if (state.view === 'library') renderLibraryView(root);
   else if (state.view === 'queue') renderQueueView(root);
   else if (state.view === 'settings') renderSettingsView(root);
+  else if (state.view === 'read') renderReaderView(root, state.readerRouteWorkId);
   document.title = `${({
-    search: 'Search AO3', library: 'Library', queue: 'Queue', settings: 'Settings',
+    search: 'Search AO3', library: 'Library', queue: 'Queue', settings: 'Settings', read: 'Reader',
   })[state.view]} · AO3 Downloader`;
   updateChrome();
 }
@@ -1312,11 +1343,12 @@ function formatOrder(fmt) {
 }
 
 function libraryWorkCard(work) {
+  const lib = state.library;
+  const selected = lib.selected.has(work.id);
   const authors = work.authors || [];
   const authorHtml = authors.length
     ? authors.map((a) => `<span>${esc(a)}</span>`).join(', ')
     : '<em>Anonymous</em>';
-  const url = work.url || `https://archiveofourown.org/works/${work.id}`;
   const stats = [];
   if (work.word_count !== null && work.word_count !== undefined) stats.push(`<span class="stat-item"><strong>${fmtNum(work.word_count)}</strong> words</span>`);
   if (work.chapters_current !== null && work.chapters_current !== undefined) stats.push(`<span class="stat-item"><strong>${esc(fmtChapters(work))}</strong> chapters</span>`);
@@ -1329,12 +1361,38 @@ function libraryWorkCard(work) {
   if (work.language) stats.push(`<span class="stat-item">${esc(work.language)}</span>`);
 
   const files = [...(work.files || [])].sort((a, b) => formatOrder(a.format) - formatOrder(b.format));
+  const htmlFile = files.find((file) => file.format === 'html');
+  const epubFile = files.find((file) => file.format === 'epub');
+  const convertedEpub = Boolean(epubFile && epubFile.origin === 'converted');
   const fileChips = files.map((file) => (
-    `<a class="file-chip" href="${esc(file.open_url)}" target="_blank" rel="noopener" title="Open ${esc(file.format.toUpperCase())} (${fmtBytes(file.size)})">${ICONS.download} ${esc(file.format)}</a>`
+    `<a class="file-chip" href="${esc(file.open_url)}" target="_blank" rel="noopener" title="${file.origin === 'converted' ? 'Converted ' : ''}Open ${esc(file.format.toUpperCase())} (${fmtBytes(file.size)})">${ICONS.download} ${esc(file.format)}</a>`
   )).join('');
 
+  const progress = work.progress;
+  let progressHtml = '';
+  if (progress) {
+    const pct = Math.max(0, Math.min(100, Number(progress.scroll_percent) || 0));
+    const chapterLabel = progress.chapter_title || `Chapter ${Number(progress.chapter_index || 0) + 1}`;
+    progressHtml = `<div class="reading-progress">
+      <div class="reading-progress-head">
+        <span>${esc(chapterLabel)}</span><span>${Math.round(pct)}%</span>
+      </div>
+      <div class="progress"><div class="progress-bar" style="width:${Math.max(2, pct)}%"></div></div>
+    </div>`;
+  }
+
+  const readAction = htmlFile
+    ? `<a class="btn btn-sm ${progress ? 'btn-primary' : ''}" href="#/read/${work.id}">${progress ? 'Continue reading' : 'Read'}</a>`
+    : '';
+  const convertAction = htmlFile && !epubFile
+    ? `<button type="button" class="btn btn-sm" data-action="convert-epub" data-work-id="${work.id}">Convert EPUB</button>`
+    : '';
+
   return `
-    <article class="work-card no-select" data-work-id="${work.id}">
+    <article class="work-card${selected ? ' selected' : ''}" data-work-id="${work.id}">
+      <div class="work-select">
+        <input type="checkbox" class="library-select" data-work-id="${work.id}" aria-label="Select ${esc(work.title)}" ${selected ? 'checked' : ''} />
+      </div>
       <div class="work-body">
         <div class="work-head">
           <div style="min-width:0">
@@ -1357,10 +1415,13 @@ function libraryWorkCard(work) {
         ${tagListHtml('Additional Tags', work.additional_tags, { max: 8 })}
         ${summaryBlock(work.summary)}
         <div class="work-stats">${stats.join('')}</div>
+        ${progressHtml}
         ${work.folder ? `<div class="folder-path" title="${esc(work.folder)}">${ICONS.book} <span class="mono">${esc(work.folder)}</span></div>` : ''}
         <div class="work-foot">
           <div class="file-row">${fileChips || '<span class="muted">No files</span>'}</div>
           <div class="work-actions">
+            ${readAction}
+            ${convertAction}
             <button type="button" class="btn btn-sm" data-action="open-library-work" data-work-id="${work.id}">Details</button>
             <button type="button" class="btn btn-sm" data-action="more-formats" data-work-id="${work.id}">Add format</button>
             <button type="button" class="btn btn-sm" data-action="update-work" data-work-id="${work.id}">${ICONS.refresh} Update</button>
@@ -1682,6 +1743,18 @@ function onSearchResultsClick(event) {
   if (action === 'download-work') {
     event.preventDefault();
     openDownloadModal(Number(target.dataset.workId), target.dataset.title || '');
+    return;
+  }
+  if (action === 'convert-selected') {
+    queueLibraryConversion([...lib.selected]);
+    return;
+  }
+  if (action === 'convert-all') {
+    queueWholeLibraryConversion();
+    return;
+  }
+  if (action === 'convert-epub') {
+    convertSingleWorkEpub(Number(target.dataset.workId), target);
     return;
   }
   if (action === 'toggle-summary') {
@@ -2096,11 +2169,13 @@ function renderLibraryView(root) {
     onApply: (filters) => {
       lib.filters = normalizeFilters({ ...filters, page: 1 });
       lib.page = 1;
+      lib.selected.clear();
       runLibrarySearch({ resetPage: false });
     },
     onReset: (empty) => {
       lib.filters = empty;
       lib.page = 1;
+      lib.selected.clear();
       runLibrarySearch({ resetPage: false });
     },
   });
@@ -2110,6 +2185,7 @@ function renderLibraryView(root) {
   lib.filterCountEl = null;
 
   lib.resultsEl.addEventListener('click', onLibraryResultsClick);
+  lib.resultsEl.addEventListener('change', onLibraryResultsChange);
   loadLibraryFacets().catch(() => {});
   runLibrarySearch({ resetPage: false });
 }
@@ -2174,14 +2250,23 @@ function renderLibraryResults() {
   }
   const works = lib.results || [];
   const pageInfo = lib.pages > 0 ? `· Page ${lib.page} of ${lib.pages}` : '';
+  const selectedCount = lib.selected.size;
+  const selectAllChecked = works.length > 0 && works.every((work) => lib.selected.has(work.id));
+  const someSelected = works.some((work) => lib.selected.has(work.id));
   let html = `
     <div class="results-toolbar">
       <div class="results-meta">
         <button type="button" class="btn btn-sm btn-secondary mobile-filter-btn" data-action="open-filters">${ICONS.filter} Filters</button>
+        <label class="check-row" style="align-items:center">
+          <input type="checkbox" id="library-select-all" ${selectAllChecked ? 'checked' : ''} ${works.length ? '' : 'disabled'} />
+          <span>Select page</span>
+        </label>
         <span><strong>${fmtNum(lib.total)}</strong> work${lib.total === 1 ? '' : 's'}</span>
         ${pageInfo ? `<span class="muted">${pageInfo}</span>` : ''}
       </div>
       <div class="results-actions">
+        <button type="button" class="btn btn-sm" data-action="convert-selected" ${selectedCount ? '' : 'disabled'}>Convert selected${selectedCount ? ` (${selectedCount})` : ''}</button>
+        <button type="button" class="btn btn-sm" data-action="convert-all">Convert all to EPUB</button>
         <button type="button" class="btn btn-sm" data-action="refresh-library">${ICONS.refresh} Refresh</button>
       </div>
     </div>`;
@@ -2211,6 +2296,8 @@ function renderLibraryResults() {
       </div>`;
   }
   container.innerHTML = html;
+  const selectAll = container.querySelector('#library-select-all');
+  if (selectAll) selectAll.indeterminate = someSelected && !selectAllChecked;
 }
 
 async function runLibrarySearch({ resetPage = true } = {}) {
@@ -2218,6 +2305,7 @@ async function runLibrarySearch({ resetPage = true } = {}) {
   if (resetPage) {
     lib.page = 1;
     lib.filters.page = 1;
+    lib.selected.clear();
   } else {
     lib.filters.page = lib.page;
   }
@@ -2247,6 +2335,121 @@ async function runLibrarySearch({ resetPage = true } = {}) {
 function libraryWorkById(id) {
   const works = (state.library.results || []);
   return works.find((w) => w.id === Number(id)) || null;
+}
+
+function updateLibrarySelectionUi() {
+  const lib = state.library;
+  const container = lib.resultsEl;
+  if (!container) return;
+  container.querySelectorAll('.library-select').forEach((checkbox) => {
+    const id = Number(checkbox.dataset.workId);
+    const checked = lib.selected.has(id);
+    checkbox.checked = checked;
+    const card = checkbox.closest('.work-card');
+    if (card) card.classList.toggle('selected', checked);
+  });
+  const button = container.querySelector('[data-action="convert-selected"]');
+  if (button) {
+    button.disabled = lib.selected.size === 0;
+    button.textContent = `Convert selected${lib.selected.size ? ` (${lib.selected.size})` : ''}`;
+  }
+  const selectAll = container.querySelector('#library-select-all');
+  if (selectAll) {
+    const boxes = [...container.querySelectorAll('.library-select')];
+    const checkedCount = boxes.filter((box) => box.checked).length;
+    selectAll.checked = boxes.length > 0 && checkedCount === boxes.length;
+    selectAll.indeterminate = checkedCount > 0 && checkedCount < boxes.length;
+  }
+}
+
+function onLibraryResultsChange(event) {
+  const target = event.target;
+  const lib = state.library;
+  if (target.matches('.library-select')) {
+    const id = Number(target.dataset.workId);
+    if (target.checked) lib.selected.add(id);
+    else lib.selected.delete(id);
+    updateLibrarySelectionUi();
+    return;
+  }
+  if (target.id === 'library-select-all') {
+    const works = lib.results || [];
+    for (const work of works) {
+      if (target.checked) lib.selected.add(work.id);
+      else lib.selected.delete(work.id);
+    }
+    updateLibrarySelectionUi();
+  }
+}
+
+function updateLibraryWorkInState(updated) {
+  const lib = state.library;
+  if (!lib.results || !updated) return;
+  const index = lib.results.findIndex((work) => work.id === updated.id);
+  if (index >= 0) lib.results[index] = updated;
+}
+
+async function convertSingleWorkEpub(workId, button = null) {
+  const original = button ? button.textContent : '';
+  if (button) {
+    button.disabled = true;
+    button.textContent = 'Converting…';
+  }
+  try {
+    const data = await api(`/api/library/works/${workId}/convert-epub`, { method: 'POST' });
+    updateLibraryWorkInState(data.work);
+    if (state.view === 'library') renderLibraryResults();
+    toast('EPUB created.', 'success');
+    return data.work;
+  } catch (err) {
+    toast(err.message, 'error');
+    if (button && document.body.contains(button)) {
+      button.disabled = false;
+      button.textContent = original;
+    }
+    return null;
+  }
+}
+
+async function queueLibraryConversion(workIds) {
+  const ids = [...new Set(workIds.map(Number).filter((id) => Number.isFinite(id)))];
+  if (!ids.length) return;
+  try {
+    await api('/api/library/convert-epub', {
+      method: 'POST',
+      body: { work_ids: ids },
+    });
+    state.library.selected.clear();
+    if (state.view === 'library') updateLibrarySelectionUi();
+    toast(`Queued EPUB conversion for ${ids.length} work${ids.length === 1 ? '' : 's'}.`, 'success', {
+      action: { label: 'View queue', run: () => navigate('queue') },
+    });
+    refreshJobs(false);
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+async function queueWholeLibraryConversion() {
+  const total = Number(state.library.total || 0);
+  const ok = await confirmDialog({
+    title: 'Convert whole library to EPUB?',
+    message: `Queue EPUB conversion for every work in your library that has HTML but no EPUB yet${total ? ` (${fmtNum(total)} works total in library)` : ''}. Existing EPUBs are never overwritten. This runs in the background and may take a while for a large library.`,
+    confirmLabel: 'Convert library',
+  });
+  if (!ok) return;
+  try {
+    const job = await api('/api/library/convert-epub', {
+      method: 'POST',
+      body: { all: true },
+    });
+    toast(`EPUB conversion queued for ${job.total ?? 'the'} works.`, 'success', {
+      action: { label: 'View queue', run: () => navigate('queue') },
+    });
+    refreshJobs(false);
+  } catch (err) {
+    toast(err.message, 'error');
+  }
 }
 
 async function onLibraryResultsClick(event) {
@@ -2283,6 +2486,18 @@ async function onLibraryResultsClick(event) {
     lib.page = page;
     lib.filters.page = page;
     runLibrarySearch({ resetPage: false });
+    return;
+  }
+  if (action === 'convert-selected') {
+    queueLibraryConversion([...lib.selected]);
+    return;
+  }
+  if (action === 'convert-all') {
+    queueWholeLibraryConversion();
+    return;
+  }
+  if (action === 'convert-epub') {
+    convertSingleWorkEpub(Number(target.dataset.workId), target);
     return;
   }
   if (action === 'toggle-summary') {
@@ -2355,6 +2570,7 @@ function filesDetailHtml(work) {
   return `<div class="detail-files">${files.map((file) => `
     <div class="detail-file">
       <span class="fmt">${esc(file.format)}</span>
+      ${file.origin === 'converted' ? '<span class="badge badge-info">converted</span>' : ''}
       <span class="meta">${fmtBytes(file.size)} · downloaded ${fmtDate(file.downloaded_at)}</span>
       <span class="actions">
         <a class="btn btn-sm" href="${esc(file.open_url)}" target="_blank" rel="noopener">Open</a>
@@ -2371,6 +2587,10 @@ function openLibraryDetails(workId) {
     return;
   }
   const url = work.url || `https://archiveofourown.org/works/${work.id}`;
+  const detailFiles = work.files || [];
+  const htmlFile = detailFiles.find((file) => file.format === 'html');
+  const epubFile = detailFiles.find((file) => file.format === 'epub');
+  const convertedEpub = Boolean(epubFile && epubFile.origin === 'converted');
   const modal = openModal({
     title: work.title,
     subtitle: (work.authors || []).join(', ') || 'Anonymous',
@@ -2392,10 +2612,19 @@ function openLibraryDetails(workId) {
       <span class="spacer"></span>
       <button type="button" class="btn btn-danger" data-detail-delete-work>${ICONS.trash} Delete work</button>
       <button type="button" class="btn" data-detail-more-formats>Add format</button>
+      ${htmlFile ? `<a class="btn btn-primary" href="#/read/${work.id}" data-close>${work.progress ? 'Continue reading' : 'Read'}</a>` : ''}
+      ${htmlFile && (!epubFile || convertedEpub) ? `<button type="button" class="btn" data-detail-convert-epub>${convertedEpub ? 'Rebuild EPUB' : 'Convert to EPUB'}</button>` : ''}
       <button type="button" class="btn" data-detail-update>${ICONS.refresh} Update</button>
       <button type="button" class="btn" data-close>Close</button>`,
   });
   bindModalCloseButtons(modal);
+  const detailConvertBtn = modal.modalEl.querySelector('[data-detail-convert-epub]');
+  if (detailConvertBtn) {
+    detailConvertBtn.addEventListener('click', () => {
+      modal.close();
+      convertSingleWorkEpub(work.id);
+    });
+  }
   modal.modalEl.querySelector('[data-detail-more-formats]').addEventListener('click', () => {
     modal.close();
     openMoreFormatsModal(work);
@@ -2548,6 +2777,325 @@ async function deleteWorkWithConfirm(work) {
 }
 
 /* ------------------------------------------------------------------------- *
+ *  Reader view
+ * ------------------------------------------------------------------------- */
+
+function loadStoredReaderFontSize() {
+  try {
+    const value = Number(localStorage.getItem('ao3-reader-font-size'));
+    return Number.isFinite(value) && value >= 14 && value <= 32 ? value : 18;
+  } catch (err) {
+    return 18;
+  }
+}
+
+function changeReaderFontSize(delta) {
+  const r = state.reader;
+  const next = Math.max(14, Math.min(32, r.fontSize + delta));
+  if (next === r.fontSize) return;
+  r.fontSize = next;
+  try { localStorage.setItem('ao3-reader-font-size', String(next)); } catch (err) { /* ignore */ }
+  if (r.el) r.el.style.setProperty('--reader-font-size', `${next}px`);
+}
+
+function currentReaderScrollPercent() {
+  const doc = document.documentElement;
+  const max = Math.max(1, doc.scrollHeight - window.innerHeight);
+  return Math.max(0, Math.min(100, (window.scrollY / max) * 100));
+}
+
+function readerProgressPayload() {
+  const r = state.reader;
+  const data = r.data;
+  if (!data) return null;
+  const chapters = data.chapters || [];
+  const chapter = chapters[r.chapterIndex];
+  return {
+    chapter_index: r.chapterIndex,
+    scroll_percent: Math.round(currentReaderScrollPercent() * 100) / 100,
+    chapter_title: chapter ? chapter.title : null,
+  };
+}
+
+async function persistReaderProgress({ keepalive = false } = {}) {
+  const r = state.reader;
+  const payload = readerProgressPayload();
+  if (!payload || r.workId == null) return null;
+  r.savedProgress = payload;
+  const url = `/api/library/works/${r.workId}/progress`;
+  try {
+    if (keepalive) {
+      fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        keepalive: true,
+      }).catch(() => {});
+      return payload;
+    }
+    await api(url, { method: 'POST', body: payload });
+  } catch (err) {
+    // Saving progress should never interrupt reading.
+  }
+  return payload;
+}
+
+function updateReaderProgressBar() {
+  const r = state.reader;
+  const data = r.data;
+  if (!data || !r.el) return;
+  const total = Math.max(1, (data.chapters || []).length);
+  const scroll = currentReaderScrollPercent();
+  const overall = ((r.chapterIndex + scroll / 100) / total) * 100;
+  const bar = r.el.querySelector('[data-reader-progress]');
+  if (bar) bar.style.width = `${Math.max(0, Math.min(100, overall))}%`;
+  const page = r.el.querySelector('[data-reader-page]');
+  if (page) page.textContent = `Chapter ${r.chapterIndex + 1} of ${total} · ${Math.round(scroll)}%`;
+}
+
+function readerTocHtml(data) {
+  const r = state.reader;
+  const chapters = data.chapters || [];
+  const items = chapters.map((chapter, index) => (
+    `<li><button type="button" class="${index === r.chapterIndex ? 'active' : ''}" data-reader-chapter="${index}">${esc(chapter.title)}</button></li>`
+  )).join('');
+  return `<h3>Contents</h3><ol class="reader-toc-list">${items}</ol>`;
+}
+
+function scrollToReaderAnchor(id, smooth = true) {
+  let element = null;
+  try { element = document.getElementById(id); } catch (err) { element = null; }
+  if (!element) return false;
+  const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  element.scrollIntoView({ behavior: smooth && !reduceMotion ? 'smooth' : 'auto', block: 'start' });
+  return true;
+}
+
+function findReaderAnchorChapter(id) {
+  const chapters = (state.reader.data && state.reader.data.chapters) || [];
+  const escaped = String(id).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(`id\\s*=\\s*["']${escaped}["']`);
+  for (let index = 0; index < chapters.length; index += 1) {
+    if (pattern.test(chapters[index].html || '')) return index;
+  }
+  return null;
+}
+
+function renderReaderChapter({ restorePercent = null } = {}) {
+  const r = state.reader;
+  const data = r.data;
+  const wrap = r.el;
+  if (!data || !wrap) return;
+  const chapters = data.chapters || [];
+  if (!chapters.length) {
+    wrap.innerHTML = `<div class="empty-state"><div class="empty-icon">${ICONS.alert}</div><div class="empty-title">No readable chapters</div><div class="empty-text">This work has no readable chapters in its HTML file.</div><a class="btn btn-primary" href="#/library">Back to library</a></div>`;
+    return;
+  }
+  r.chapterIndex = Math.max(0, Math.min(r.chapterIndex, chapters.length - 1));
+  const chapter = chapters[r.chapterIndex];
+  const token = ++r.renderToken;
+  const paper = wrap.querySelector('#reader-paper');
+  const intro = r.chapterIndex === 0 && data.intro_html
+    ? `<details class="reader-work-intro"><summary>Summary &amp; notes</summary><div class="reader-intro-body">${data.intro_html}</div></details>`
+    : '';
+  paper.innerHTML = `${intro}<h1 class="reader-chapter-title">${esc(chapter.title)}</h1><div class="reader-chapter" id="reader-chapter-content">${chapter.html || '<p class="muted">This chapter is empty.</p>'}</div>`;
+  const toc = wrap.querySelector('[data-reader-toc]');
+  if (toc) toc.innerHTML = readerTocHtml(data);
+  const prevBtn = wrap.querySelector('[data-reader-action="prev"]');
+  const nextBtn = wrap.querySelector('[data-reader-action="next"]');
+  if (prevBtn) prevBtn.disabled = r.chapterIndex <= 0;
+  if (nextBtn) nextBtn.disabled = r.chapterIndex >= chapters.length - 1;
+
+  const targetPercent = restorePercent !== null ? Math.max(0, Math.min(100, Number(restorePercent) || 0)) : 0;
+  r.restoring = true;
+  const applyScroll = () => {
+    if (r.renderToken !== token) return;
+    if (targetPercent > 0) {
+      const max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+      window.scrollTo(0, Math.round(max * targetPercent / 100));
+    } else {
+      window.scrollTo(0, 0);
+    }
+  };
+  window.scrollTo(0, 0);
+  requestAnimationFrame(() => {
+    applyScroll();
+    requestAnimationFrame(() => {
+      applyScroll();
+      window.setTimeout(() => {
+        if (r.renderToken !== token) return;
+        if (r.pendingAnchor) {
+          const id = r.pendingAnchor;
+          r.pendingAnchor = null;
+          scrollToReaderAnchor(id, false);
+        } else if (targetPercent > 0) {
+          applyScroll();
+        }
+        r.restoring = false;
+        updateReaderProgressBar();
+      }, 240);
+    });
+  });
+  paper.querySelectorAll('img').forEach((img) => {
+    if (!img.complete) {
+      img.addEventListener('load', () => {
+        if (r.renderToken === token && r.restoring) applyScroll();
+      }, { once: true });
+    }
+  });
+  updateReaderProgressBar();
+}
+
+async function goToReaderChapter(index, { anchor = null } = {}) {
+  const r = state.reader;
+  const data = r.data;
+  if (!data) return;
+  const chapters = data.chapters || [];
+  if (!chapters.length) return;
+  const target = Math.max(0, Math.min(Number(index) || 0, chapters.length - 1));
+  if (target === r.chapterIndex && !anchor) {
+    const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
+    return;
+  }
+  await persistReaderProgress();
+  r.chapterIndex = target;
+  r.pendingAnchor = anchor;
+  renderReaderChapter({ restorePercent: 0 });
+  persistReaderProgress();
+}
+
+function openReaderTocModal() {
+  const r = state.reader;
+  const data = r.data;
+  if (!data) return;
+  const chapters = data.chapters || [];
+  const modal = openModal({
+    title: 'Contents',
+    subtitle: data.title || '',
+    bodyHtml: `<div class="reader-toc-list reader-toc-modal">
+      ${chapters.map((chapter, index) => (
+        `<button type="button" class="reader-toc-modal-item${index === r.chapterIndex ? ' active' : ''}" data-reader-modal-chapter="${index}">${esc(chapter.title)}</button>`
+      )).join('')}
+    </div>`,
+    footHtml: '<button type="button" class="btn" data-close>Close</button>',
+  });
+  bindModalCloseButtons(modal);
+  modal.modalEl.querySelectorAll('[data-reader-modal-chapter]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const index = Number(button.dataset.readerModalChapter);
+      modal.close();
+      goToReaderChapter(index);
+    });
+  });
+}
+
+function onReaderClick(event) {
+  const r = state.reader;
+  const actionTarget = event.target.closest('[data-reader-action]');
+  if (actionTarget) {
+    const action = actionTarget.dataset.readerAction;
+    if (action === 'toc') { openReaderTocModal(); return; }
+    if (action === 'font-dec') { changeReaderFontSize(-2); return; }
+    if (action === 'font-inc') { changeReaderFontSize(2); return; }
+    if (action === 'prev') { goToReaderChapter(r.chapterIndex - 1); return; }
+    if (action === 'next') { goToReaderChapter(r.chapterIndex + 1); return; }
+  }
+  const chapterButton = event.target.closest('[data-reader-chapter]');
+  if (chapterButton) {
+    goToReaderChapter(Number(chapterButton.dataset.readerChapter));
+    return;
+  }
+  const link = event.target.closest('a');
+  if (link) {
+    const href = link.getAttribute('href') || '';
+    if (href.startsWith('#') && !href.startsWith('#/') && href.length > 1) {
+      event.preventDefault();
+      const id = decodeURIComponent(href.slice(1));
+      if (scrollToReaderAnchor(id)) return;
+      const chapterIndex = findReaderAnchorChapter(id);
+      if (chapterIndex !== null) goToReaderChapter(chapterIndex, { anchor: id });
+    }
+  }
+}
+
+function buildReaderDom(wrap, data) {
+  const authors = (data.authors || []).map(esc).join(', ') || 'Anonymous';
+  wrap.innerHTML = `
+    <div class="reader-topbar card">
+      <a class="btn btn-ghost btn-sm" href="#/library">← Library</a>
+      <div class="reader-heading">
+        <div class="reader-work-title">${esc(data.title || (data.work && data.work.title) || 'Reader')}</div>
+        <div class="reader-byline">by ${authors}</div>
+      </div>
+      <div class="reader-tools">
+        <button type="button" class="btn btn-sm" data-reader-action="toc">Contents</button>
+        <button type="button" class="icon-btn" data-reader-action="font-dec" title="Smaller text" aria-label="Decrease font size">A−</button>
+        <button type="button" class="icon-btn" data-reader-action="font-inc" title="Larger text" aria-label="Increase font size">A+</button>
+      </div>
+    </div>
+    <div class="reader-progress-strip" aria-hidden="true"><div class="reader-progress-fill" data-reader-progress></div></div>
+    <div class="reader-layout">
+      <aside class="reader-sidebar card" data-reader-toc aria-label="Chapters"></aside>
+      <div class="reader-main">
+        <article class="card reader-paper" id="reader-paper"></article>
+        <div class="reader-pager">
+          <button type="button" class="btn" data-reader-action="prev">← Previous</button>
+          <span class="reader-page-label" data-reader-page></span>
+          <button type="button" class="btn btn-primary" data-reader-action="next">Next →</button>
+        </div>
+      </div>
+    </div>`;
+  wrap.addEventListener('click', onReaderClick);
+}
+
+function renderReaderView(root, workId) {
+  const r = state.reader;
+  r.workId = workId;
+  r.data = null;
+  r.loading = true;
+  r.error = null;
+  r.chapterIndex = 0;
+  r.restoring = false;
+  r.pendingAnchor = null;
+  r.saveTimer = null;
+  const wrap = document.createElement('div');
+  wrap.className = 'view-inner reader-view';
+  wrap.style.setProperty('--reader-font-size', `${r.fontSize}px`);
+  wrap.innerHTML = `<div class="card reader-loading-card"><span class="spinner"></span> Loading work…</div>`;
+  root.appendChild(wrap);
+  r.el = wrap;
+  api(`/api/library/works/${workId}/reader`).then((data) => {
+    if (state.view !== 'read' || state.reader.workId !== workId || state.reader.el !== wrap) return;
+    r.data = data;
+    r.loading = false;
+    const chapters = data.chapters || [];
+    let chapterIndex = 0;
+    let restorePercent = 0;
+    if (data.progress) {
+      const savedIndex = Number(data.progress.chapter_index);
+      if (Number.isFinite(savedIndex) && savedIndex >= 0 && savedIndex < chapters.length) {
+        chapterIndex = savedIndex;
+        restorePercent = Math.max(0, Math.min(100, Number(data.progress.scroll_percent) || 0));
+      }
+    }
+    r.chapterIndex = chapterIndex;
+    buildReaderDom(wrap, data);
+    renderReaderChapter({ restorePercent });
+  }).catch((err) => {
+    if (state.view !== 'read' || state.reader.workId !== workId || state.reader.el !== wrap) return;
+    r.loading = false;
+    r.error = err.message;
+    wrap.innerHTML = `<div class="empty-state">
+      <div class="empty-icon">${ICONS.alert}</div>
+      <div class="empty-title">Could not open this work</div>
+      <div class="empty-text">${esc(err.message)}</div>
+      <a class="btn btn-primary" href="#/library">Back to library</a>
+    </div>`;
+  });
+}
+
+/* ------------------------------------------------------------------------- *
  *  Queue view
  * ------------------------------------------------------------------------- */
 
@@ -2559,13 +3107,14 @@ const JOB_STATUS_LABELS = {
   failed: 'Failed',
   cancelled: 'Cancelled',
   done: 'Done',
-  skipped: 'Up to date',
+  skipped: 'Skipped',
 };
 
 const JOB_KIND_LABELS = {
   download: 'Download',
   bulk: 'Bulk download',
   update: 'Library update',
+  convert: 'EPUB conversion',
 };
 
 function jobStatusBadge(status) {
@@ -2669,7 +3218,7 @@ function jobItemHtml(item) {
       </div>
       <div class="job-item-sub">Requested: ${formats || '—'}</div>
       ${files ? `<div class="job-item-files">${files}</div>` : ''}
-      ${item.error ? `<div class="job-item-error">${esc(item.error)}</div>` : ''}
+      ${item.error ? `<div class="${item.status === 'failed' ? 'job-item-error' : 'job-item-note'}">${esc(item.error)}</div>` : ''}
     </div>
     ${jobStatusBadge(item.status)}
   </div>`;
@@ -3219,6 +3768,23 @@ function bindStaticEvents() {
     }
   });
   window.addEventListener('hashchange', handleRoute);
+  window.addEventListener('scroll', () => {
+    if (state.view !== 'read' || !state.reader.data) return;
+    updateReaderProgressBar();
+    if (state.reader.restoring || state.reader.saveTimer) return;
+    state.reader.saveTimer = window.setTimeout(() => {
+      state.reader.saveTimer = null;
+      if (state.view === 'read' && state.reader.data) persistReaderProgress();
+    }, 700);
+  }, { passive: true });
+  window.addEventListener('pagehide', () => {
+    if (state.view === 'read' && state.reader.data) persistReaderProgress({ keepalive: true });
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && state.view === 'read' && state.reader.data) {
+      persistReaderProgress({ keepalive: true });
+    }
+  });
 }
 
 async function init() {
@@ -3244,6 +3810,7 @@ async function init() {
     }
     return;
   }
+  state.reader.fontSize = loadStoredReaderFontSize();
   handleRoute();
   updateChrome();
   refreshJobs(false);

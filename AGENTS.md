@@ -50,12 +50,14 @@ src/ao3downloader/
   ao3/
     client.py        curl_cffi AO3 client (search/fetch/login/autocomplete/download)
     parsers.py       BeautifulSoup parsers for AO3 search and work pages
+    book.py          AO3 HTML download -> sanitized book model (for reader/EPUB)
     filters.py       AO3 filter model, URL builder/parser, tag IDs, metadata
     errors.py        typed AO3 errors mapped to HTTP statuses
     languages.json   AO3 language codes/names
   library/
-    store.py         SQLite repository + AO3-style local library filtering
+    store.py         SQLite repository + AO3-style local library filtering + reading progress
     paths.py         sanitization and Fandom/Author/Title (id) layout
+    epub.py          AO3-detailed HTML -> EPUB 3 conversion + image fetching
   static/
     index.html, styles.css, app.js, favicon.svg
 tests/
@@ -150,3 +152,30 @@ tests/
   dependencies, keep `ACCEPTABLE_USE.md` and `README.md` accurate.
 - Auth session cookies are persisted in the `settings` SQLite table; passwords
   are never stored.
+- Reader/EPUB details: AO3 HTML downloads are parsed by `ao3/book.py` following
+  Niman's AO3 profile (preface metadata, `div#chapters` headings/notes/endnotes,
+  afterword appended to last chapter, dropped message/toc lines, sanitized
+  XHTML). `reader` and `epub` share this model. Chapter notes stay above chapter
+  text and endnotes stay with their chapter; internal `#endnotesN` links are
+  preserved (reader switches chapters when needed; EPUB rewrites links to
+  `chapter-NN.xhtml#id`). `reading_progress` stores one row per work
+  (`chapter_index`, `scroll_percent`, `chapter_title`, `updated_at`), exposed in
+  library work payloads as `progress`; the reader saves on scroll (debounced),
+  chapter changes, tab hide, and navigation away.
+- `files.origin` is `'ao3'` for downloaded files and `'converted'` for EPUBs
+  created by `library/epub.py`; `db.init_db()` migrates old databases with
+  `ALTER TABLE files ADD COLUMN origin`. Conversion never overwrites an
+  official AO3 EPUB; per-book conversion may rebuild a converted EPUB.
+  Single-book conversion is synchronous (`POST /api/library/works/{id}/convert-epub`);
+  selected/whole-library conversion uses a background `kind='convert'` job
+  (`POST /api/library/convert-epub` with `work_ids` or `all: true`, where `all`
+  targets works with HTML and no EPUB). Remote images are best-effort and
+  bounded (40 images/work, 10 MiB each, 10s timeout); data-URI images are
+  embedded. EPUB entries: stored `mimetype` first, well-formed XHTML (custom
+  serializer), OPF/nav metadata, images stored uncompressed, stable UUID
+  identifier derived from the AO3 work URL.
+- Library UI now has selection checkboxes/select-all and per-card/selection/
+  whole-library EPUB conversion; library work payloads include `progress` and
+  files include `origin`. Reader hash route is `#/read/<work_id>`; it needs an
+  HTML file record. Reader text is sanitized server-side; do not inject
+  unsanitized HTML into the DOM.

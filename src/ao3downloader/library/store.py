@@ -169,7 +169,7 @@ def _files_by_work(conn: sqlite3.Connection, work_ids: list[int]) -> dict[int, l
         return {}
     placeholders = ",".join("?" for _ in work_ids)
     rows = conn.execute(
-        f"SELECT work_id, format, relative_path, size, downloaded_at FROM files "
+        f"SELECT work_id, format, relative_path, size, downloaded_at, origin FROM files "
         f"WHERE work_id IN ({placeholders}) ORDER BY format",
         work_ids,
     ).fetchall()
@@ -181,9 +181,76 @@ def _files_by_work(conn: sqlite3.Connection, work_ids: list[int]) -> dict[int, l
                 "relative_path": row["relative_path"],
                 "size": row["size"],
                 "downloaded_at": row["downloaded_at"],
+                "origin": row["origin"],
             }
         )
     return result
+
+
+def get_progress(conn: sqlite3.Connection, work_id: int) -> dict | None:
+    row = conn.execute(
+        "SELECT chapter_index, scroll_percent, chapter_title, updated_at "
+        "FROM reading_progress WHERE work_id = ?",
+        (work_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    return {
+        "chapter_index": int(row["chapter_index"]),
+        "scroll_percent": float(row["scroll_percent"]),
+        "chapter_title": row["chapter_title"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def progress_for_works(conn: sqlite3.Connection, work_ids: list[int]) -> dict[int, dict]:
+    if not work_ids:
+        return {}
+    placeholders = ",".join("?" for _ in work_ids)
+    rows = conn.execute(
+        f"SELECT work_id, chapter_index, scroll_percent, chapter_title, updated_at "
+        f"FROM reading_progress WHERE work_id IN ({placeholders})",
+        work_ids,
+    ).fetchall()
+    return {
+        int(row["work_id"]): {
+            "chapter_index": int(row["chapter_index"]),
+            "scroll_percent": float(row["scroll_percent"]),
+            "chapter_title": row["chapter_title"],
+            "updated_at": row["updated_at"],
+        }
+        for row in rows
+    }
+
+
+def save_progress(
+    conn: sqlite3.Connection,
+    work_id: int,
+    chapter_index: int,
+    scroll_percent: float,
+    chapter_title: str | None = None,
+) -> dict:
+    now = db.utcnow()
+    conn.execute(
+        """
+        INSERT INTO reading_progress
+            (work_id, chapter_index, scroll_percent, chapter_title, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(work_id) DO UPDATE SET
+            chapter_index = excluded.chapter_index,
+            scroll_percent = excluded.scroll_percent,
+            chapter_title = excluded.chapter_title,
+            updated_at = excluded.updated_at
+        """,
+        (
+            work_id,
+            max(0, int(chapter_index)),
+            max(0.0, min(100.0, float(scroll_percent))),
+            chapter_title,
+            now,
+        ),
+    )
+    return get_progress(conn, work_id) or {}
 
 
 def get_work(conn: sqlite3.Connection, work_id: int) -> dict | None:
@@ -191,7 +258,9 @@ def get_work(conn: sqlite3.Connection, work_id: int) -> dict | None:
     if row is None:
         return None
     files = _files_by_work(conn, [work_id]).get(work_id, [])
-    return _row_to_work(row, files)
+    work = _row_to_work(row, files)
+    work["progress"] = get_progress(conn, work_id)
+    return work
 
 
 def record_file(
@@ -201,18 +270,20 @@ def record_file(
     relative_path: str,
     size: int,
     downloaded_at: str | None = None,
+    origin: str = "ao3",
 ) -> None:
     now = downloaded_at or db.utcnow()
     conn.execute(
         """
-        INSERT INTO files (work_id, format, relative_path, size, downloaded_at)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO files (work_id, format, relative_path, size, downloaded_at, origin)
+        VALUES (?, ?, ?, ?, ?, ?)
         ON CONFLICT(work_id, format) DO UPDATE SET
             relative_path = excluded.relative_path,
             size = excluded.size,
-            downloaded_at = excluded.downloaded_at
+            downloaded_at = excluded.downloaded_at,
+            origin = excluded.origin
         """,
-        (work_id, fmt, relative_path, size, now),
+        (work_id, fmt, relative_path, size, now, origin),
     )
     conn.execute(
         "UPDATE works SET first_downloaded_at = COALESCE(first_downloaded_at, ?) WHERE id = ?",
@@ -502,7 +573,12 @@ def list_works(
     ).fetchall()
     work_ids = [row["id"] for row in rows]
     files_map = _files_by_work(conn, work_ids)
-    works = [_row_to_work(row, files_map.get(row["id"], [])) for row in rows]
+    progress_map = progress_for_works(conn, work_ids)
+    works = []
+    for row in rows:
+        work = _row_to_work(row, files_map.get(row["id"], []))
+        work["progress"] = progress_map.get(row["id"])
+        works.append(work)
     pages = (total + per_page - 1) // per_page if total else 0
     library_filters = dict(f)
     library_filters["page"] = page

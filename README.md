@@ -49,6 +49,30 @@ The UI is responsive (desktop and mobile) with dark and light themes.
     word count, date updated, language, stats, title/author, text search, format
   - Open or save files, view full details, add/re-download formats from AO3,
     check for/update changed works, delete individual files or whole works
+  - Select works in the library for bulk actions
+- **In-app reader**
+  - Reads downloaded HTML works (AO3 download HTML, or the full-work-page
+    fallback) chapter by chapter with a contents list, previous/next navigation,
+    summary/notes panel, and persistent text-size controls
+  - Tracks reading position per work (chapter + scroll percentage) in SQLite;
+    reopening a work resumes where you stopped, and library cards show
+    “Continue reading” with a progress bar
+  - Internal endnote links, chapter notes above the text, endnotes after the
+    chapter, images, and formatted text are preserved; unsafe markup is stripped
+- **Convert to EPUB**
+  - Per book, for selected library works, or for the whole library (all works
+    that have HTML but no EPUB yet), with background jobs for selection/library
+    conversions
+  - Tuned specifically for AO3 HTML downloads (inspired by Niman's AO3 HTML
+    handling): preface metadata, chapters split on AO3 chapter headings,
+    chapter notes/endnotes kept with their chapter, summary/notes front matter,
+    internal endnote links rewritten across XHTML files
+  - Produces EPUB 3 (stored `mimetype`, `container.xml`, OPF metadata, nav, CSS,
+    well-formed XHTML, embedded images); data-URI images are embedded, remote
+    images are fetched best-effort (bounded) and omitted if unavailable
+  - Converted EPUBs are marked with `origin = converted`; official AO3 EPUB
+    files are never overwritten; per-book re-conversion of a converted EPUB is
+    allowed
 - **Saved filter presets** shared between AO3 search and the library filters
 - **Editable settings in the web app** (Settings → Download & AO3 settings):
   request spacing, workers, concurrency, timeout, retries, bulk limits, and
@@ -159,9 +183,15 @@ File and folder names are sanitized. Multi-author works appear as
   heavy ebook converter rather than a filter/search/library backend. Keeping a
   small dedicated client lets the app support every filter, the current
   download menu, and our auth/queue needs without unused dependencies.
+- **AO3 HTML book model and EPUB:** `src/ao3downloader/ao3/book.py` parses AO3
+  HTML downloads into sanitized chapters/metadata (AO3 preface/chapters/
+  afterword shape, chapter notes/endnotes placement, chapter headings, internal
+  anchors), and `src/ao3downloader/library/epub.py` builds the EPUB container.
+  This follows the AO3-specific approach in Niman's `html_book_ao3.dart` and
+  EPUB writer.
 - **Frontend:** vanilla JS single-page app in `src/ao3downloader/static/`
-  (hash routing, token inputs with autocomplete, modals, toasts, polling queue).
-  No external CDN or build toolchain.
+  (hash routing, token inputs with autocomplete, modals, toasts, polling queue,
+  reader and library selection). No external CDN or build toolchain.
 
 ## AO3 behaviour and troubleshooting
 
@@ -232,7 +262,9 @@ uv run ruff format --check .
 Tests cover filter URL building/parsing, HTML parsers (search results, work
 pages, restricted works), SQLite library filtering, background jobs/downloads
 with a fake AO3 client, the HTTP client (search, fetch, login, downloads,
-cookies, retries) and API flows.
+cookies, retries), AO3 HTML → book parsing and EPUB generation (including XHTML
+well-formedness, metadata, images and anchor rewriting), reader progress API,
+single/selection/whole-library conversion endpoints, and UI-facing API flows.
 
 ## AO3 Terms of Service and acceptable use
 
@@ -259,6 +291,9 @@ AO3 or the OTW, is not legal advice, and comes with no warranty.
   licenses (FastAPI, Uvicorn, curl_cffi, BeautifulSoup/lxml, and others).
 - Test fixtures are small hand-written HTML snippets; no AO3 works, user
   cookies, or credentials are included in this repository.
+- The AO3 HTML book parser and EPUB container structure follow the approach of
+  [Niman](https://github.com/Nihmar/Niman) (MIT, same author), especially its
+  AO3-specific HTML profile (`html_book_ao3.dart`) and EPUB writer conventions.
 
 ## License
 
