@@ -168,7 +168,7 @@ function isActiveJob(job) {
  *  API, notifications, modal
  * ------------------------------------------------------------------------- */
 
-async function api(path, { method = 'GET', body, params } = {}) {
+async function api(path, { method = 'GET', body, params, signal } = {}) {
   const url = new URL(path, window.location.origin);
   if (params) {
     for (const [k, v] of Object.entries(params)) {
@@ -176,6 +176,7 @@ async function api(path, { method = 'GET', body, params } = {}) {
     }
   }
   const options = { method, headers: {} };
+  if (signal) options.signal = signal;
   if (body !== undefined) {
     options.headers['Content-Type'] = 'application/json';
     options.body = JSON.stringify(body);
@@ -184,6 +185,7 @@ async function api(path, { method = 'GET', body, params } = {}) {
   try {
     response = await fetch(url, options);
   } catch (err) {
+    if (err && err.name === 'AbortError') throw err;
     throw new Error('Could not reach the AO3Downloader server. Is it still running?');
   }
   let data = null;
@@ -332,6 +334,7 @@ const state = {
   queueOpen: {},
   jobDetails: {},
   jobDetailsLoading: {},
+  queueRenderKey: null,
   autocompleteCache: new Map(),
   search: {
     filters: emptyFilters(),
@@ -345,6 +348,8 @@ const state = {
     selected: new Set(),
     selectedTitles: new Map(),
     pendingRun: false,
+    controller: null,
+    requestId: 0,
     panel: null,
     resultsEl: null,
   },
@@ -1487,7 +1492,10 @@ function renderSearchResults() {
       <div class="results-toolbar">
         <div class="results-meta">
           <button type="button" class="btn btn-sm btn-secondary mobile-filter-btn" data-action="open-filters">${ICONS.filter} Filters</button>
-          <span>Searching AO3…</span>
+          <span class="search-loading-label"><span class="spinner"></span> Searching AO3…</span>
+        </div>
+        <div class="results-actions">
+          <button type="button" class="btn btn-sm btn-danger" data-action="stop-search">Stop search</button>
         </div>
       </div>
       <div class="results-list">${searchSkeletonHtml()}</div>`;
@@ -1597,6 +1605,12 @@ function updateSearchSelectionUi() {
 
 async function runSearch({ resetPage = true, clearSelection = true } = {}) {
   const s = state.search;
+  if (s.controller) {
+    try { s.controller.abort(); } catch (err) { /* ignore */ }
+  }
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const requestId = ++s.requestId;
+  s.controller = controller;
   if (resetPage) {
     s.page = 1;
     s.filters.page = 1;
@@ -1611,7 +1625,12 @@ async function runSearch({ resetPage = true, clearSelection = true } = {}) {
   s.error = null;
   renderSearchResults();
   try {
-    const data = await api('/api/search', { method: 'POST', body: s.filters });
+    const data = await api('/api/search', {
+      method: 'POST',
+      body: s.filters,
+      signal: controller ? controller.signal : undefined,
+    });
+    if (requestId !== s.requestId) return;
     s.results = data.works || [];
     s.total = data.total || 0;
     s.page = data.page || 1;
@@ -1620,12 +1639,31 @@ async function runSearch({ resetPage = true, clearSelection = true } = {}) {
     if (data.filters) s.filters = normalizeFilters(data.filters);
     s.error = null;
   } catch (err) {
+    if (requestId !== s.requestId) return;
+    if (err && err.name === 'AbortError') return;
     s.error = err.message;
     s.results = null;
   } finally {
-    s.loading = false;
-    if (state.view === 'search') renderSearchResults();
+    if (requestId === s.requestId) {
+      s.loading = false;
+      s.controller = null;
+      if (state.view === 'search') renderSearchResults();
+    }
   }
+}
+
+function stopSearch() {
+  const s = state.search;
+  if (!s.loading) return;
+  s.requestId += 1;
+  if (s.controller) {
+    try { s.controller.abort(); } catch (err) { /* ignore */ }
+    s.controller = null;
+  }
+  s.loading = false;
+  s.error = null;
+  if (state.view === 'search') renderSearchResults();
+  toast('Search stopped.', 'info', { duration: 2200 });
 }
 
 function onSearchResultsClick(event) {
@@ -1635,6 +1673,10 @@ function onSearchResultsClick(event) {
   const s = state.search;
   if (action === 'open-filters') {
     openDrawer(s.panel && s.panel.el);
+    return;
+  }
+  if (action === 'stop-search') {
+    stopSearch();
     return;
   }
   if (action === 'download-work') {
@@ -1674,6 +1716,10 @@ function onSearchResultsClick(event) {
     s.page = page;
     s.filters.page = page;
     runSearch({ resetPage: false, clearSelection: false });
+    if (s.resultsEl) {
+      const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      s.resultsEl.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
+    }
     return;
   }
   if (action === 'retry-search') {
@@ -2637,7 +2683,7 @@ function queueJobHtml(job) {
   const totalWorks = job.total || items.length || 0;
   const isOpen = Object.prototype.hasOwnProperty.call(state.queueOpen, job.id)
     ? state.queueOpen[job.id]
-    : isActiveJob(job);
+    : false;
   let barClass = '';
   if (job.status === 'failed') barClass = 'danger';
   else if (job.status === 'partial') barClass = 'warning';
@@ -2688,9 +2734,30 @@ function queueJobHtml(job) {
   </article>`;
 }
 
+function queueRenderSignature() {
+  const jobs = state.jobs || [];
+  const jobSig = jobs.map((j) => [
+    j.id, j.kind, j.status, j.total, j.completed, j.failed,
+    j.message || '', j.error || '', j.cancel_requested ? 1 : 0, j.updated_at,
+  ].join(':')).join('|');
+  const expandedIds = Object.keys(state.queueOpen).filter((id) => state.queueOpen[id]).sort();
+  const detailSig = expandedIds.map((id) => {
+    const detail = state.jobDetails[String(id)];
+    if (!detail) return `${id}:none`;
+    const items = detail.items || [];
+    const counts = { queued: 0, running: 0, done: 0, failed: 0, skipped: 0, cancelled: 0 };
+    for (const item of items) {
+      if (Object.prototype.hasOwnProperty.call(counts, item.status)) counts[item.status] += 1;
+    }
+    return `${id}:${items.length}:${counts.queued}:${counts.running}:${counts.done}:${counts.failed}:${counts.skipped}:${counts.cancelled}`;
+  }).join('|');
+  return `${jobSig}||${detailSig}`;
+}
+
 function renderQueueList() {
   const container = document.getElementById('queue-jobs');
   if (!container) return;
+  state.queueRenderKey = queueRenderSignature();
   const jobs = state.jobs || [];
   if (!jobs.length) {
     container.innerHTML = `<div class="empty-state">
@@ -2704,9 +2771,14 @@ function renderQueueList() {
   container.querySelectorAll('details[data-job-details]').forEach((details) => {
     details.addEventListener('toggle', async () => {
       const jobId = Number(details.dataset.jobDetails);
+      const wasOpen = Boolean(state.queueOpen[jobId]);
+      if (details.open === wasOpen) return;
       state.queueOpen[jobId] = details.open;
-      if (details.open && !state.jobDetails[String(jobId)]) {
-        const detail = await fetchJobDetails(jobId);
+      if (!details.open) return;
+      const job = (state.jobs || []).find((entry) => entry.id === jobId);
+      const active = Boolean(job && isActiveJob(job));
+      if (active || !state.jobDetails[String(jobId)]) {
+        const detail = await fetchJobDetails(jobId, active);
         if (detail && state.view === 'queue') renderQueueList();
       }
     });
@@ -2745,6 +2817,7 @@ function jobSummaryMessage(job) {
 }
 
 async function refreshJobs(notify = true) {
+  if (document.hidden && notify) return;
   let data;
   try {
     data = await api('/api/jobs', { params: { limit: 100 } });
@@ -2781,14 +2854,17 @@ async function refreshJobs(notify = true) {
   updateChrome();
   if (state.view === 'queue') {
     await Promise.all(jobs.map(async (job) => {
+      if (!state.queueOpen[job.id]) return;
       const key = String(job.id);
-      if (isActiveJob(job) && job.total > 0) {
+      if (isActiveJob(job)) {
         await fetchJobDetails(job.id, true);
-      } else if (state.queueOpen[job.id] && !state.jobDetails[key]) {
+      } else if (!state.jobDetails[key]) {
         await fetchJobDetails(job.id);
       }
     }));
-    if (state.view === 'queue') renderQueueList();
+    if (state.view === 'queue' && queueRenderSignature() !== state.queueRenderKey) {
+      renderQueueList();
+    }
   }
   if (libraryNeedsRefresh && state.view === 'library') refreshLibraryCurrent();
 }
@@ -3171,7 +3247,10 @@ async function init() {
   handleRoute();
   updateChrome();
   refreshJobs(false);
-  window.setInterval(() => refreshJobs(true), 2500);
+  window.setInterval(() => refreshJobs(true), 4000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refreshJobs(true);
+  });
 }
 
 document.addEventListener('DOMContentLoaded', init);

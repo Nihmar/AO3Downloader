@@ -76,8 +76,16 @@ tests/
 - Filenames/folders are sanitized; any disk path built from DB/relative paths
   must go through `library.paths.safe_join`.
 - Frontend has no bundler: edit `static/app.js`, `styles.css`, `index.html`
-  directly. Keep it responsive for mobile + desktop, dark + light themes.
+  directly. Keep it responsive/fluid for mobile + desktop, dark + light themes.
   `node --check src/ao3downloader/static/app.js` catches syntax errors.
+- UI performance conventions: `api()` accepts an `AbortSignal`; `runSearch()`
+  tracks an `AbortController` + `requestId` so Stop search/stale responses
+  cannot overwrite newer state. Queue details are collapsed by default and
+  fetched only when expanded; `refreshJobs()` polls every 4s (paused when the
+  tab is hidden) and only re-renders the queue via `queueRenderSignature()`
+  when job/detail state actually changed. Avoid `backdrop-filter` on scrolling
+  or fixed UI regions (mobile topbar/bottom nav/sticky toolbars) as it causes
+  jank on some phones.
 - Tests use temporary data dirs and monkeypatched/fake AO3 clients; never make
   live AO3 requests in tests.
 - Run `uv run pytest` and `uv run ruff check .` before finishing.

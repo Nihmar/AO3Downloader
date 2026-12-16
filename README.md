@@ -179,7 +179,9 @@ File and folder names are sanitized. Multi-author works appear as
   instant and makes no AO3 request. Tag autocomplete uses its own fast session
   and limiter as well. Response time still depends on AO3 itself; using a
   specific fandom/tags rather than very broad queries generally helps, and the
-  cache only applies to unchanged filters + page.
+  cache only applies to unchanged filters + page. While a search is loading, a
+  **Stop search** button appears in the results toolbar to cancel waiting and
+  keep the previous results.
 - **429 / 503 "Page Responding Too Slowly" / rate limits:** AO3 sometimes rate
   limits or restricts automated clients, especially on busy or shared/VPN IPs.
   The app backs off and surfaces a clear error. Wait before retrying, raise
