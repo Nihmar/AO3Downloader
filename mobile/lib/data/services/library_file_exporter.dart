@@ -1,0 +1,140 @@
+/// Exports library work files to a user-chosen Android folder via SAF.
+library;
+
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+import '../../core/api_client.dart';
+import '../../core/api_exception.dart';
+import '../../core/device_storage.dart';
+import '../cache/file_cache.dart';
+import '../models/library_work.dart';
+
+typedef ExportTempDirectoryProvider = Future<Directory> Function();
+
+final class ExportedLibraryFile {
+  const ExportedLibraryFile({
+    required this.fileName,
+    required this.folderName,
+    required this.uri,
+  });
+
+  final String fileName;
+  final String folderName;
+  final String uri;
+}
+
+class LibraryFileExporter {
+  LibraryFileExporter({
+    required this.client,
+    required this.fileCache,
+    required this.storage,
+    ExportTempDirectoryProvider? tempDirectoryProvider,
+  }) : tempDirectoryProvider = tempDirectoryProvider ?? _defaultTempDir;
+
+  final ApiClient client;
+  final FileCache fileCache;
+  final UserFolderStorage storage;
+  final ExportTempDirectoryProvider tempDirectoryProvider;
+
+  static const Map<String, String> mimeTypes = {
+    'html': 'text/html',
+    'epub': 'application/epub+zip',
+    'pdf': 'application/pdf',
+    'mobi': 'application/x-mobipocket-ebook',
+    'azw3': 'application/vnd.amazon.ebook',
+  };
+
+  static Future<Directory> _defaultTempDir() async {
+    final cache = await getTemporaryDirectory();
+    return Directory(p.join(cache.path, 'exports'));
+  }
+
+  static String exportFileName(LibraryWork work, LibraryFile file) {
+    final format = file.format.trim().toLowerCase();
+    final rawBase = p.posix.basenameWithoutExtension(file.relativePath).trim();
+    final base = rawBase.isEmpty ? work.title : rawBase;
+    var cleaned = '$base (${work.id})'
+        .replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1f]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim()
+        .replaceFirst(RegExp(r'[. ]+$'), '');
+    if (cleaned.isEmpty) cleaned = 'work-${work.id}';
+    if (cleaned.length > 120) {
+      cleaned = cleaned.substring(0, 120).trim().replaceFirst(RegExp(r'[. ]+$'), '');
+    }
+    return '$cleaned.$format';
+  }
+
+  Future<ExportedLibraryFile> export({
+    required LibraryWork work,
+    required LibraryFile file,
+    required DownloadFolder folder,
+    void Function(double? progress)? onProgress,
+  }) async {
+    final format = file.format.trim().toLowerCase();
+    if (!FileCache.allowedFormats.contains(format)) {
+      throw ArgumentError.value(file.format, 'format', 'Unsupported format');
+    }
+    final version = '${file.size}:${file.downloadedAt}';
+    final cached = await fileCache.existing(work.id, format);
+    String? sourcePath;
+    File? tempFile;
+
+    if (cached != null && (version.isEmpty || cached.version == version)) {
+      sourcePath = cached.localPath;
+    } else {
+      final tempDir = await tempDirectoryProvider();
+      await tempDir.create(recursive: true);
+      tempFile = File(
+        p.join(
+          tempDir.path,
+          'export_${work.id}_${format}_${DateTime.now().microsecondsSinceEpoch}.part',
+        ),
+      );
+      try {
+        await client.downloadToFile(
+          '/api/library/works/${work.id}/files/$format',
+          tempFile.path,
+          query: {'download': 1},
+          onProgress: (received, total) {
+            onProgress?.call(total > 0 ? received / total : null);
+          },
+        );
+        sourcePath = tempFile.path;
+      } on ApiException catch (error) {
+        if (error.isNetworkError && cached != null) {
+          sourcePath = cached.localPath;
+        } else {
+          rethrow;
+        }
+      }
+    }
+
+    try {
+      final fileName = exportFileName(work, file);
+      final mimeType = mimeTypes[format] ?? 'application/octet-stream';
+      final saved = await storage.saveFile(
+        treeUri: folder.uri,
+        sourcePath: sourcePath,
+        fileName: fileName,
+        mimeType: mimeType,
+      );
+      return ExportedLibraryFile(
+        fileName: saved.name,
+        folderName: folder.name,
+        uri: saved.uri,
+      );
+    } finally {
+      if (tempFile != null) {
+        try {
+          if (await tempFile.exists()) await tempFile.delete();
+        } on FileSystemException {
+          // Best-effort cleanup of the temporary download.
+        }
+      }
+    }
+  }
+}

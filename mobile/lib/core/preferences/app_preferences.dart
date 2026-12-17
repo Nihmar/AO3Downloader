@@ -6,12 +6,16 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../device_storage.dart';
+
 final class AppPreferences {
   AppPreferences(this._prefs);
 
   static const _serverUrlKey = 'server_url';
   static const _themeModeKey = 'theme_mode';
   static const _readerFontSizeKey = 'reader_font_size';
+  static const _downloadFolderUriKey = 'download_folder_uri';
+  static const _downloadFolderNameKey = 'download_folder_name';
 
   final SharedPreferences _prefs;
 
@@ -40,6 +44,26 @@ final class AppPreferences {
 
   Future<void> setThemeMode(ThemeMode mode) {
     return _prefs.setString(_themeModeKey, mode.name);
+  }
+
+  DownloadFolder? get downloadFolder {
+    final uri = _prefs.getString(_downloadFolderUriKey)?.trim();
+    if (uri == null || uri.isEmpty) return null;
+    final name = _prefs.getString(_downloadFolderNameKey)?.trim();
+    return DownloadFolder(
+      uri: uri,
+      name: name == null || name.isEmpty ? 'Selected folder' : name,
+    );
+  }
+
+  Future<void> setDownloadFolder(DownloadFolder? folder) async {
+    if (folder == null) {
+      await _prefs.remove(_downloadFolderUriKey);
+      await _prefs.remove(_downloadFolderNameKey);
+      return;
+    }
+    await _prefs.setString(_downloadFolderUriKey, folder.uri);
+    await _prefs.setString(_downloadFolderNameKey, folder.name);
   }
 
   double get readerFontSize {

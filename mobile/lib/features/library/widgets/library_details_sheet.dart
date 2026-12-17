@@ -6,7 +6,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../app/providers.dart';
 import '../../../core/api_exception.dart';
+import '../../../core/device_storage.dart';
 import '../../../data/cache/cache_store.dart';
 import '../../../data/models/ao3_work.dart';
 import '../../../data/models/library_work.dart';
@@ -63,6 +65,7 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
   late LibraryWork _work;
   final Map<String, OfflineFileRecord> _offline = {};
   final Map<String, double?> _downloading = {};
+  final Map<String, double?> _exporting = {};
   final Set<String> _busy = {};
   String? _error;
 
@@ -139,6 +142,63 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
       setState(() {
         _downloading.remove(file.format);
         _error = 'Could not save file offline: $error';
+      });
+    }
+  }
+
+  Future<void> _exportFile(LibraryFile file) async {
+    if (_exporting.containsKey(file.format) || _downloading.containsKey(file.format)) return;
+    setState(() {
+      _exporting[file.format] = null;
+      _error = null;
+    });
+    try {
+      var folder = ref.read(downloadFolderProvider);
+      if (folder == null) {
+        folder = await ref.read(downloadFolderProvider.notifier).pickFolder();
+        if (folder == null) {
+          if (mounted) setState(() => _exporting.remove(file.format));
+          return;
+        }
+      }
+      final exported = await ref.read(fileExporterProvider).export(
+        work: _work,
+        file: file,
+        folder: folder,
+        onProgress: (progress) {
+          if (!mounted) return;
+          setState(() => _exporting[file.format] = progress);
+        },
+      );
+      if (!mounted) return;
+      setState(() => _exporting.remove(file.format));
+      _showMessage(
+        '${file.format.toUpperCase()} saved to "${exported.folderName}": ${exported.fileName}',
+      );
+    } on DeviceStorageException catch (error) {
+      if (error.permissionDenied) {
+        try {
+          await ref.read(downloadFolderProvider.notifier).clear();
+        } on Object {
+          // The selected folder is already unusable; clearing local state is enough.
+        }
+      }
+      if (!mounted) return;
+      setState(() {
+        _exporting.remove(file.format);
+        _error = error.message;
+      });
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _exporting.remove(file.format);
+        _error = error.message;
+      });
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _exporting.remove(file.format);
+        _error = 'Could not save file to the folder: $error';
       });
     }
   }
@@ -469,7 +529,10 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
     final scheme = theme.colorScheme;
     final offline = _offline[file.format];
     final isDownloading = _downloading.containsKey(file.format);
+    final isExporting = _exporting.containsKey(file.format);
     final progress = _downloading[file.format];
+    final exportProgress = _exporting[file.format];
+    final fileBusy = isDownloading || isExporting;
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.all(10),
@@ -513,12 +576,21 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
                 ),
               if (offline == null)
                 OutlinedButton.icon(
-                  onPressed: isDownloading || widget.offline ? null : () => _downloadOffline(file),
+                  onPressed: fileBusy || widget.offline ? null : () => _downloadOffline(file),
                   icon: isDownloading
                       ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
                       : const Icon(Icons.cloud_download_outlined, size: 17),
                   label: Text(isDownloading ? 'Saving…' : 'Save offline'),
                 ),
+              OutlinedButton.icon(
+                onPressed: fileBusy || (widget.offline && offline == null)
+                    ? null
+                    : () => _exportFile(file),
+                icon: isExporting
+                    ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.folder_outlined, size: 17),
+                label: Text(isExporting ? 'Saving…' : 'Save to folder'),
+              ),
               OutlinedButton.icon(
                 onPressed: _busy.contains('file:${file.format}') || widget.offline ? null : () => _deleteFile(file),
                 style: OutlinedButton.styleFrom(foregroundColor: scheme.error),
@@ -530,6 +602,10 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
           if (isDownloading && progress != null) ...[
             const SizedBox(height: 6),
             LinearProgressIndicator(value: progress),
+          ],
+          if (isExporting && exportProgress != null) ...[
+            const SizedBox(height: 6),
+            LinearProgressIndicator(value: exportProgress),
           ],
         ],
       ),

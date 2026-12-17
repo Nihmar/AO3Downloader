@@ -197,6 +197,7 @@ Format adapters under one native reader shell:
 - [x] Explicit "Save offline" file download into local cache
 - [x] Cached library search/work/facets fallback when offline
 - [x] Cache summary includes offline files; clear cache removes them
+- [x] Export files to user-chosen Android folder via SAF (persisted folder setting + per-file "Save to folder")
 
 ### Native Reader
 - [x] Port Niman EPUB/HTML→Markdown reader subset (MIT attribution)

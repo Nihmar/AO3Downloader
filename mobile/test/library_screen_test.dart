@@ -160,6 +160,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Files'), findsOneWidget);
     expect(find.text('Save offline'), findsOneWidget);
+    expect(find.text('Save to folder'), findsOneWidget);
     expect(find.text('Convert EPUB'), findsWidgets);
   });
 }

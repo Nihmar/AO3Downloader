@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/api_client.dart';
+import '../core/device_storage.dart';
 import '../core/notifications.dart';
 import '../core/preferences/app_preferences.dart';
 import '../core/server_url.dart';
@@ -32,6 +33,40 @@ final settingsRepositoryProvider = Provider<SettingsRepository>((ref) {
 final notificationServiceProvider = Provider<JobNotificationService>((ref) {
   return JobNotificationService(ref.watch(preferencesProvider).prefs);
 });
+
+final deviceStorageProvider = Provider<UserFolderStorage>((ref) {
+  return DeviceStorage();
+});
+
+final class DownloadFolderNotifier extends Notifier<DownloadFolder?> {
+  @override
+  DownloadFolder? build() => ref.watch(preferencesProvider).downloadFolder;
+
+  Future<DownloadFolder?> pickFolder() async {
+    final previous = state;
+    final picked = await ref.read(deviceStorageProvider).pickFolder();
+    if (picked == null) return null;
+    await ref.read(preferencesProvider).setDownloadFolder(picked);
+    state = picked;
+    if (previous != null && previous.uri != picked.uri) {
+      await ref.read(deviceStorageProvider).releaseFolder(previous.uri);
+    }
+    return picked;
+  }
+
+  Future<void> clear() async {
+    final current = state;
+    await ref.read(preferencesProvider).setDownloadFolder(null);
+    state = null;
+    if (current != null) {
+      await ref.read(deviceStorageProvider).releaseFolder(current.uri);
+    }
+  }
+}
+
+final downloadFolderProvider = NotifierProvider<DownloadFolderNotifier, DownloadFolder?>(
+  DownloadFolderNotifier.new,
+);
 
 final class ServerUrlNotifier extends Notifier<String?> {
   @override

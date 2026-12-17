@@ -364,10 +364,13 @@ controls, progress sync, and offline progress queue.
 
 Also implemented: runtime settings and AO3 auth screens, global foreground job
 polling/queue badge, reader image proxy/cache, offline HTML reader prefetch,
-bounded/versioned offline file cache, local EPUB/PDF reader progress, and local
-release signing configuration (gitignored keystore). Remaining: Android device
-QA over LAN/Tailscale. See [`mobile/PLAN.md`](mobile/PLAN.md) for the detailed
-plan and status checklist.
+bounded/versioned offline file cache, local EPUB/PDF reader progress, local
+release signing configuration (gitignored keystore), and exporting library
+files to a user-chosen device folder via Android's Storage Access Framework
+("Save to folder" on each library file; no broad storage permission required,
+persisted folder access, cached offline copies can be exported without the
+server). Remaining: Android device QA over LAN/Tailscale. See
+[`mobile/PLAN.md`](mobile/PLAN.md) for the detailed plan and status checklist.
 
 ```bash
 cd mobile

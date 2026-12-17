@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/providers.dart';
 import '../../data/cache/file_cache.dart';
+import '../../data/services/library_file_exporter.dart';
 import '../../data/repositories/library_repository.dart';
 
 final class LibraryRefreshNotifier extends Notifier<int> {
@@ -26,5 +27,12 @@ final fileCacheProvider = Provider<FileCache>((ref) {
   return FileCache(
     client: ref.watch(apiClientProvider),
     cache: ref.watch(cacheStoreProvider),
+  );
+});
+final fileExporterProvider = Provider<LibraryFileExporter>((ref) {
+  return LibraryFileExporter(
+    client: ref.watch(apiClientProvider),
+    fileCache: ref.watch(fileCacheProvider),
+    storage: ref.watch(deviceStorageProvider),
   );
 });

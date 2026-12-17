@@ -8,7 +8,8 @@ Flutter client for the local AO3 Downloader FastAPI server.
 - Server URL onboarding with connection test (`GET /api/meta`)
 - Material 3 light/dark theme
 - Tabbed shell (Search, Library, Queue, Settings)
-- Settings: server details, connection test, change/forget server, theme, cache summary/clear
+- Settings: server details, connection test, change/forget server, theme,
+  download folder picker, cache summary/clear
 - Typed API foundation and Drift/SQLite local cache foundation
 - Local preferences for server URL and theme
 - Search: full AO3 filter sheet (include/exclude/more/advanced), autocomplete
@@ -19,7 +20,8 @@ Flutter client for the local AO3 Downloader FastAPI server.
   pause/resume/cancel/reorder, lazy expandable per-work details
 - Library: full AO3-style filters/facets, pagination, selection, work details,
   files, offline file download, update/delete, add formats, EPUB conversion,
-  cached library fallback when offline
+  cached library fallback when offline, and **Save to folder** export to a
+  user-chosen Android folder via the Storage Access Framework (SAF)
 - Queue notifications: local notifications for finished jobs + WorkManager
   15-minute background checks; shared status snapshot avoids duplicates
 - Native reader (no WebView):
@@ -43,6 +45,14 @@ Flutter client for the local AO3 Downloader FastAPI server.
   conversion, global foreground job polling with queue badge, notification tap
   routing, and signed local release builds (gitignored `android/key.properties`
   + `.jks`)
+- User-chosen download folder: pick a folder in **Settings → Download folder**
+  (or on first **Save to folder**), then export any library file there from its
+  details sheet. Uses Android's system folder picker with persisted read/write
+  permission (no broad storage permission), overwrites same-name exports,
+  derives safe `<Title> (<work id>).<format>` filenames, and works offline for
+  files already cached in the app or for cached/older offline copies if the
+  server is unreachable. Exported files live outside the app cache and are not
+  removed by **Clear cache** or uninstalling the app.
 
 Remaining: Android device QA over LAN/Tailscale and optional future polish
 (windowed reader renderer, smaller ABI-split release APKs). See

@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/providers.dart';
 import '../../core/api_exception.dart';
+import '../../core/device_storage.dart';
 import '../../data/cache/cache_store.dart';
 import '../../data/repositories/settings_repository.dart';
 import '../library/library_providers.dart';
@@ -434,6 +435,28 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
   }
 
+  Future<void> _chooseDownloadFolder() async {
+    try {
+      final picked = await ref.read(downloadFolderProvider.notifier).pickFolder();
+      if (picked != null && mounted) {
+        _showMessage('Download folder set to "${picked.name}".');
+      }
+    } on DeviceStorageException catch (error) {
+      _showMessage(error.message);
+    } on Object catch (error) {
+      _showMessage('Could not choose a folder: $error');
+    }
+  }
+
+  Future<void> _clearDownloadFolder() async {
+    try {
+      await ref.read(downloadFolderProvider.notifier).clear();
+      if (mounted) _showMessage('Download folder removed.');
+    } on Object catch (error) {
+      _showMessage('Could not remove the download folder: $error');
+    }
+  }
+
   Future<void> _clearCache() async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -498,6 +521,7 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final serverUrl = ref.watch(serverUrlProvider) ?? '';
     final meta = ref.watch(metaProvider);
     final themeMode = ref.watch(themeModeProvider);
+    final downloadFolder = ref.watch(downloadFolderProvider);
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 20, 16, 28),
@@ -638,6 +662,72 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         ),
         const SizedBox(height: 14),
         _SectionCard(
+          icon: Icons.folder_outlined,
+          title: 'Download folder',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (downloadFolder == null)
+                Text(
+                  'No folder selected. Choose a folder on this device (for example a folder inside Downloads) '
+                  'to save library books where other apps and your file manager can find them.',
+                  style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                )
+              else
+                Row(
+                  children: [
+                    Icon(Icons.folder, color: scheme.primary),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            downloadFolder.name,
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                          Text(
+                            'Books saved with "Save to folder" go into this folder.',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton.tonalIcon(
+                    onPressed: _chooseDownloadFolder,
+                    icon: const Icon(Icons.folder_open, size: 18),
+                    label: Text(downloadFolder == null ? 'Choose folder' : 'Change folder'),
+                  ),
+                  if (downloadFolder != null)
+                    OutlinedButton.icon(
+                      onPressed: _clearDownloadFolder,
+                      icon: const Icon(Icons.folder_off_outlined, size: 18),
+                      label: const Text('Remove'),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Text(
+                'Files exported to this folder are managed by Android outside the app cache; '
+                'clearing the local cache or uninstalling the app does not delete them. '
+                'Tap "Save to folder" on a file in the Library details sheet to download it there. '
+                'The app keeps its own offline copy when you use "Save offline".',
+                style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        _SectionCard(
           icon: Icons.storage_outlined,
           title: 'Local cache',
           child: FutureBuilder<CacheSummary>(
@@ -659,7 +749,8 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ],
                   const SizedBox(height: 10),
                   Text(
-                    'Offline file caching and cached reader documents will build on this database.',
+                    'Offline files, cached reader documents, and saved server responses stay in app storage. '
+                    'Folder exports are not part of this cache.',
                     style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                   ),
                   const SizedBox(height: 12),
