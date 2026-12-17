@@ -30,6 +30,7 @@ from ..ao3.book import (
     anchor_ids,
     parse_ao3_html,
     serialize_soup,
+    xml_safe,
 )
 from ..config import Settings
 from . import store
@@ -48,11 +49,11 @@ class EpubConversionError(Exception):
 
 
 def _xml_text(value: object) -> str:
-    return escape(str(value or ""), quote=False)
+    return escape(xml_safe(str(value or "")), quote=False)
 
 
 def _xml_attr(value: object) -> str:
-    return escape(str(value or ""), quote=True)
+    return escape(xml_safe(str(value or "")), quote=True)
 
 
 def _sniff_image(data: bytes, content_type: str | None = None) -> tuple[str, str] | None:
@@ -148,6 +149,8 @@ class _ImageStore:
         return key
 
     def resolve(self, src: str) -> str | None:
+        if src.startswith("//"):
+            src = f"https:{src}"
         if src in self.by_src:
             return self.by_src[src]
         if len(self.images) >= MAX_IMAGES_PER_BOOK:
@@ -162,7 +165,11 @@ class _ImageStore:
                 return key
             self.by_src[src] = None
             return None
-        scheme = urlsplit(src).scheme.lower()
+        try:
+            scheme = urlsplit(src).scheme.lower()
+        except ValueError:
+            self.by_src[src] = None
+            return None
         if scheme not in {"http", "https"} or self.fetcher is None:
             self.by_src[src] = None
             return None
@@ -190,12 +197,12 @@ class _ImageStore:
 def _process_fragment(
     html: str,
     *,
-    chapter_index: int,
-    chapter_files: list[str],
-    anchor_map: dict[str, int],
+    current_file: str,
+    anchor_map: dict[str, str],
     images: _ImageStore,
 ) -> str:
     soup = BeautifulSoup(html or "", "html.parser")
+    local_ids = {str(tag.get("id")) for tag in soup.find_all(id=True) if tag.get("id")}
     for img in list(soup.find_all("img")):
         src = str(img.get("src") or "")
         key = images.resolve(src)
@@ -211,14 +218,17 @@ def _process_fragment(
         if not href or not href.startswith("#") or len(href) <= 1:
             continue
         target_id = unquote(href[1:])
-        target_chapter = anchor_map.get(target_id)
-        if target_chapter is None:
-            continue
         fragment = quote(target_id, safe="-_.~")
-        if target_chapter == chapter_index:
+        if target_id in local_ids:
+            anchor["href"] = f"#{fragment}"
+            continue
+        target_file = anchor_map.get(target_id)
+        if target_file is None:
+            continue
+        if target_file == current_file:
             anchor["href"] = f"#{fragment}"
         else:
-            anchor["href"] = f"{chapter_files[target_chapter]}#{fragment}"
+            anchor["href"] = f"{target_file}#{fragment}"
     return serialize_soup(soup)
 
 
@@ -355,27 +365,28 @@ def build_epub_bytes(
 ) -> bytes:
     """Build an EPUB 3 file for ``book`` and return its bytes."""
     images = _ImageStore(fetcher)
+    single = len(book.chapters) == 1
     chapter_files = [f"chapter-{i + 1:02d}.xhtml" for i in range(len(book.chapters))]
-    anchor_map: dict[str, int] = {}
+    title_file = chapter_files[0] if single else "title.xhtml"
+    anchor_map: dict[str, str] = {}
     for index, chapter in enumerate(book.chapters):
         for anchor in anchor_ids(chapter.html):
-            anchor_map.setdefault(anchor, index)
+            anchor_map.setdefault(anchor, chapter_files[index])
+    for anchor in anchor_ids(book.intro_html):
+        anchor_map.setdefault(anchor, title_file)
     intro_html = _process_fragment(
         book.intro_html,
-        chapter_index=0,
-        chapter_files=chapter_files or ["chapter-01.xhtml"],
+        current_file=title_file,
         anchor_map=anchor_map,
         images=images,
     )
     chapters_payload: list[tuple[str, str, str]] = []
-    single = len(book.chapters) == 1
     if single:
         chapter = book.chapters[0]
         front = _front_matter_section(book, intro_html)
         body = _process_fragment(
             chapter.html,
-            chapter_index=0,
-            chapter_files=chapter_files,
+            current_file=chapter_files[0],
             anchor_map=anchor_map,
             images=images,
         )
@@ -383,14 +394,11 @@ def build_epub_bytes(
         content = f"{front}\n<hr />\n{heading}\n{body}" if body else front
         chapters_payload.append((book.title, chapter_files[0], content))
     else:
-        chapters_payload.append(
-            ("Title Page", "title.xhtml", _front_matter_section(book, intro_html))
-        )
+        chapters_payload.append(("Title Page", title_file, _front_matter_section(book, intro_html)))
         for index, chapter in enumerate(book.chapters):
             body = _process_fragment(
                 chapter.html,
-                chapter_index=index,
-                chapter_files=chapter_files,
+                current_file=chapter_files[index],
                 anchor_map=anchor_map,
                 images=images,
             )

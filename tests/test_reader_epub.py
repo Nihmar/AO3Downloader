@@ -7,7 +7,7 @@ from pathlib import Path
 
 from lxml import etree
 
-from ao3downloader.ao3.book import parse_ao3_html
+from ao3downloader.ao3.book import parse_ao3_html, sanitize_html_fragment
 from ao3downloader.library.epub import build_epub_bytes
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -108,10 +108,102 @@ def test_parse_work_page_fallback():
     assert book.title == "The First Work"
     assert book.authors == ["alice", "carol"]
     assert book.rating == ["Explicit"]
+    assert book.warnings == ["Graphic Depictions Of Violence"]
+    assert book.categories == ["M/M"]
     assert book.fandoms == ["Example Fandom", "Other Fandom"]
+    assert book.characters == ["Alice"]
+    assert book.relationships == ["A/B"]
+    assert book.additional_tags == ["Hurt/Comfort"]
+    assert book.language == "en"
+    assert book.language_name == "English"
+    assert book.published == "2025-12-01"
+    assert book.updated == "2025-12-15"
+    assert book.words == 12345
     assert book.summary == "A summary of the first work. Second paragraph."
     assert len(book.chapters) == 1
+    assert "The First Work" in book.chapters[0].html
+    assert "A summary of the first work." in book.chapters[0].html
     assert "Summary" in book.intro_html
+
+
+def test_parse_work_page_fallback_preserves_chapters_and_single_title():
+    html = (
+        '<html lang="en"><body>'
+        '<h2 class="title heading">Chaptered Work</h2>'
+        '<div id="chapters">'
+        '<div class="chapter">'
+        '<h3 class="title">Chapter 1: One</h3>'
+        '<div class="userstuff"><p>Kept <a href="#note">note</a>.</p></div>'
+        "</div>"
+        '<div class="chapter">'
+        '<h3 class="title">Chapter 2: Two</h3>'
+        '<div class="userstuff"><p>Second chapter.</p></div>'
+        "</div>"
+        "</div></body></html>"
+    )
+    book = parse_ao3_html(
+        html, fallback_source="https://archiveofourown.org/works/555", work_id=555
+    )
+    assert book.profile == "work_page"
+    assert [chapter.title for chapter in book.chapters] == [
+        "Chapter 1: One",
+        "Chapter 2: Two",
+    ]
+    assert "Kept" in book.chapters[0].html
+    assert 'href="#note"' in book.chapters[0].html
+    assert "Second chapter." in book.chapters[1].html
+
+    single = parse_ao3_html(
+        '<html lang="it"><body>'
+        '<h2 class="title heading">Solo</h2>'
+        '<div id="chapters"><div class="chapter">'
+        '<div class="userstuff"><p>Solo text.</p></div>'
+        "</div></div></body></html>",
+        work_id=556,
+    )
+    assert single.chapters[0].title == "Solo"
+    assert single.chapters[0].html
+    assert "Solo text." in single.chapters[0].html
+    assert single.language == "it"
+
+
+def test_sanitizer_preserves_unwrapped_root_content_and_normalizes_urls():
+    assert (
+        sanitize_html_fragment("<center>Hello <font color='red'>world</font></center>")
+        == "Hello world"
+    )
+    assert (
+        sanitize_html_fragment("<body><p>Hi <em>there</em></p></body>")
+        == "<p>Hi <em>there</em></p>"
+    )
+    fragment = sanitize_html_fragment(
+        '<p><a href="//example.org/page">Link</a>'
+        '<img src="//example.org/pic.png" alt="Pic" /></p>'
+        '<p><a href="http://[">Bad</a></p>'
+    )
+    assert 'href="https://example.org/page"' in fragment
+    assert 'src="https://example.org/pic.png"' in fragment
+    assert "Bad" in fragment
+    assert sanitize_html_fragment("<!DOCTYPE html><p>x</p><!-- comment -->") == "<p>x</p>"
+
+
+def test_parse_ao3_download_only_splits_on_heading_class():
+    html = fixture().replace(
+        '<div class="meta" id="endnotes1">',
+        '<div class="meta" id="endnotes1">'
+        '<blockquote class="userstuff"><h2>Not a chapter</h2></blockquote>',
+    )
+    book = parse_ao3_html(html, work_id=9001)
+    assert [chapter.title for chapter in book.chapters] == [
+        "Chapter 1: Start",
+        "Chapter 2: Finish",
+    ]
+    assert "Not a chapter" in book.chapters[0].html
+
+
+def test_parse_ao3_words_accepts_period_separators():
+    book = parse_ao3_html(fixture().replace("Words: 1,234", "Words: 1.234"), work_id=9001)
+    assert book.words == 1234
 
 
 def test_build_epub_structure_metadata_images_and_xhtml():
@@ -226,3 +318,61 @@ def test_build_epub_single_chapter_has_no_separate_title_page():
         assert "First line." in chapter
         nav = archive.read("OEBPS/nav.xhtml").decode("utf-8")
         assert nav.count("<li>") == 1
+
+
+def test_build_epub_rewrites_links_from_and_to_front_matter():
+    book = parse_ao3_html(fixture(), work_id=9001)
+    book.intro_html = (
+        '<p id="intro-anchor"><a href="#endnotes1">Summary link to note</a></p>\n' + book.intro_html
+    )
+    book.chapters[1].html += '<p><a href="#intro-anchor">Back to intro</a></p>'
+    data = build_epub_bytes(book, work_id=9001, language="en", fetcher=None)
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        title = archive.read("OEBPS/text/title.xhtml").decode("utf-8")
+        parse_xml(title)
+        assert 'id="intro-anchor"' in title
+        assert 'href="chapter-01.xhtml#endnotes1"' in title
+        first = archive.read("OEBPS/text/chapter-01.xhtml").decode("utf-8")
+        parse_xml(first)
+        assert 'href="#endnotes1"' in first
+        second = archive.read("OEBPS/text/chapter-02.xhtml").decode("utf-8")
+        parse_xml(second)
+        assert 'href="title.xhtml#intro-anchor"' in second
+
+    single = parse_ao3_html(fixture(), work_id=9001)
+    single.chapters = single.chapters[:1]
+    single.intro_html = (
+        '<p id="intro-anchor"><a href="#endnotes1">Summary link to note</a></p>\n'
+        + single.intro_html
+    )
+    single.chapters[0].html += '<p><a href="#intro-anchor">Back to intro</a></p>'
+    data = build_epub_bytes(single, work_id=9001, language="en", fetcher=None)
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        chapter = archive.read("OEBPS/text/chapter-01.xhtml").decode("utf-8")
+        parse_xml(chapter)
+        assert 'href="#endnotes1"' in chapter
+        assert 'href="#intro-anchor"' in chapter
+
+
+def test_build_epub_strips_xml_illegal_control_characters():
+    html = (
+        fixture()
+        .replace("<h1>Test Work</h1>", "<h1>Test\x01 Work</h1>")
+        .replace("Short summary.", "Short\x02 summary.")
+        .replace("First line.", "First\x03 line.")
+    )
+    book = parse_ao3_html(html, work_id=9001)
+    data = build_epub_bytes(book, work_id=9001, language="en", fetcher=None)
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        for info in archive.infolist():
+            if info.filename.endswith((".xhtml", ".opf", ".xml")):
+                text = archive.read(info.filename).decode("utf-8")
+                assert "\x01" not in text
+                assert "\x02" not in text
+                assert "\x03" not in text
+                parse_xml(text)
+        opf = archive.read("OEBPS/content.opf").decode("utf-8")
+        assert "<dc:title>Test Work</dc:title>" in opf
+        assert "Short summary." in opf
+        first = archive.read("OEBPS/text/chapter-01.xhtml").decode("utf-8")
+        assert "First line." in first

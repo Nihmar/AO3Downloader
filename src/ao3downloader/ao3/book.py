@@ -20,7 +20,15 @@ from html import escape
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from bs4 import BeautifulSoup, Comment, NavigableString, Tag
+from bs4 import (
+    BeautifulSoup,
+    Comment,
+    Declaration,
+    Doctype,
+    NavigableString,
+    ProcessingInstruction,
+    Tag,
+)
 
 ALLOWED_TAGS = {
     "p",
@@ -107,6 +115,12 @@ DANGEROUS_TAGS = {
     "area",
 }
 AO3_WORK_RE = re.compile(r"^https?://(?:www\.)?archiveofourown\.org/works/\d+", re.I)
+XML_INVALID_RE = re.compile("[^\u0009\u000a\u000d\u0020-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+
+def xml_safe(value: str) -> str:
+    """Remove characters that are not allowed in XML 1.0 text or attributes."""
+    return XML_INVALID_RE.sub("", value)
 
 
 @dataclass
@@ -186,7 +200,7 @@ def _plain_text(node: Any) -> str | None:
     if node is None:
         return None
     if isinstance(node, NavigableString):
-        return str(node)
+        return clean_text(str(node))
     if not isinstance(node, Tag):
         return None
     parts: list[str] = []
@@ -234,15 +248,23 @@ def _stat(text: str | None, label: str, pattern: str) -> str | None:
     return match.group(1) if match else None
 
 
+def _url_scheme(value: str) -> str:
+    try:
+        return urlsplit(value).scheme.lower()
+    except ValueError:
+        return ""
+
+
 def _safe_href(href: str, *, external_new_tab: bool = False) -> str | None:
     value = (href or "").strip()
     if not value:
         return None
     if value.startswith("#") and len(value) > 1:
         return value
-    scheme = urlsplit(value).scheme.lower()
+    candidate = f"https:{value}" if value.startswith("//") else value
+    scheme = _url_scheme(candidate)
     if scheme in {"http", "https", "mailto"}:
-        return value
+        return candidate
     return None
 
 
@@ -253,9 +275,10 @@ def _safe_image_src(src: str) -> str | None:
     lower = value.lower()
     if lower.startswith("data:image/"):
         return value
-    scheme = urlsplit(value).scheme.lower()
+    candidate = f"https:{value}" if value.startswith("//") else value
+    scheme = _url_scheme(candidate)
     if scheme in {"http", "https"}:
-        return value
+        return candidate
     return None
 
 
@@ -318,10 +341,10 @@ def serialize_soup(soup: BeautifulSoup) -> str:
 
 
 def _serialize_node(node: Any) -> str:
-    if isinstance(node, Comment):
+    if isinstance(node, (Comment, Doctype, Declaration, ProcessingInstruction)):
         return ""
     if isinstance(node, NavigableString):
-        return escape(str(node), quote=False)
+        return escape(xml_safe(str(node)), quote=False)
     if not isinstance(node, Tag):
         return ""
     name = node.name.lower()
@@ -329,7 +352,7 @@ def _serialize_node(node: Any) -> str:
         return "".join(_serialize_node(child) for child in node.children)
     attrs = []
     for key, value in node.attrs.items():
-        attrs.append(f' {key}="{escape(str(value), quote=True)}"')
+        attrs.append(f' {key}="{escape(xml_safe(str(value)), quote=True)}"')
     attr_text = "".join(attrs)
     if name in VOID_TAGS:
         return f"<{name}{attr_text} />"
@@ -341,10 +364,9 @@ def sanitize_html_fragment(html: str | Tag, *, external_new_tab: bool = False) -
     """Return well-formed XHTML for a safe subset of HTML."""
     markup = html if isinstance(html, str) else str(html)
     soup = BeautifulSoup(markup, "html.parser")
-    roots = list(soup.children)
-    for node in roots:
+    for node in list(soup.children):
         _sanitize_node(node, external_new_tab=external_new_tab)
-    return "".join(_serialize_node(node) for node in roots)
+    return serialize_soup(soup)
 
 
 def _keep_meta(
@@ -410,11 +432,8 @@ def _apply_tag_metadata(book: Ao3Book, tags: dict[str, list[Tag]]) -> None:
     series_dd = (tags.get("serie") or [None])[0]
     if series_dd is not None:
         link = series_dd.find("a")
-        book.series = (
-            clean_text(link.get_text(" ", strip=True))
-            if link
-            else clean_text(series_dd.get_text(" ", strip=True))
-        )
+        linked = clean_text(link.get_text(" ", strip=True)) if link else None
+        book.series = linked or clean_text(series_dd.get_text(" ", strip=True))
         match = re.search(r"Part\s+(\d+)", series_dd.get_text(" ", strip=True), re.I)
         if match:
             book.series_index = int(match.group(1))
@@ -424,9 +443,9 @@ def _apply_tag_metadata(book: Ao3Book, tags: dict[str, list[Tag]]) -> None:
     book.updated = _stat(stats_text, "Completed", r"\d{4}-\d{2}-\d{2}") or _stat(
         stats_text, "Updated", r"\d{4}-\d{2}-\d{2}"
     )
-    words_raw = _stat(stats_text, "Words", r"[\d,]+")
+    words_raw = _stat(stats_text, "Words", r"[\d,.]+")
     if words_raw:
-        digits = words_raw.replace(",", "")
+        digits = words_raw.replace(",", "").replace(".", "")
         if digits.isdigit():
             book.words = int(digits)
 
@@ -490,6 +509,8 @@ def _parse_ao3_download(
 
     meta_div = preface.find("div", class_="meta")
     if meta_div is not None:
+        if meta_div.get("id"):
+            intro_parts.append(f'<div id="{escape(str(meta_div["id"]), quote=True)}"></div>')
         _keep_meta(meta_div, intro_parts, on_quote=on_intro_quote)
     book.summary = summary_holder[0]
     book.intro_html = sanitize_html_fragment("\n".join(intro_parts), external_new_tab=reader_links)
@@ -505,7 +526,7 @@ def _parse_ao3_download(
             target = current["fragments"] if current is not None else before_first
             target.append(str(child))
             continue
-        heading = child.find("h2", class_="heading") or child.find("h2")
+        heading = child.find("h2", class_="heading")
         if heading is not None:
             chapter_title = (
                 clean_text(heading.get_text(" ", strip=True)) or f"Chapter {len(chapter_dicts) + 1}"
@@ -583,7 +604,7 @@ def _parse_work_page_fallback(
         title=title,
         authors=authors,
         source=fallback_source,
-        language=fallback_language,
+        language=(clean_text(soup.html.get("lang")) if soup.html else None) or fallback_language,
         profile="work_page",
     )
     meta_dl = soup.select_one("dl.work.meta.group")
@@ -624,9 +645,7 @@ def _parse_work_page_fallback(
             if words.isdigit():
                 book.words = int(words)
 
-    summary_node = soup.select_one("div.summary.module blockquote") or soup.select_one(
-        "blockquote.userstuff"
-    )
+    summary_node = soup.select_one("div.summary blockquote")
     if summary_node is not None:
         book.summary = _plain_text(summary_node)
         book.intro_html = sanitize_html_fragment(
@@ -639,7 +658,8 @@ def _parse_work_page_fallback(
         for index, node in enumerate(chapter_nodes):
             heading = node.select_one("h3.title, h2.heading, h3.heading")
             chapter_title = clean_text(heading.get_text(" ", strip=True)) if heading else None
-            chapter_title = chapter_title or f"Chapter {index + 1}"
+            default_title = book.title if len(chapter_nodes) == 1 else f"Chapter {index + 1}"
+            chapter_title = chapter_title or default_title
             body_parts = []
             if node.get("id"):
                 body_parts.append(f'<div id="{escape(str(node["id"]), quote=True)}"></div>')
