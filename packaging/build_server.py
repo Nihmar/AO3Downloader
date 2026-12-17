@@ -91,15 +91,16 @@ def run_pyinstaller(tmp_dir: Path, exe_suffix: str) -> Path:
     return dist_dir / f"ao3downloader{exe_suffix}"
 
 
-def make_archive(stage_dir: Path, archive_path: Path, archive_base: Path) -> None:
+def make_archive(stage_dir: Path, archive_path: Path) -> None:
     if archive_path.name.endswith(".tar.gz"):
         with tarfile.open(archive_path, "w:gz") as archive:
-            archive.add(stage_dir, arcname=archive_base.name, recursive=True)
+            archive.add(stage_dir, arcname=stage_dir.name, recursive=True)
     else:
         with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
             for path in sorted(stage_dir.rglob("*")):
                 if path.is_file():
-                    archive.write(path, arcname=str(archive_base / path.relative_to(stage_dir)))
+                    relative = path.relative_to(stage_dir).as_posix()
+                    archive.write(path, arcname=f"{stage_dir.name}/{relative}")
     digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
     archive_path.with_name(archive_path.name + ".sha256").write_text(
         f"{digest}  {archive_path.name}\n", encoding="utf-8"
@@ -128,7 +129,7 @@ def main() -> None:
     archive_suffix = ".zip" if sys.platform == "win32" else ".tar.gz"
     archive_name = f"ao3downloader-server-{version}-{plat}{archive_suffix}"
     archive_path = out_dir / archive_name
-    make_archive(stage_dir, archive_path, stage_root / stage_dir.name)
+    make_archive(stage_dir, archive_path)
 
     print(f"Version: {version}")
     print(f"Platform: {plat}")
