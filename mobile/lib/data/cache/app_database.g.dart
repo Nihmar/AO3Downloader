@@ -1029,6 +1029,420 @@ class PendingProgressCompanion extends UpdateCompanion<PendingProgressData> {
   }
 }
 
+class $OfflineFilesTable extends OfflineFiles
+    with TableInfo<$OfflineFilesTable, OfflineFile> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $OfflineFilesTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _serverUrlMeta = const VerificationMeta(
+    'serverUrl',
+  );
+  @override
+  late final GeneratedColumn<String> serverUrl = GeneratedColumn<String>(
+    'server_url',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _workIdMeta = const VerificationMeta('workId');
+  @override
+  late final GeneratedColumn<int> workId = GeneratedColumn<int>(
+    'work_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _formatMeta = const VerificationMeta('format');
+  @override
+  late final GeneratedColumn<String> format = GeneratedColumn<String>(
+    'format',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _localPathMeta = const VerificationMeta(
+    'localPath',
+  );
+  @override
+  late final GeneratedColumn<String> localPath = GeneratedColumn<String>(
+    'local_path',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _sizeMeta = const VerificationMeta('size');
+  @override
+  late final GeneratedColumn<int> size = GeneratedColumn<int>(
+    'size',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _downloadedAtMeta = const VerificationMeta(
+    'downloadedAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> downloadedAt = GeneratedColumn<DateTime>(
+    'downloaded_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    serverUrl,
+    workId,
+    format,
+    localPath,
+    size,
+    downloadedAt,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'offline_files';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<OfflineFile> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('server_url')) {
+      context.handle(
+        _serverUrlMeta,
+        serverUrl.isAcceptableOrUnknown(data['server_url']!, _serverUrlMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_serverUrlMeta);
+    }
+    if (data.containsKey('work_id')) {
+      context.handle(
+        _workIdMeta,
+        workId.isAcceptableOrUnknown(data['work_id']!, _workIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_workIdMeta);
+    }
+    if (data.containsKey('format')) {
+      context.handle(
+        _formatMeta,
+        format.isAcceptableOrUnknown(data['format']!, _formatMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_formatMeta);
+    }
+    if (data.containsKey('local_path')) {
+      context.handle(
+        _localPathMeta,
+        localPath.isAcceptableOrUnknown(data['local_path']!, _localPathMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_localPathMeta);
+    }
+    if (data.containsKey('size')) {
+      context.handle(
+        _sizeMeta,
+        size.isAcceptableOrUnknown(data['size']!, _sizeMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_sizeMeta);
+    }
+    if (data.containsKey('downloaded_at')) {
+      context.handle(
+        _downloadedAtMeta,
+        downloadedAt.isAcceptableOrUnknown(
+          data['downloaded_at']!,
+          _downloadedAtMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_downloadedAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {serverUrl, workId, format};
+  @override
+  OfflineFile map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return OfflineFile(
+      serverUrl: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}server_url'],
+      )!,
+      workId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}work_id'],
+      )!,
+      format: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}format'],
+      )!,
+      localPath: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}local_path'],
+      )!,
+      size: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}size'],
+      )!,
+      downloadedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}downloaded_at'],
+      )!,
+    );
+  }
+
+  @override
+  $OfflineFilesTable createAlias(String alias) {
+    return $OfflineFilesTable(attachedDatabase, alias);
+  }
+}
+
+class OfflineFile extends DataClass implements Insertable<OfflineFile> {
+  final String serverUrl;
+  final int workId;
+  final String format;
+  final String localPath;
+  final int size;
+  final DateTime downloadedAt;
+  const OfflineFile({
+    required this.serverUrl,
+    required this.workId,
+    required this.format,
+    required this.localPath,
+    required this.size,
+    required this.downloadedAt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['server_url'] = Variable<String>(serverUrl);
+    map['work_id'] = Variable<int>(workId);
+    map['format'] = Variable<String>(format);
+    map['local_path'] = Variable<String>(localPath);
+    map['size'] = Variable<int>(size);
+    map['downloaded_at'] = Variable<DateTime>(downloadedAt);
+    return map;
+  }
+
+  OfflineFilesCompanion toCompanion(bool nullToAbsent) {
+    return OfflineFilesCompanion(
+      serverUrl: Value(serverUrl),
+      workId: Value(workId),
+      format: Value(format),
+      localPath: Value(localPath),
+      size: Value(size),
+      downloadedAt: Value(downloadedAt),
+    );
+  }
+
+  factory OfflineFile.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return OfflineFile(
+      serverUrl: serializer.fromJson<String>(json['serverUrl']),
+      workId: serializer.fromJson<int>(json['workId']),
+      format: serializer.fromJson<String>(json['format']),
+      localPath: serializer.fromJson<String>(json['localPath']),
+      size: serializer.fromJson<int>(json['size']),
+      downloadedAt: serializer.fromJson<DateTime>(json['downloadedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'serverUrl': serializer.toJson<String>(serverUrl),
+      'workId': serializer.toJson<int>(workId),
+      'format': serializer.toJson<String>(format),
+      'localPath': serializer.toJson<String>(localPath),
+      'size': serializer.toJson<int>(size),
+      'downloadedAt': serializer.toJson<DateTime>(downloadedAt),
+    };
+  }
+
+  OfflineFile copyWith({
+    String? serverUrl,
+    int? workId,
+    String? format,
+    String? localPath,
+    int? size,
+    DateTime? downloadedAt,
+  }) => OfflineFile(
+    serverUrl: serverUrl ?? this.serverUrl,
+    workId: workId ?? this.workId,
+    format: format ?? this.format,
+    localPath: localPath ?? this.localPath,
+    size: size ?? this.size,
+    downloadedAt: downloadedAt ?? this.downloadedAt,
+  );
+  OfflineFile copyWithCompanion(OfflineFilesCompanion data) {
+    return OfflineFile(
+      serverUrl: data.serverUrl.present ? data.serverUrl.value : this.serverUrl,
+      workId: data.workId.present ? data.workId.value : this.workId,
+      format: data.format.present ? data.format.value : this.format,
+      localPath: data.localPath.present ? data.localPath.value : this.localPath,
+      size: data.size.present ? data.size.value : this.size,
+      downloadedAt: data.downloadedAt.present
+          ? data.downloadedAt.value
+          : this.downloadedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('OfflineFile(')
+          ..write('serverUrl: $serverUrl, ')
+          ..write('workId: $workId, ')
+          ..write('format: $format, ')
+          ..write('localPath: $localPath, ')
+          ..write('size: $size, ')
+          ..write('downloadedAt: $downloadedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode =>
+      Object.hash(serverUrl, workId, format, localPath, size, downloadedAt);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is OfflineFile &&
+          other.serverUrl == this.serverUrl &&
+          other.workId == this.workId &&
+          other.format == this.format &&
+          other.localPath == this.localPath &&
+          other.size == this.size &&
+          other.downloadedAt == this.downloadedAt);
+}
+
+class OfflineFilesCompanion extends UpdateCompanion<OfflineFile> {
+  final Value<String> serverUrl;
+  final Value<int> workId;
+  final Value<String> format;
+  final Value<String> localPath;
+  final Value<int> size;
+  final Value<DateTime> downloadedAt;
+  final Value<int> rowid;
+  const OfflineFilesCompanion({
+    this.serverUrl = const Value.absent(),
+    this.workId = const Value.absent(),
+    this.format = const Value.absent(),
+    this.localPath = const Value.absent(),
+    this.size = const Value.absent(),
+    this.downloadedAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  OfflineFilesCompanion.insert({
+    required String serverUrl,
+    required int workId,
+    required String format,
+    required String localPath,
+    required int size,
+    required DateTime downloadedAt,
+    this.rowid = const Value.absent(),
+  }) : serverUrl = Value(serverUrl),
+       workId = Value(workId),
+       format = Value(format),
+       localPath = Value(localPath),
+       size = Value(size),
+       downloadedAt = Value(downloadedAt);
+  static Insertable<OfflineFile> custom({
+    Expression<String>? serverUrl,
+    Expression<int>? workId,
+    Expression<String>? format,
+    Expression<String>? localPath,
+    Expression<int>? size,
+    Expression<DateTime>? downloadedAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (serverUrl != null) 'server_url': serverUrl,
+      if (workId != null) 'work_id': workId,
+      if (format != null) 'format': format,
+      if (localPath != null) 'local_path': localPath,
+      if (size != null) 'size': size,
+      if (downloadedAt != null) 'downloaded_at': downloadedAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  OfflineFilesCompanion copyWith({
+    Value<String>? serverUrl,
+    Value<int>? workId,
+    Value<String>? format,
+    Value<String>? localPath,
+    Value<int>? size,
+    Value<DateTime>? downloadedAt,
+    Value<int>? rowid,
+  }) {
+    return OfflineFilesCompanion(
+      serverUrl: serverUrl ?? this.serverUrl,
+      workId: workId ?? this.workId,
+      format: format ?? this.format,
+      localPath: localPath ?? this.localPath,
+      size: size ?? this.size,
+      downloadedAt: downloadedAt ?? this.downloadedAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (serverUrl.present) {
+      map['server_url'] = Variable<String>(serverUrl.value);
+    }
+    if (workId.present) {
+      map['work_id'] = Variable<int>(workId.value);
+    }
+    if (format.present) {
+      map['format'] = Variable<String>(format.value);
+    }
+    if (localPath.present) {
+      map['local_path'] = Variable<String>(localPath.value);
+    }
+    if (size.present) {
+      map['size'] = Variable<int>(size.value);
+    }
+    if (downloadedAt.present) {
+      map['downloaded_at'] = Variable<DateTime>(downloadedAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('OfflineFilesCompanion(')
+          ..write('serverUrl: $serverUrl, ')
+          ..write('workId: $workId, ')
+          ..write('format: $format, ')
+          ..write('localPath: $localPath, ')
+          ..write('size: $size, ')
+          ..write('downloadedAt: $downloadedAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$AppDatabase extends GeneratedDatabase {
   _$AppDatabase(QueryExecutor e) : super(e);
   $AppDatabaseManager get managers => $AppDatabaseManager(this);
@@ -1040,6 +1454,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
   late final $PendingProgressTable pendingProgress = $PendingProgressTable(
     this,
   );
+  late final $OfflineFilesTable offlineFiles = $OfflineFilesTable(this);
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -1048,6 +1463,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     cachedResponses,
     libraryWorksCache,
     pendingProgress,
+    offlineFiles,
   ];
 }
 
@@ -1681,6 +2097,236 @@ typedef $$PendingProgressTableProcessedTableManager =
       PendingProgressData,
       PrefetchHooks Function()
     >;
+typedef $$OfflineFilesTableCreateCompanionBuilder =
+    OfflineFilesCompanion Function({
+      required String serverUrl,
+      required int workId,
+      required String format,
+      required String localPath,
+      required int size,
+      required DateTime downloadedAt,
+      Value<int> rowid,
+    });
+typedef $$OfflineFilesTableUpdateCompanionBuilder =
+    OfflineFilesCompanion Function({
+      Value<String> serverUrl,
+      Value<int> workId,
+      Value<String> format,
+      Value<String> localPath,
+      Value<int> size,
+      Value<DateTime> downloadedAt,
+      Value<int> rowid,
+    });
+
+class $$OfflineFilesTableFilterComposer
+    extends Composer<_$AppDatabase, $OfflineFilesTable> {
+  $$OfflineFilesTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get serverUrl => $composableBuilder(
+    column: $table.serverUrl,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get workId => $composableBuilder(
+    column: $table.workId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get format => $composableBuilder(
+    column: $table.format,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get localPath => $composableBuilder(
+    column: $table.localPath,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get size => $composableBuilder(
+    column: $table.size,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get downloadedAt => $composableBuilder(
+    column: $table.downloadedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$OfflineFilesTableOrderingComposer
+    extends Composer<_$AppDatabase, $OfflineFilesTable> {
+  $$OfflineFilesTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get serverUrl => $composableBuilder(
+    column: $table.serverUrl,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get workId => $composableBuilder(
+    column: $table.workId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get format => $composableBuilder(
+    column: $table.format,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get localPath => $composableBuilder(
+    column: $table.localPath,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get size => $composableBuilder(
+    column: $table.size,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get downloadedAt => $composableBuilder(
+    column: $table.downloadedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$OfflineFilesTableAnnotationComposer
+    extends Composer<_$AppDatabase, $OfflineFilesTable> {
+  $$OfflineFilesTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get serverUrl =>
+      $composableBuilder(column: $table.serverUrl, builder: (column) => column);
+
+  GeneratedColumn<int> get workId =>
+      $composableBuilder(column: $table.workId, builder: (column) => column);
+
+  GeneratedColumn<String> get format =>
+      $composableBuilder(column: $table.format, builder: (column) => column);
+
+  GeneratedColumn<String> get localPath =>
+      $composableBuilder(column: $table.localPath, builder: (column) => column);
+
+  GeneratedColumn<int> get size =>
+      $composableBuilder(column: $table.size, builder: (column) => column);
+
+  GeneratedColumn<DateTime> get downloadedAt => $composableBuilder(
+    column: $table.downloadedAt,
+    builder: (column) => column,
+  );
+}
+
+class $$OfflineFilesTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $OfflineFilesTable,
+          OfflineFile,
+          $$OfflineFilesTableFilterComposer,
+          $$OfflineFilesTableOrderingComposer,
+          $$OfflineFilesTableAnnotationComposer,
+          $$OfflineFilesTableCreateCompanionBuilder,
+          $$OfflineFilesTableUpdateCompanionBuilder,
+          (
+            OfflineFile,
+            BaseReferences<_$AppDatabase, $OfflineFilesTable, OfflineFile>,
+          ),
+          OfflineFile,
+          PrefetchHooks Function()
+        > {
+  $$OfflineFilesTableTableManager(_$AppDatabase db, $OfflineFilesTable table)
+    : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$OfflineFilesTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$OfflineFilesTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$OfflineFilesTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> serverUrl = const Value.absent(),
+                Value<int> workId = const Value.absent(),
+                Value<String> format = const Value.absent(),
+                Value<String> localPath = const Value.absent(),
+                Value<int> size = const Value.absent(),
+                Value<DateTime> downloadedAt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => OfflineFilesCompanion(
+                serverUrl: serverUrl,
+                workId: workId,
+                format: format,
+                localPath: localPath,
+                size: size,
+                downloadedAt: downloadedAt,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String serverUrl,
+                required int workId,
+                required String format,
+                required String localPath,
+                required int size,
+                required DateTime downloadedAt,
+                Value<int> rowid = const Value.absent(),
+              }) => OfflineFilesCompanion.insert(
+                serverUrl: serverUrl,
+                workId: workId,
+                format: format,
+                localPath: localPath,
+                size: size,
+                downloadedAt: downloadedAt,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$OfflineFilesTable, OfflineFile>(table),
+                  BaseReferences<
+                    _$AppDatabase,
+                    $OfflineFilesTable,
+                    OfflineFile
+                  >(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$OfflineFilesTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $OfflineFilesTable,
+      OfflineFile,
+      $$OfflineFilesTableFilterComposer,
+      $$OfflineFilesTableOrderingComposer,
+      $$OfflineFilesTableAnnotationComposer,
+      $$OfflineFilesTableCreateCompanionBuilder,
+      $$OfflineFilesTableUpdateCompanionBuilder,
+      (
+        OfflineFile,
+        BaseReferences<_$AppDatabase, $OfflineFilesTable, OfflineFile>,
+      ),
+      OfflineFile,
+      PrefetchHooks Function()
+    >;
 
 class $AppDatabaseManager {
   final _$AppDatabase _db;
@@ -1691,4 +2337,6 @@ class $AppDatabaseManager {
       $$LibraryWorksCacheTableTableManager(_db, _db.libraryWorksCache);
   $$PendingProgressTableTableManager get pendingProgress =>
       $$PendingProgressTableTableManager(_db, _db.pendingProgress);
+  $$OfflineFilesTableTableManager get offlineFiles =>
+      $$OfflineFilesTableTableManager(_db, _db.offlineFiles);
 }

@@ -1,21 +1,800 @@
+/// Library list, filters, facets, selection actions, and detail sheets.
+library;
+
+import 'dart:async';
+
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
-import '../placeholders/feature_placeholder.dart';
+import '../../app/providers.dart';
+import '../../core/api_exception.dart';
+import '../../data/models/library_work.dart';
+import '../../data/models/search_filters.dart';
+import '../../data/models/server_meta.dart';
+import '../search/widgets/filter_sheet.dart';
+import 'library_providers.dart';
+import 'widgets/library_details_sheet.dart';
+import 'widgets/library_work_card.dart';
 
-final class LibraryScreen extends StatelessWidget {
+final class LibraryScreen extends ConsumerStatefulWidget {
   const LibraryScreen({super.key});
 
   @override
+  ConsumerState<LibraryScreen> createState() => _LibraryScreenState();
+}
+
+final class _LibraryScreenState extends ConsumerState<LibraryScreen>
+    with AutomaticKeepAliveClientMixin {
+  SearchFilters _filters = SearchFilters.empty();
+  LibrarySearchResponse? _response;
+  LibraryFacets? _facets;
+  bool _loading = true;
+  bool _errorVisible = false;
+  bool _fromCache = false;
+  String? _error;
+  int _requestId = 0;
+  CancelToken? _cancelToken;
+  final Set<int> _selected = {};
+
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadFacets());
+    unawaited(_runSearch(initial: true));
+  }
+
+  @override
+  void dispose() {
+    _cancelToken?.cancel();
+    super.dispose();
+  }
+
+  void _showMessage(String message, {SnackBarAction? action}) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(SnackBar(content: Text(message), action: action));
+  }
+
+  SnackBarAction _queueAction() {
+    return SnackBarAction(
+      label: 'Queue',
+      onPressed: () {
+        if (mounted) context.go('/queue');
+      },
+    );
+  }
+
+  Future<void> _loadFacets() async {
+    try {
+      final facets = await ref.read(libraryRepositoryProvider).facets();
+      if (!mounted) return;
+      setState(() => _facets = facets);
+    } on Object {
+      // Facets are optional for browsing; search still works without them.
+    }
+  }
+
+  Future<void> _runSearch({
+    int? page,
+    bool clearSelection = false,
+    bool initial = false,
+    bool silent = false,
+    SearchFilters? filters,
+  }) async {
+    final requestedPage = page ?? filters?.page ?? _filters.page;
+    final nextFilters = (filters ?? _filters).withPage(requestedPage);
+    _cancelToken?.cancel();
+    final token = CancelToken();
+    final requestId = ++_requestId;
+    if (!silent || initial) {
+      setState(() {
+        _filters = nextFilters;
+        _loading = true;
+        _error = null;
+        _errorVisible = false;
+        _cancelToken = token;
+        if (clearSelection) _selected.clear();
+      });
+    } else {
+      setState(() {
+        _filters = nextFilters;
+        _cancelToken = token;
+        if (clearSelection) _selected.clear();
+      });
+    }
+    try {
+      final response = await ref
+          .read(libraryRepositoryProvider)
+          .search(nextFilters, page: requestedPage, cancelToken: token);
+      if (!mounted || requestId != _requestId) return;
+      setState(() {
+        _response = response;
+        _filters = response.filters;
+        _loading = false;
+        _error = null;
+        _errorVisible = false;
+        _fromCache = response.fromCache;
+        if (clearSelection) _selected.clear();
+      });
+    } on RequestCancelledException {
+      return;
+    } on ApiException catch (error) {
+      if (!mounted || requestId != _requestId) return;
+      if (silent && _response != null) {
+        _showMessage(error.message);
+        setState(() => _loading = false);
+      } else {
+        setState(() {
+          _response = null;
+          _loading = false;
+          _error = error.message;
+          _errorVisible = true;
+          _fromCache = false;
+        });
+      }
+    } on Object catch (error) {
+      if (!mounted || requestId != _requestId) return;
+      if (silent && _response != null) {
+        _showMessage('Could not refresh library: $error');
+        setState(() => _loading = false);
+      } else {
+        setState(() {
+          _response = null;
+          _loading = false;
+          _error = 'Could not load the library: $error';
+          _errorVisible = true;
+        });
+      }
+    }
+  }
+
+  Future<void> _refreshAll() async {
+    await _loadFacets();
+    await _runSearch(page: _filters.page, silent: true);
+  }
+
+  Future<List<String>> _suggest(String kind, String query) async {
+    var facets = _facets;
+    if (facets == null) {
+      try {
+        facets = await ref.read(libraryRepositoryProvider).facets();
+        if (mounted) setState(() => _facets = facets);
+      } on Object {
+        return const [];
+      }
+    }
+    return facets.suggest(kind, query);
+  }
+
+  Future<void> _openFilters(ServerMeta meta) async {
+    await showFilterSheet(
+      context,
+      meta: meta,
+      initial: _filters,
+      mode: 'library',
+      sortColumns: librarySortColumns,
+      includeFormatFilter: true,
+      suggest: _suggest,
+      onApply: (filters) {
+        if (!mounted) return;
+        _runSearch(filters: filters, page: 1, clearSelection: true);
+      },
+    );
+  }
+
+  void _replaceWork(LibraryWork updated) {
+    final response = _response;
+    if (response == null) return;
+    final works = [
+      for (final item in response.works) item.id == updated.id ? updated : item,
+    ];
+    setState(() {
+      _response = LibrarySearchResponse(
+        works: works,
+        total: response.total,
+        page: response.page,
+        pages: response.pages,
+        perPage: response.perPage,
+        filters: response.filters,
+        fromCache: response.fromCache,
+      );
+    });
+  }
+
+  void _removeWork(int workId) {
+    final response = _response;
+    if (response == null) return;
+    final works = response.works.where((item) => item.id != workId).toList(growable: false);
+    setState(() {
+      _selected.remove(workId);
+      _response = LibrarySearchResponse(
+        works: works,
+        total: response.total > 0 ? response.total - 1 : 0,
+        page: response.page,
+        pages: response.pages,
+        perPage: response.perPage,
+        filters: response.filters,
+        fromCache: response.fromCache,
+      );
+    });
+  }
+
+  Future<void> _openDetails(LibraryWork work, ServerMeta meta) async {
+    await showLibraryWorkDetails(
+      context,
+      work: work,
+      meta: meta,
+      onUpdated: _replaceWork,
+      onDeleted: _removeWork,
+    );
+  }
+
+  Future<void> _convertSingle(LibraryWork work) async {
+    if (_fromCache) return;
+    try {
+      final updated = await ref.read(libraryRepositoryProvider).convertSingle(work.id);
+      if (!mounted) return;
+      _replaceWork(updated);
+      _showMessage('EPUB created.');
+    } on ApiException catch (error) {
+      _showMessage(error.message);
+    } on Object catch (error) {
+      _showMessage('Could not convert to EPUB: $error');
+    }
+  }
+
+  Future<void> _updateWorks(List<int> ids) async {
+    if (ids.isEmpty || _fromCache) return;
+    try {
+      final job = await ref.read(libraryRepositoryProvider).updateWorks(ids);
+      if (!mounted) return;
+      _showMessage(
+        'Update queued for ${ids.length} work${ids.length == 1 ? '' : 's'} (job #${job.id}).',
+        action: _queueAction(),
+      );
+    } on ApiException catch (error) {
+      _showMessage(error.message);
+    } on Object catch (error) {
+      _showMessage('Could not queue update: $error');
+    }
+  }
+
+  Future<void> _deleteWork(LibraryWork work) async {
+    if (_fromCache) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete work from library?'),
+        content: Text(
+          'Delete "${work.title}" and all of its downloaded files from the server? This cannot be undone.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.of(context).pop(true), child: const Text('Delete work')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await ref.read(libraryRepositoryProvider).deleteWork(work.id);
+      if (!mounted) return;
+      _removeWork(work.id);
+      _showMessage('Deleted "${work.title}" from the library.');
+    } on ApiException catch (error) {
+      _showMessage(error.message);
+    } on Object catch (error) {
+      _showMessage('Could not delete work: $error');
+    }
+  }
+
+  Future<void> _deleteSelected() async {
+    if (_selected.isEmpty || _fromCache) return;
+    final ids = _selected.toList(growable: false);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Delete ${ids.length} work${ids.length == 1 ? '' : 's'}?'),
+        content: const Text(
+          'Delete the selected works and all their downloaded files from the server? This cannot be undone.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.of(context).pop(true), child: const Text('Delete selected')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    var deleted = 0;
+    final failures = <String>[];
+    for (final id in ids) {
+      try {
+        await ref.read(libraryRepositoryProvider).deleteWork(id);
+        deleted += 1;
+        if (mounted) _removeWork(id);
+      } on Object catch (error) {
+        failures.add('#$id: $error');
+      }
+    }
+    if (!mounted) return;
+    _showMessage(
+      failures.isEmpty
+          ? 'Deleted $deleted work${deleted == 1 ? '' : 's'}.'
+          : 'Deleted $deleted; failed: ${failures.join('; ')}',
+    );
+  }
+
+  Future<void> _convertSelected() async {
+    if (_selected.isEmpty || _fromCache) return;
+    final ids = _selected.toList(growable: false);
+    try {
+      final job = await ref.read(libraryRepositoryProvider).convertBulk(workIds: ids);
+      if (!mounted) return;
+      setState(() => _selected.clear());
+      _showMessage(
+        'Queued EPUB conversion for ${ids.length} work${ids.length == 1 ? '' : 's'} (job #${job.id}).',
+        action: _queueAction(),
+      );
+    } on ApiException catch (error) {
+      _showMessage(error.message);
+    } on Object catch (error) {
+      _showMessage('Could not queue conversion: $error');
+    }
+  }
+
+  Future<void> _convertAll() async {
+    if (_fromCache) return;
+    final total = _response?.total ?? 0;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Convert whole library to EPUB?'),
+        content: Text(
+          'Queue EPUB conversion for every work in your library that has HTML but no EPUB yet'
+          '${total > 0 ? ' ($total works in library)' : ''}. Existing EPUBs are never overwritten.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.of(context).pop(true), child: const Text('Convert library')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      final job = await ref.read(libraryRepositoryProvider).convertBulk(all: true);
+      if (!mounted) return;
+      _showMessage(
+        'EPUB conversion queued (job #${job.id}).',
+        action: _queueAction(),
+      );
+    } on ApiException catch (error) {
+      _showMessage(error.message);
+    } on Object catch (error) {
+      _showMessage('Could not queue conversion: $error');
+    }
+  }
+
+  void _toggleSelectPage(List<LibraryWork> works, bool checked) {
+    setState(() {
+      for (final work in works) {
+        if (checked) {
+          _selected.add(work.id);
+        } else {
+          _selected.remove(work.id);
+        }
+      }
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return const FeaturePlaceholder(
-      title: 'Library',
-      icon: Icons.library_books,
-      description: 'Your downloaded works will appear here, including cached offline data.',
-      planned: [
-        'Library filters and facets with pagination',
-        'Work details, files, updates, deletions, EPUB conversion',
-        'Offline file cache and native HTML/EPUB/PDF readers',
+    super.build(context);
+    final metaAsync = ref.watch(metaProvider);
+    return metaAsync.when(
+      loading: () => const Center(child: CircularProgressIndicator()),
+      error: (error, stack) => _LibraryMetaError(error: error),
+      data: (meta) => _buildContent(context, meta),
+    );
+  }
+
+  Widget _buildContent(BuildContext context, ServerMeta meta) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final response = _response;
+    final works = response?.works ?? const <LibraryWork>[];
+    final activeFilters = _filters.activeFilterCount;
+    final allSelected = works.isNotEmpty && works.every((work) => _selected.contains(work.id));
+    final someSelected = works.any((work) => _selected.contains(work.id));
+
+    return RefreshIndicator(
+      onRefresh: _refreshAll,
+      child: CustomScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
+            sliver: SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'Library',
+                    style: theme.textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Your downloaded AO3 works. Filter them like on AO3, manage files, or update from AO3.',
+                    style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: () => _openFilters(meta),
+                        icon: const Icon(Icons.tune, size: 18),
+                        label: Text(activeFilters == 0 ? 'Filters' : 'Filters ($activeFilters)'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: _fromCache ? null : _convertAll,
+                        icon: const Icon(Icons.menu_book_outlined, size: 18),
+                        label: const Text('Convert all to EPUB'),
+                      ),
+                      IconButton(
+                        tooltip: 'Refresh library',
+                        onPressed: _loading ? null : _refreshAll,
+                        icon: const Icon(Icons.refresh),
+                      ),
+                    ],
+                  ),
+                  if (_fromCache) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: scheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.cloud_off_outlined, color: scheme.onSurfaceVariant),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'Showing cached library data. Changes require a server connection.',
+                              style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                ],
+              ),
+            ),
+          ),
+          if (_errorVisible && _error != null)
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Center(
+                  child: Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.cloud_off_rounded, size: 42, color: scheme.error),
+                          const SizedBox(height: 10),
+                          Text('Could not load the library', style: theme.textTheme.titleMedium),
+                          const SizedBox(height: 6),
+                          Text(
+                            _error!,
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                          ),
+                          const SizedBox(height: 12),
+                          FilledButton.icon(
+                            onPressed: () => _runSearch(initial: true),
+                            icon: const Icon(Icons.refresh, size: 18),
+                            label: const Text('Retry'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            )
+          else if (_loading)
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+              sliver: SliverToBoxAdapter(
+                child: Column(
+                  children: const [
+                    _LibrarySkeletonCard(),
+                    SizedBox(height: 12),
+                    _LibrarySkeletonCard(),
+                    SizedBox(height: 12),
+                    _LibrarySkeletonCard(),
+                  ],
+                ),
+              ),
+            )
+          else if (response == null)
+            const SliverToBoxAdapter(child: SizedBox.shrink())
+          else ...[
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 2, 16, 10),
+              sliver: SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        if (works.isNotEmpty)
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Checkbox(
+                                value: allSelected ? true : (someSelected ? null : false),
+                                tristate: true,
+                                onChanged: (_) => _toggleSelectPage(works, !allSelected),
+                              ),
+                              const Text('Select page'),
+                            ],
+                          ),
+                        Text(
+                          '${response.total} work${response.total == 1 ? '' : 's'}'
+                          '${response.pages > 1 ? ' · Page ${response.page} of ${response.pages}' : ''}',
+                          style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                        ),
+                        if (response.fromCache)
+                          const Chip(
+                            avatar: Icon(Icons.cloud_off_outlined, size: 16),
+                            label: Text('Cached'),
+                            visualDensity: VisualDensity.compact,
+                            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                      ],
+                    ),
+                    if (_selected.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          FilledButton.tonalIcon(
+                            onPressed: _fromCache ? null : _convertSelected,
+                            icon: const Icon(Icons.menu_book_outlined, size: 18),
+                            label: Text('Convert selected (${_selected.length})'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: _fromCache ? null : () => _updateWorks(_selected.toList()),
+                            icon: const Icon(Icons.refresh, size: 18),
+                            label: Text('Update selected (${_selected.length})'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: _fromCache ? null : _deleteSelected,
+                            style: OutlinedButton.styleFrom(foregroundColor: scheme.error),
+                            icon: const Icon(Icons.delete_outline, size: 18),
+                            label: Text('Delete selected (${_selected.length})'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            if (works.isEmpty)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.library_books_outlined, size: 48, color: scheme.onSurfaceVariant),
+                        const SizedBox(height: 10),
+                        Text(
+                          activeFilters > 0 ? 'No matching works' : 'Your library is empty',
+                          style: theme.textTheme.titleMedium,
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          activeFilters > 0
+                              ? 'No downloaded works match these filters. Try loosening them or clearing the filters.'
+                              : 'Search AO3 for a work and download it — it will appear here with all of its formats and metadata.',
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                        ),
+                        const SizedBox(height: 12),
+                        if (activeFilters > 0)
+                          OutlinedButton.icon(
+                            onPressed: () => _runSearch(
+                              filters: SearchFilters.empty(),
+                              page: 1,
+                              clearSelection: true,
+                            ),
+                            icon: const Icon(Icons.tune, size: 18),
+                            label: const Text('Clear filters'),
+                          )
+                        else
+                          FilledButton.icon(
+                            onPressed: () => context.go('/search'),
+                            icon: const Icon(Icons.search, size: 18),
+                            label: const Text('Search AO3'),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              )
+            else
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                sliver: SliverList.builder(
+                  itemCount: works.length,
+                  itemBuilder: (context, index) {
+                    final work = works[index];
+                    return Padding(
+                      padding: EdgeInsets.only(bottom: index == works.length - 1 ? 0 : 12),
+                      child: LibraryWorkCard(
+                        work: work,
+                        selected: _selected.contains(work.id),
+                        onSelectionChanged: (checked) {
+                          setState(() {
+                            if (checked) {
+                              _selected.add(work.id);
+                            } else {
+                              _selected.remove(work.id);
+                            }
+                          });
+                        },
+                        onOpenDetails: () => _openDetails(work, meta),
+                        onUpdate: () => _updateWorks([work.id]),
+                        onDelete: () => _deleteWork(work),
+                        onConvertEpub: () => _convertSingle(work),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            if (response.pages > 1)
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                sliver: SliverToBoxAdapter(
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      OutlinedButton(
+                        onPressed: response.page <= 1
+                            ? null
+                            : () => _runSearch(page: response.page - 1, silent: true),
+                        child: const Text('Previous'),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: Text(
+                          '${response.page} / ${response.pages}',
+                          style: theme.textTheme.bodySmall,
+                        ),
+                      ),
+                      OutlinedButton(
+                        onPressed: response.page >= response.pages
+                            ? null
+                            : () => _runSearch(page: response.page + 1, silent: true),
+                        child: const Text('Next'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+          const SliverToBoxAdapter(child: SizedBox(height: 28)),
+        ],
+      ),
+    );
+  }
+}
+
+final class _LibraryMetaError extends ConsumerWidget {
+  const _LibraryMetaError({required this.error});
+
+  final Object error;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    final message = switch (error) {
+      ApiException(:final message) => message,
+      _ => 'Could not load server metadata.',
+    };
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.cloud_off_rounded, color: theme.colorScheme.error),
+                    const SizedBox(width: 10),
+                    Text('Server unavailable', style: theme.textTheme.titleMedium),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Text(message),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    FilledButton.icon(
+                      onPressed: () => ref.invalidate(metaProvider),
+                      icon: const Icon(Icons.refresh, size: 18),
+                      label: const Text('Retry'),
+                    ),
+                    OutlinedButton(
+                      onPressed: () => context.go('/settings'),
+                      child: const Text('Settings'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
       ],
+    );
+  }
+}
+
+final class _LibrarySkeletonCard extends StatelessWidget {
+  const _LibrarySkeletonCard();
+
+  @override
+  Widget build(BuildContext context) {
+    final color = Theme.of(context).colorScheme.surfaceContainerHighest;
+    Widget line(double factor) => FractionallySizedBox(
+      widthFactor: factor,
+      child: Container(
+        height: 12,
+        decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(6)),
+      ),
+    );
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            line(0.6),
+            const SizedBox(height: 10),
+            line(0.35),
+            const SizedBox(height: 10),
+            line(0.85),
+            const SizedBox(height: 10),
+            line(0.5),
+          ],
+        ),
+      ),
     );
   }
 }

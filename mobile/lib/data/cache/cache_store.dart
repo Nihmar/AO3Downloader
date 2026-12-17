@@ -53,14 +53,99 @@ final class CacheStore {
         );
   }
 
+  Future<Map<String, dynamic>?> getLibraryWork(String serverUrl, int workId) async {
+    final row = await (_db.select(_db.libraryWorksCache)
+          ..where((table) => table.serverUrl.equals(serverUrl) & table.workId.equals(workId)))
+        .getSingleOrNull();
+    if (row == null) return null;
+    try {
+      final decoded = jsonDecode(row.payloadJson);
+      if (decoded is Map) {
+        return decoded.map((key, value) => MapEntry('$key', value));
+      }
+    } on FormatException {
+      return null;
+    }
+    return null;
+  }
+
+  Future<void> putOfflineFile({
+    required String serverUrl,
+    required int workId,
+    required String format,
+    required String localPath,
+    required int size,
+  }) async {
+    await _db
+        .into(_db.offlineFiles)
+        .insertOnConflictUpdate(
+          OfflineFilesCompanion(
+            serverUrl: Value(serverUrl),
+            workId: Value(workId),
+            format: Value(format),
+            localPath: Value(localPath),
+            size: Value(size),
+            downloadedAt: Value(DateTime.now().toUtc()),
+          ),
+        );
+  }
+
+  Future<OfflineFileRecord?> getOfflineFile(String serverUrl, int workId, String format) async {
+    final row = await (_db.select(_db.offlineFiles)
+          ..where(
+            (table) =>
+                table.serverUrl.equals(serverUrl) &
+                table.workId.equals(workId) &
+                table.format.equals(format),
+          ))
+        .getSingleOrNull();
+    if (row == null) return null;
+    return OfflineFileRecord(
+      workId: row.workId,
+      format: row.format,
+      localPath: row.localPath,
+      size: row.size,
+      downloadedAt: row.downloadedAt,
+    );
+  }
+
+  Future<List<OfflineFileRecord>> listOfflineFiles(String serverUrl, int workId) async {
+    final rows = await (_db.select(_db.offlineFiles)
+          ..where((table) => table.serverUrl.equals(serverUrl) & table.workId.equals(workId)))
+        .get();
+    return [
+      for (final row in rows)
+        OfflineFileRecord(
+          workId: row.workId,
+          format: row.format,
+          localPath: row.localPath,
+          size: row.size,
+          downloadedAt: row.downloadedAt,
+        ),
+    ];
+  }
+
+  Future<void> deleteOfflineFile(String serverUrl, int workId, String format) async {
+    await (_db.delete(_db.offlineFiles)
+          ..where(
+            (table) =>
+                table.serverUrl.equals(serverUrl) &
+                table.workId.equals(workId) &
+                table.format.equals(format),
+          ))
+        .go();
+  }
+
   Future<CacheSummary> summary() async {
     final responses = await _db.select(_db.cachedResponses).get();
     final works = await _db.select(_db.libraryWorksCache).get();
     final pending = await _db.select(_db.pendingProgress).get();
+    final offline = await _db.select(_db.offlineFiles).get();
     return CacheSummary(
       responseEntries: responses.length,
       cachedWorks: works.length,
       pendingProgress: pending.length,
+      offlineFiles: offline.length,
     );
   }
 
@@ -69,8 +154,25 @@ final class CacheStore {
       await _db.delete(_db.cachedResponses).go();
       await _db.delete(_db.libraryWorksCache).go();
       await _db.delete(_db.pendingProgress).go();
+      await _db.delete(_db.offlineFiles).go();
     });
   }
+}
+
+final class OfflineFileRecord {
+  const OfflineFileRecord({
+    required this.workId,
+    required this.format,
+    required this.localPath,
+    required this.size,
+    required this.downloadedAt,
+  });
+
+  final int workId;
+  final String format;
+  final String localPath;
+  final int size;
+  final DateTime downloadedAt;
 }
 
 final class CacheSummary {
@@ -78,11 +180,13 @@ final class CacheSummary {
     required this.responseEntries,
     required this.cachedWorks,
     required this.pendingProgress,
+    this.offlineFiles = 0,
   });
 
   final int responseEntries;
   final int cachedWorks;
   final int pendingProgress;
+  final int offlineFiles;
 
   int get totalEntries => responseEntries + cachedWorks;
 }

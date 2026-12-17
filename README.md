@@ -260,13 +260,19 @@ A Flutter Android client (Android 13+) lives in [`mobile/`](mobile/README.md).
 It talks only to the local Python server over LAN or Tailscale HTTP and keeps
 AO3 sessions, downloads, jobs, and the library on the server.
 
-Current milestone includes server URL setup and connection testing, Material 3
-light/dark theme, the tabbed app shell, settings with server/theme/cache
-controls, the typed API + Drift cache foundation, and Search (full filter sheet,
-autocomplete, presets, URL/work-ID parsing, results, pagination, selection and
-single/batch/bulk download dialogs with cached fallback). Queue, Library,
-notifications, offline files, and the native HTML/EPUB/PDF readers are the next
-milestones.
+Implemented so far: server URL setup/connection test, Material 3 light/dark
+theme, tabbed shell, typed API + Drift/SQLite cache foundation, settings
+(server/theme/cache), full Search (filters, autocomplete, presets, URL/work-ID
+parsing, results, pagination, selection, single/batch/bulk downloads, cached
+fallback), Queue (adaptive polling, pause/resume all, per-job
+pause/resume/cancel/reorder, lazy work details, cached offline snapshot), and
+Library (filters/facets, work details, offline file downloads, add formats,
+update/delete, EPUB conversion, cached fallback).
+
+Still planned: queue notifications/background checks, the native HTML/EPUB/PDF
+readers ported from Niman's MIT reader stack, reader image proxy/cache,
+pending progress sync, and full settings/account parity. See
+[`mobile/PLAN.md`](mobile/PLAN.md) for the detailed plan and status checklist.
 
 ```bash
 cd mobile

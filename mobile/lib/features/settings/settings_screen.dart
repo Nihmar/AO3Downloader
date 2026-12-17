@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/providers.dart';
 import '../../core/api_exception.dart';
 import '../../data/cache/cache_store.dart';
+import '../library/library_providers.dart';
 import 'change_server_dialog.dart';
 
 final class SettingsScreen extends ConsumerStatefulWidget {
@@ -64,8 +65,8 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       builder: (context) => AlertDialog(
         title: const Text('Clear local cache?'),
         content: const Text(
-          'Remove cached server responses, work metadata, and pending reading progress stored on this device. '
-          'Downloaded files in the offline cache will also be cleared once file caching is added.',
+          'Remove cached server responses, work metadata, pending reading progress, '
+          'and downloaded offline files stored on this device.',
         ),
         actions: [
           TextButton(
@@ -81,6 +82,7 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
     if (confirmed != true) return;
     await ref.read(cacheStoreProvider).clear();
+    await ref.read(fileCacheProvider).clear();
     if (mounted) {
       _reloadCacheSummary();
       ScaffoldMessenger.of(context).showSnackBar(
@@ -260,6 +262,7 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   else if (summary != null) ...[
                     _InfoRow(label: 'Cached responses', value: '${summary.responseEntries}'),
                     _InfoRow(label: 'Cached works', value: '${summary.cachedWorks}'),
+                    _InfoRow(label: 'Offline files', value: '${summary.offlineFiles}'),
                     _InfoRow(label: 'Pending progress', value: '${summary.pendingProgress}'),
                   ],
                   const SizedBox(height: 10),

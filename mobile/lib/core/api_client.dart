@@ -2,6 +2,7 @@
 library;
 
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:dio/dio.dart';
 
@@ -54,6 +55,50 @@ final class ApiClient {
 
   Future<Map<String, dynamic>> deleteJson(String path) {
     return _request(() => _dio.delete<Object?>(path));
+  }
+
+  /// Downloads [path] to [savePath], returning the number of bytes written.
+  Future<int> downloadToFile(
+    String path,
+    String savePath, {
+    Map<String, dynamic>? query,
+    void Function(int received, int total)? onProgress,
+    CancelToken? cancelToken,
+  }) async {
+    try {
+      final file = File(savePath);
+      await file.parent.create(recursive: true);
+      final tempPath = '$savePath.part';
+      await _dio.download(
+        path,
+        tempPath,
+        queryParameters: query,
+        cancelToken: cancelToken,
+        onReceiveProgress: onProgress,
+      );
+      final tempFile = File(tempPath);
+      if (!await tempFile.exists()) {
+        throw const ApiException(
+          'The server returned an empty file.',
+          kind: ApiErrorKind.invalidResponse,
+        );
+      }
+      if (await file.exists()) await file.delete();
+      await tempFile.rename(savePath);
+      return await file.length();
+    } on DioException catch (error) {
+      if (error.type == DioExceptionType.cancel) {
+        throw const RequestCancelledException();
+      }
+      if (error.response?.statusCode == 404) {
+        throw const ApiException('File not found on the server.', statusCode: 404);
+      }
+      throw _mapDioError(error);
+    } on ApiException {
+      rethrow;
+    } on FileSystemException catch (error) {
+      throw ApiException('Could not save the file: ${error.message}');
+    }
   }
 
   Future<Map<String, dynamic>> _request(Future<Response<Object?>> Function() send) async {

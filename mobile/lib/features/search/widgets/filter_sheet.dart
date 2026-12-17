@@ -15,6 +15,10 @@ Future<void> showFilterSheet(
   required ServerMeta meta,
   required SearchFilters initial,
   required ValueChanged<SearchFilters> onApply,
+  List<ValueLabelOption>? sortColumns,
+  String mode = 'search',
+  Future<List<String>> Function(String kind, String query)? suggest,
+  bool includeFormatFilter = false,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -22,7 +26,15 @@ Future<void> showFilterSheet(
     useSafeArea: true,
     builder: (context) => FractionallySizedBox(
       heightFactor: 0.94,
-      child: FilterSheet(meta: meta, initial: initial, onApply: onApply),
+      child: FilterSheet(
+        meta: meta,
+        initial: initial,
+        onApply: onApply,
+        sortColumns: sortColumns,
+        mode: mode,
+        suggest: suggest,
+        includeFormatFilter: includeFormatFilter,
+      ),
     ),
   );
 }
@@ -32,12 +44,20 @@ final class FilterSheet extends ConsumerStatefulWidget {
     required this.meta,
     required this.initial,
     required this.onApply,
+    this.sortColumns,
+    this.mode = 'search',
+    this.suggest,
+    this.includeFormatFilter = false,
     super.key,
   });
 
   final ServerMeta meta;
   final SearchFilters initial;
   final ValueChanged<SearchFilters> onApply;
+  final List<ValueLabelOption>? sortColumns;
+  final String mode;
+  final Future<List<String>> Function(String kind, String query)? suggest;
+  final bool includeFormatFilter;
 
   @override
   ConsumerState<FilterSheet> createState() => _FilterSheetState();
@@ -215,7 +235,8 @@ final class _FilterSheetState extends ConsumerState<FilterSheet> {
         _value('words_to').isNotEmpty ||
         _value('date_from').isNotEmpty ||
         _value('date_to').isNotEmpty ||
-        _value('language_id').isNotEmpty;
+        _value('language_id').isNotEmpty ||
+        (widget.includeFormatFilter && _value('format').isNotEmpty);
   }
 
   bool _hasAnyAdvanced() {
@@ -400,6 +421,7 @@ final class _FilterSheetState extends ConsumerState<FilterSheet> {
   @override
   Widget build(BuildContext context) {
     final meta = widget.meta;
+    final sortColumns = widget.sortColumns ?? meta.sortColumns;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     return Column(
@@ -449,7 +471,7 @@ final class _FilterSheetState extends ConsumerState<FilterSheet> {
                     value: _value('sort_column'),
                     items: [
                       const DropdownMenuItem(value: '', child: Text('Default')),
-                      for (final option in meta.sortColumns)
+                      for (final option in sortColumns)
                         DropdownMenuItem(value: option.value, child: Text(option.label)),
                     ],
                   ),
@@ -468,12 +490,19 @@ final class _FilterSheetState extends ConsumerState<FilterSheet> {
               _section(
                 title: 'Include',
                 children: [
-                  _textField('query', 'Search within results', hint: 'Words or tags…'),
+                  _textField(
+                    'query',
+                    widget.mode == 'library' ? 'Search within library' : 'Search within results',
+                    hint: widget.mode == 'library'
+                        ? 'Title, author, summary, tags…'
+                        : 'Words or tags…',
+                  ),
                   TokenInputField(
                     label: 'Fandoms',
                     kind: 'fandom',
                     values: _list('fandom_names'),
                     hint: 'Type a fandom…',
+                    suggest: widget.suggest,
                     onChanged: (values) => _setList('fandom_names', values),
                   ),
                   _dropdown(
@@ -495,6 +524,7 @@ final class _FilterSheetState extends ConsumerState<FilterSheet> {
                     kind: 'character',
                     values: _list('character_names'),
                     hint: 'Type a character…',
+                    suggest: widget.suggest,
                     onChanged: (values) => _setList('character_names', values),
                   ),
                   TokenInputField(
@@ -502,6 +532,7 @@ final class _FilterSheetState extends ConsumerState<FilterSheet> {
                     kind: 'relationship',
                     values: _list('relationship_names'),
                     hint: 'Type a relationship…',
+                    suggest: widget.suggest,
                     onChanged: (values) => _setList('relationship_names', values),
                   ),
                   TokenInputField(
@@ -509,6 +540,7 @@ final class _FilterSheetState extends ConsumerState<FilterSheet> {
                     kind: 'freeform',
                     values: _list('freeform_names'),
                     hint: 'Type a tag…',
+                    suggest: widget.suggest,
                     onChanged: (values) => _setList('freeform_names', values),
                   ),
                   TokenInputField(
@@ -516,6 +548,7 @@ final class _FilterSheetState extends ConsumerState<FilterSheet> {
                     kind: 'tag',
                     values: _list('other_tag_names'),
                     hint: 'Type a tag…',
+                    suggest: widget.suggest,
                     onChanged: (values) => _setList('other_tag_names', values),
                   ),
                 ],
@@ -535,30 +568,35 @@ final class _FilterSheetState extends ConsumerState<FilterSheet> {
                     label: 'Tags to exclude',
                     kind: 'tag',
                     values: _list('excluded_tag_names'),
+                    suggest: widget.suggest,
                     onChanged: (values) => _setList('excluded_tag_names', values),
                   ),
                   TokenInputField(
                     label: 'Fandoms to exclude',
                     kind: 'fandom',
                     values: _list('exclude_fandom_names'),
+                    suggest: widget.suggest,
                     onChanged: (values) => _setList('exclude_fandom_names', values),
                   ),
                   TokenInputField(
                     label: 'Characters to exclude',
                     kind: 'character',
                     values: _list('exclude_character_names'),
+                    suggest: widget.suggest,
                     onChanged: (values) => _setList('exclude_character_names', values),
                   ),
                   TokenInputField(
                     label: 'Relationships to exclude',
                     kind: 'relationship',
                     values: _list('exclude_relationship_names'),
+                    suggest: widget.suggest,
                     onChanged: (values) => _setList('exclude_relationship_names', values),
                   ),
                   TokenInputField(
                     label: 'Additional tags to exclude',
                     kind: 'freeform',
                     values: _list('exclude_freeform_names'),
+                    suggest: widget.suggest,
                     onChanged: (values) => _setList('exclude_freeform_names', values),
                   ),
                 ],
@@ -644,6 +682,20 @@ final class _FilterSheetState extends ConsumerState<FilterSheet> {
                         DropdownMenuItem(value: language.code, child: Text(language.name)),
                     ],
                   ),
+                  if (widget.includeFormatFilter)
+                    _dropdown(
+                      key: 'format',
+                      label: 'File format',
+                      value: _value('format'),
+                      items: [
+                        const DropdownMenuItem(value: '', child: Text('Any format')),
+                        for (final format in meta.formats)
+                          DropdownMenuItem(
+                            value: format,
+                            child: Text(format.toUpperCase()),
+                          ),
+                      ],
+                    ),
                 ],
               ),
               _section(
@@ -652,7 +704,11 @@ final class _FilterSheetState extends ConsumerState<FilterSheet> {
                 initiallyExpanded: _hasAnyAdvanced(),
                 children: [
                   _textField('title', 'Title', hint: 'Title contains…'),
-                  _textField('creators', 'Creator / author', hint: 'Author name…'),
+                  _textField(
+                    'creators',
+                    widget.mode == 'library' ? 'Author' : 'Creator / author',
+                    hint: 'Author name…',
+                  ),
                   _textField('word_count', 'Word count expression', hint: '>1000 or 1000-5000'),
                   _textField('revised_at', 'Date expression', hint: 'e.g. 2 weeks ago'),
                   _textField('hits', 'Hits', hint: '>100'),

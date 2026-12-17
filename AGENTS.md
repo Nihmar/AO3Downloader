@@ -61,11 +61,12 @@ src/ao3downloader/
   static/
     index.html, styles.css, app.js, favicon.svg
 mobile/              Flutter Android client (Android 13+; talks only to this API)
+  PLAN.md            full mobile plan/status checklist
   lib/
     app/             router, shell, theme, Riverpod providers
     core/            API client, server URL, preferences
-    data/            Drift cache database + models
-    features/        setup, settings, search/library/queue screens
+    data/            Drift cache database + models + repositories
+    features/        setup, settings, search, queue, library
   test/              unit + widget tests
 tests/
   fixtures/          minimal AO3 HTML fixtures

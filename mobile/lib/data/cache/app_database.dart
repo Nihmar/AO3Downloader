@@ -39,10 +39,32 @@ class PendingProgress extends Table {
   Set<Column<Object>> get primaryKey => {serverUrl, workId};
 }
 
-@DriftDatabase(tables: [CachedResponses, LibraryWorksCache, PendingProgress])
+class OfflineFiles extends Table {
+  TextColumn get serverUrl => text()();
+  IntColumn get workId => integer()();
+  TextColumn get format => text()();
+  TextColumn get localPath => text()();
+  IntColumn get size => integer()();
+  DateTimeColumn get downloadedAt => dateTime()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {serverUrl, workId, format};
+}
+
+@DriftDatabase(tables: [CachedResponses, LibraryWorksCache, PendingProgress, OfflineFiles])
 class AppDatabase extends _$AppDatabase {
   AppDatabase(super.e);
 
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 2;
+
+  @override
+  MigrationStrategy get migration => MigrationStrategy(
+    onCreate: (m) => m.createAll(),
+    onUpgrade: (m, from, to) async {
+      if (from < 2) {
+        await m.createTable(offlineFiles);
+      }
+    },
+  );
 }

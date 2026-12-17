@@ -1,0 +1,830 @@
+/// Detail sheet for a library work with files, offline caching, and actions.
+library;
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../../../core/api_exception.dart';
+import '../../../data/cache/cache_store.dart';
+import '../../../data/models/ao3_work.dart';
+import '../../../data/models/library_work.dart';
+import '../../../data/models/server_meta.dart';
+import '../../search/search_providers.dart';
+import '../library_providers.dart';
+
+Future<void> showLibraryWorkDetails(
+  BuildContext context, {
+  required LibraryWork work,
+  required ServerMeta meta,
+  required ValueChanged<LibraryWork> onUpdated,
+  required ValueChanged<int> onDeleted,
+}) {
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (context) => FractionallySizedBox(
+      heightFactor: 0.94,
+      child: _LibraryDetailsSheet(
+        work: work,
+        meta: meta,
+        onUpdated: onUpdated,
+        onDeleted: onDeleted,
+      ),
+    ),
+  );
+}
+
+final class _LibraryDetailsSheet extends ConsumerStatefulWidget {
+  const _LibraryDetailsSheet({
+    required this.work,
+    required this.meta,
+    required this.onUpdated,
+    required this.onDeleted,
+  });
+
+  final LibraryWork work;
+  final ServerMeta meta;
+  final ValueChanged<LibraryWork> onUpdated;
+  final ValueChanged<int> onDeleted;
+
+  @override
+  ConsumerState<_LibraryDetailsSheet> createState() => _LibraryDetailsSheetState();
+}
+
+final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet> {
+  late LibraryWork _work;
+  final Map<String, OfflineFileRecord> _offline = {};
+  final Map<String, double?> _downloading = {};
+  final Set<String> _busy = {};
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _work = widget.work;
+    _loadOffline();
+  }
+
+  Future<void> _loadOffline() async {
+    try {
+      final records = await ref.read(fileCacheProvider).listForWork(_work.id);
+      if (!mounted) return;
+      setState(() {
+        _offline
+          ..clear()
+          ..addEntries(records.map((record) => MapEntry(record.format, record)));
+      });
+    } on Object {
+      // Offline listing is best-effort.
+    }
+  }
+
+  void _showMessage(String message, {SnackBarAction? action}) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(SnackBar(content: Text(message), action: action));
+  }
+
+  void _setWork(LibraryWork work) {
+    setState(() => _work = work);
+    widget.onUpdated(work);
+  }
+
+  Future<void> _downloadOffline(LibraryFile file) async {
+    if (_downloading.containsKey(file.format)) return;
+    setState(() {
+      _downloading[file.format] = null;
+      _error = null;
+    });
+    try {
+      final record = await ref
+          .read(fileCacheProvider)
+          .download(
+            _work.id,
+            file.format,
+            onProgress: (received, total) {
+              if (!mounted) return;
+              setState(() {
+                _downloading[file.format] = total > 0 ? received / total : null;
+              });
+            },
+          );
+      if (!mounted) return;
+      setState(() {
+        _offline[file.format] = record;
+        _downloading.remove(file.format);
+      });
+      _showMessage('${file.format.toUpperCase()} saved offline.');
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _downloading.remove(file.format);
+        _error = error.message;
+      });
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _downloading.remove(file.format);
+        _error = 'Could not save file offline: $error';
+      });
+    }
+  }
+
+  Future<void> _deleteFile(LibraryFile file) async {
+    if (_busy.contains('file:${file.format}')) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete file?'),
+        content: Text(
+          'Delete the ${file.format.toUpperCase()} file for "${_work.title}" from the server? '
+          'The work stays in your library if other formats remain.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.of(context).pop(true), child: const Text('Delete file')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _busy.add('file:${file.format}');
+      _error = null;
+    });
+    try {
+      await ref.read(libraryRepositoryProvider).deleteFile(_work.id, file.format);
+      await ref.read(fileCacheProvider).delete(_work.id, file.format);
+      if (!mounted) return;
+      _showMessage('Deleted ${file.format.toUpperCase()} file.');
+      if (_work.files.length <= 1) {
+        widget.onDeleted(_work.id);
+        if (mounted) Navigator.of(context).pop();
+        return;
+      }
+      final refreshed = await ref.read(libraryRepositoryProvider).getWork(_work.id);
+      if (!mounted) return;
+      setState(() {
+        _offline.remove(file.format);
+        _work = refreshed;
+      });
+      widget.onUpdated(refreshed);
+    } on ApiException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } on Object catch (error) {
+      if (mounted) setState(() => _error = 'Could not delete file: $error');
+    } finally {
+      if (mounted) setState(() => _busy.remove('file:${file.format}'));
+    }
+  }
+
+  Future<void> _convertEpub() async {
+    if (_busy.contains('convert')) return;
+    setState(() {
+      _busy.add('convert');
+      _error = null;
+    });
+    try {
+      final updated = await ref.read(libraryRepositoryProvider).convertSingle(_work.id);
+      if (!mounted) return;
+      _setWork(updated);
+      _showMessage('EPUB created.');
+    } on ApiException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } on Object catch (error) {
+      if (mounted) setState(() => _error = 'Could not convert to EPUB: $error');
+    } finally {
+      if (mounted) setState(() => _busy.remove('convert'));
+    }
+  }
+
+  Future<void> _addFormat() async {
+    final job = await showModalBottomSheet<SubmittedJob>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (context) => FractionallySizedBox(
+        heightFactor: 0.8,
+        child: _MoreFormatsSheet(work: _work, meta: widget.meta),
+      ),
+    );
+    if (job == null || !mounted) return;
+    _showMessage('Formats queued for "${_work.title}" (job #${job.id}).');
+  }
+
+  Future<void> _updateWork() async {
+    if (_busy.contains('update')) return;
+    setState(() {
+      _busy.add('update');
+      _error = null;
+    });
+    try {
+      final job = await ref.read(libraryRepositoryProvider).updateWorks([_work.id]);
+      if (!mounted) return;
+      _showMessage('Update queued for "${_work.title}" (job #${job.id}).');
+    } on ApiException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } on Object catch (error) {
+      if (mounted) setState(() => _error = 'Could not queue update: $error');
+    } finally {
+      if (mounted) setState(() => _busy.remove('update'));
+    }
+  }
+
+  Future<void> _deleteWork() async {
+    if (_busy.contains('delete')) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete work from library?'),
+        content: Text(
+          'Delete "${_work.title}" and all of its downloaded files from the server? This cannot be undone.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.of(context).pop(true), child: const Text('Delete work')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _busy.add('delete');
+      _error = null;
+    });
+    try {
+      await ref.read(libraryRepositoryProvider).deleteWork(_work.id);
+      widget.onDeleted(_work.id);
+      if (mounted) Navigator.of(context).pop();
+    } on ApiException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } on Object catch (error) {
+      if (mounted) setState(() => _error = 'Could not delete work: $error');
+    } finally {
+      if (mounted) setState(() => _busy.remove('delete'));
+    }
+  }
+
+  Future<void> _openAo3() async {
+    final uri = Uri.tryParse(_work.work.ao3Href);
+    if (uri == null) return;
+    await launchUrl(uri, mode: LaunchMode.externalApplication);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final work = _work.work;
+    final epubFile = _work.file('epub');
+    final canConvertHtml = _work.hasHtml && (!_work.hasEpub || epubFile?.origin == 'converted');
+    final busy = _busy.isNotEmpty;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _work.title,
+                      style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      work.authors.isEmpty ? 'Anonymous' : work.authors.join(', '),
+                      style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: 'Close',
+                onPressed: () => Navigator.of(context).pop(),
+                icon: const Icon(Icons.close),
+              ),
+            ],
+          ),
+        ),
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+            child: Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: scheme.errorContainer,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(_error!, style: TextStyle(color: scheme.onErrorContainer)),
+            ),
+          ),
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
+            children: [
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  if (work.rating != null) _Chip(work.rating!),
+                  if (work.complete == true)
+                    _Chip('Complete', color: scheme.primaryContainer)
+                  else if (work.complete == false)
+                    _Chip('WIP', color: scheme.tertiaryContainer),
+                  if (work.restricted) _Chip('Restricted'),
+                  for (final fandom in work.fandoms) _Chip(fandom),
+                ],
+              ),
+              if (work.summary != null && work.summary!.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                Text('Summary', style: theme.textTheme.labelLarge),
+                const SizedBox(height: 4),
+                Text(work.summary!, style: theme.textTheme.bodyMedium),
+              ],
+              const SizedBox(height: 14),
+              Text('Files', style: theme.textTheme.labelLarge),
+              const SizedBox(height: 6),
+              if (_work.files.isEmpty)
+                const Text('No files available.')
+              else
+                for (final file in _work.files) _buildFileRow(theme, file),
+              const SizedBox(height: 14),
+              Text('Metadata', style: theme.textTheme.labelLarge),
+              const SizedBox(height: 6),
+              if (work.fandoms.isNotEmpty) _tagBlock(theme, 'Fandoms', work.fandoms),
+              if (work.archiveWarnings.isNotEmpty)
+                _tagBlock(theme, 'Archive warnings', work.archiveWarnings, warning: true),
+              if (work.categories.isNotEmpty) _tagBlock(theme, 'Categories', work.categories),
+              if (work.relationships.isNotEmpty)
+                _tagBlock(theme, 'Relationships', work.relationships),
+              if (work.characters.isNotEmpty) _tagBlock(theme, 'Characters', work.characters),
+              if (work.additionalTags.isNotEmpty)
+                _tagBlock(theme, 'Additional tags', work.additionalTags),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  _Stat(label: 'Words', value: work.wordCount?.toString() ?? '—'),
+                  _Stat(
+                    label: 'Chapters',
+                    value: work.chaptersCurrent == null
+                        ? '—'
+                        : '${work.chaptersCurrent}${work.chaptersTotal == null ? '' : '/${work.chaptersTotal}'}',
+                  ),
+                  _Stat(label: 'Kudos', value: work.kudos?.toString() ?? '—'),
+                  _Stat(label: 'Hits', value: work.hits?.toString() ?? '—'),
+                  _Stat(label: 'Bookmarks', value: work.bookmarks?.toString() ?? '—'),
+                  _Stat(label: 'Comments', value: work.comments?.toString() ?? '—'),
+                  _Stat(label: 'Published', value: work.publishedAt ?? '—'),
+                  _Stat(label: 'Updated', value: work.updatedAt ?? '—'),
+                ],
+              ),
+              if (_work.folder != null) ...[
+                const SizedBox(height: 14),
+                Text('Folder', style: theme.textTheme.labelLarge),
+                const SizedBox(height: 4),
+                Text(_work.folder!, style: theme.textTheme.bodySmall),
+              ],
+            ],
+          ),
+        ),
+        Container(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+          decoration: BoxDecoration(
+            color: scheme.surface,
+            border: Border(top: BorderSide(color: scheme.outlineVariant)),
+          ),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            alignment: WrapAlignment.end,
+            children: [
+              TextButton.icon(
+                onPressed: _openAo3,
+                icon: const Icon(Icons.open_in_new, size: 17),
+                label: const Text('AO3'),
+              ),
+              OutlinedButton.icon(
+                onPressed: busy ? null : _addFormat,
+                icon: const Icon(Icons.add, size: 17),
+                label: const Text('Add format'),
+              ),
+              OutlinedButton.icon(
+                onPressed: busy ? null : _updateWork,
+                icon: const Icon(Icons.refresh, size: 17),
+                label: const Text('Update'),
+              ),
+              if (canConvertHtml)
+                OutlinedButton.icon(
+                  onPressed: busy ? null : _convertEpub,
+                  icon: const Icon(Icons.menu_book_outlined, size: 17),
+                  label: Text(epubFile?.origin == 'converted' ? 'Rebuild EPUB' : 'Convert EPUB'),
+                ),
+              OutlinedButton.icon(
+                onPressed: busy ? null : _deleteWork,
+                style: OutlinedButton.styleFrom(foregroundColor: scheme.error),
+                icon: const Icon(Icons.delete_outline, size: 17),
+                label: const Text('Delete work'),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildFileRow(ThemeData theme, LibraryFile file) {
+    final scheme = theme.colorScheme;
+    final offline = _offline[file.format];
+    final isDownloading = _downloading.containsKey(file.format);
+    final progress = _downloading[file.format];
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Text(
+                file.format.toUpperCase(),
+                style: theme.textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(width: 8),
+              if (file.origin == 'converted') const _Chip('converted'),
+              if (offline != null) _Chip('offline', color: scheme.secondaryContainer),
+              const Spacer(),
+              Text(
+                '${_fmtBytes(file.size)} · ${file.downloadedAt}',
+                style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              if (offline == null)
+                OutlinedButton.icon(
+                  onPressed: isDownloading || _busy.contains('offline') ? null : () => _downloadOffline(file),
+                  icon: isDownloading
+                      ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.cloud_download_outlined, size: 17),
+                  label: Text(isDownloading ? 'Saving…' : 'Save offline'),
+                ),
+              OutlinedButton.icon(
+                onPressed: _busy.contains('file:${file.format}') ? null : () => _deleteFile(file),
+                style: OutlinedButton.styleFrom(foregroundColor: scheme.error),
+                icon: const Icon(Icons.delete_outline, size: 17),
+                label: const Text('Delete'),
+              ),
+            ],
+          ),
+          if (isDownloading && progress != null) ...[
+            const SizedBox(height: 6),
+            LinearProgressIndicator(value: progress),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _tagBlock(ThemeData theme, String label, List<String> tags, {bool warning = false}) {
+    final scheme = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 5,
+            runSpacing: 5,
+            children: [
+              for (final tag in tags)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: warning ? scheme.errorContainer : scheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    tag,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: warning ? scheme.onErrorContainer : scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+final class _MoreFormatsSheet extends ConsumerStatefulWidget {
+  const _MoreFormatsSheet({required this.work, required this.meta});
+
+  final LibraryWork work;
+  final ServerMeta meta;
+
+  @override
+  ConsumerState<_MoreFormatsSheet> createState() => _MoreFormatsSheetState();
+}
+
+final class _MoreFormatsSheetState extends ConsumerState<_MoreFormatsSheet> {
+  bool _loading = true;
+  bool _submitting = false;
+  String? _error;
+  int? _errorStatus;
+  List<String> _formats = const [];
+  Set<String> _selected = {};
+  Set<String> _existing = const {};
+  Map<String, String> _descriptions = const {};
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+      _errorStatus = null;
+    });
+    try {
+      final details = await ref.read(searchRepositoryProvider).fetchAo3Work(widget.work.id);
+      if (!mounted) return;
+      final available = details.formats;
+      final base = widget.meta.formats.isNotEmpty
+          ? widget.meta.formats
+          : const ['html', 'epub', 'pdf', 'mobi', 'azw3'];
+      final formats = base.where((format) => format == 'html' || available.contains(format)).toList();
+      final existing = widget.work.files.map((file) => file.format).toSet();
+      final missing = formats.where((format) => !existing.contains(format)).toList();
+      setState(() {
+        _formats = formats;
+        _existing = existing;
+        _selected = missing.toSet();
+        _loading = false;
+        _descriptions = {
+          if (formats.contains('html'))
+            'html': available.contains('html')
+                ? 'Official AO3 HTML download'
+                : 'HTML saved from the full work page (official HTML not listed)',
+        };
+      });
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _error = error.message;
+        _errorStatus = error.statusCode;
+        _loading = false;
+      });
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _error = 'Could not check formats: $error';
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _submit() async {
+    if (_submitting) return;
+    if (_selected.isEmpty) {
+      setState(() => _error = 'Select at least one format.');
+      return;
+    }
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
+    final formats = _formats.where(_selected.contains).toList();
+    try {
+      final job = await ref.read(searchRepositoryProvider).submitDownload(
+        workIds: [widget.work.id],
+        formats: formats,
+        titles: {'${widget.work.id}': widget.work.title},
+      );
+      if (mounted) Navigator.of(context).pop(job);
+    } on ApiException catch (error) {
+      if (mounted) {
+        setState(() {
+          _error = error.message;
+          _submitting = false;
+        });
+      }
+    } on Object catch (error) {
+      if (mounted) {
+        setState(() {
+          _error = 'Could not queue download: $error';
+          _submitting = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Add or re-download formats',
+                  style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+                ),
+              ),
+              IconButton(
+                onPressed: () => Navigator.of(context).pop(),
+                icon: const Icon(Icons.close),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
+            children: [
+              if (_loading)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 24),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+                      SizedBox(width: 12),
+                      Text('Checking available formats on AO3…'),
+                    ],
+                  ),
+                )
+              else if (_formats.isEmpty) ...[
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: scheme.errorContainer,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    '${_error ?? 'Could not load formats.'}'
+                    '${_errorStatus == 401 ? '\n\nLog in to AO3 in Settings to access restricted works.' : ''}',
+                    style: TextStyle(color: scheme.onErrorContainer),
+                  ),
+                ),
+                if (_error != null) ...[
+                  const SizedBox(height: 10),
+                  FilledButton(onPressed: _load, child: const Text('Retry')),
+                ],
+              ] else ...[
+                const Text(
+                  'Formats already in your library are marked. Select the formats you want to add or refresh.',
+                ),
+                const SizedBox(height: 8),
+                for (final format in _formats)
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    value: _selected.contains(format),
+                    title: Row(
+                      children: [
+                        Text(format.toUpperCase(), style: const TextStyle(fontWeight: FontWeight.w700)),
+                        if (_existing.contains(format)) ...[
+                          const SizedBox(width: 8),
+                          const _Chip('In library', color: Colors.transparent),
+                        ],
+                      ],
+                    ),
+                    subtitle: Text(
+                      _descriptions[format] ??
+                          ({
+                            'epub': 'EPUB e-book',
+                            'pdf': 'PDF document',
+                            'mobi': 'Kindle (legacy MOBI)',
+                            'azw3': 'Kindle (AZW3)',
+                          }[format] ??
+                              ''),
+                    ),
+                    onChanged: (checked) {
+                      final next = {..._selected};
+                      if (checked == true) {
+                        next.add(format);
+                      } else {
+                        next.remove(format);
+                      }
+                      setState(() => _selected = next);
+                    },
+                  ),
+                if (_error != null) ...[
+                  const SizedBox(height: 8),
+                  Text(_error!, style: TextStyle(color: scheme.error)),
+                ],
+              ],
+            ],
+          ),
+        ),
+        Container(
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+          decoration: BoxDecoration(
+            color: scheme.surface,
+            border: Border(top: BorderSide(color: scheme.outlineVariant)),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              TextButton(
+                onPressed: _submitting ? null : () => Navigator.of(context).pop(),
+                child: const Text('Cancel'),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.icon(
+                onPressed: _loading || _formats.isEmpty || _submitting ? null : _submit,
+                icon: _submitting
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.download_rounded, size: 18),
+                label: const Text('Download selected'),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+final class _Chip extends StatelessWidget {
+  const _Chip(this.text, {this.color});
+
+  final String text;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: color ?? scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(text, style: Theme.of(context).textTheme.labelSmall),
+    );
+  }
+}
+
+final class _Stat extends StatelessWidget {
+  const _Stat({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Container(
+      width: 120,
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label.toUpperCase(), style: theme.textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant)),
+          const SizedBox(height: 2),
+          Text(value, style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
+        ],
+      ),
+    );
+  }
+}
+
+String _fmtBytes(int bytes) {
+  if (bytes < 1024) return '$bytes B';
+  if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+  if (bytes < 1024 * 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
+}
