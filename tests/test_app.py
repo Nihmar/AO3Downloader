@@ -131,13 +131,17 @@ def env(tmp_path: Path):
 
 
 def wait_job(api: TestClient, job_id: int, timeout: float = 5.0) -> dict:
+    return wait_job_status(api, job_id, {"completed", "partial", "failed", "cancelled"}, timeout)
+
+
+def wait_job_status(api: TestClient, job_id: int, statuses: set[str], timeout: float = 5.0) -> dict:
     deadline = time.time() + timeout
     while time.time() < deadline:
         job = api.get(f"/api/jobs/{job_id}").json()
-        if job["status"] in {"completed", "partial", "failed", "cancelled"}:
+        if job["status"] in statuses:
             return job
         time.sleep(0.02)
-    raise AssertionError(f"Job {job_id} did not finish in time")
+    raise AssertionError(f"Job {job_id} did not reach {sorted(statuses)} in time")
 
 
 def test_meta_and_static(env):
@@ -490,6 +494,210 @@ def test_jobs_cancel_and_clear(env):
     assert deleted["deleted"] == 1
     assert api.get("/api/jobs").json()["jobs"] == []
     assert api.get("/api/jobs/99999").status_code == 404
+
+
+def test_queue_pause_resume_all_and_single_job(env):
+    api, _app, fake, _settings = env
+    assert api.get("/api/jobs").json()["paused"] is False
+    assert api.post("/api/jobs/pause").json()["paused"] is True
+
+    first = api.post("/api/downloads", json={"work_ids": [1001]}).json()
+    second = api.post("/api/downloads", json={"work_ids": [1002]}).json()
+    assert first["status"] == "paused" and second["status"] == "paused"
+    time.sleep(0.15)
+    assert fake.calls == []
+    listing = api.get("/api/jobs").json()
+    assert listing["paused"] is True
+    assert {job["status"] for job in listing["jobs"]} == {"paused"}
+
+    # Resume one job while the queue stays paused for everything else.
+    resumed = api.post(f"/api/jobs/{first['id']}/resume").json()
+    assert resumed["status"] in {"queued", "running"}
+    assert wait_job(api, first["id"])["status"] == "completed"
+    assert api.get(f"/api/jobs/{second['id']}").json()["status"] == "paused"
+    calls_after_first = len(fake.calls)
+
+    # New jobs submitted while the queue is paused also wait.
+    third = api.post("/api/downloads", json={"work_ids": [1001]}).json()
+    assert third["status"] == "paused"
+    assert len(fake.calls) == calls_after_first
+
+    assert api.post("/api/jobs/resume").json()["paused"] is False
+    assert wait_job(api, second["id"])["status"] == "completed"
+    assert wait_job(api, third["id"])["status"] == "completed"
+    assert len(fake.calls) == calls_after_first + 2
+    assert api.get("/api/jobs").json()["paused"] is False
+
+
+def test_pause_running_job_at_safe_point_and_resume(env):
+    api, app, _fake, _settings = env
+    app.state.settings.concurrency = 1
+    started = threading.Event()
+    release = threading.Event()
+    calls: list[str] = []
+
+    def download_to_path(url, destination, fmt, referer=None):
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        calls.append(destination.name)
+        if len(calls) == 1:
+            started.set()
+            assert release.wait(timeout=5)
+        destination.write_bytes(b"html")
+        return 4
+
+    app.state.client.download_to_path = download_to_path
+    job = api.post("/api/downloads", json={"work_ids": [1001, 1002], "formats": ["html"]}).json()
+    assert started.wait(timeout=5)
+    paused = api.post(f"/api/jobs/{job['id']}/pause").json()
+    assert paused["status"] == "running" and paused["pause_requested"] is True
+    release.set()
+
+    paused_job = wait_job_status(api, job["id"], {"paused"})
+    assert paused_job["total"] == 2 and paused_job["completed"] == 1
+    assert [item["status"] for item in paused_job["items"]] == ["done", "queued"]
+    assert len(calls) == 1
+
+    resumed = api.post(f"/api/jobs/{job['id']}/resume").json()
+    assert resumed["status"] in {"queued", "running"}
+    done = wait_job(api, job["id"])
+    assert done["status"] == "completed"
+    assert [item["status"] for item in done["items"]] == ["done", "done"]
+    assert len(calls) == 2
+
+
+def test_move_queued_jobs_changes_queue_and_execution_order(env):
+    api, app, fake, _settings = env
+    app.state.settings.concurrency = 1
+    app.state.manager.set_job_workers(1)
+    _wait_threads(app.state.manager, 1)
+
+    api.post("/api/jobs/pause")
+    first = api.post("/api/downloads", json={"work_ids": [1001]}).json()
+    second = api.post("/api/downloads", json={"work_ids": [1001]}).json()
+    third = api.post("/api/downloads", json={"work_ids": [1002]}).json()
+    assert [job["id"] for job in api.get("/api/jobs").json()["jobs"]] == [
+        first["id"],
+        second["id"],
+        third["id"],
+    ]
+
+    assert api.post(f"/api/jobs/{third['id']}/move", json={"direction": "up"}).status_code == 200
+    assert api.post(f"/api/jobs/{third['id']}/move", json={"direction": "up"}).status_code == 200
+    assert [job["id"] for job in api.get("/api/jobs").json()["jobs"]] == [
+        third["id"],
+        first["id"],
+        second["id"],
+    ]
+    # Boundary moves are harmless no-ops; invalid directions are rejected.
+    assert api.post(f"/api/jobs/{third['id']}/move", json={"direction": "up"}).status_code == 200
+    assert api.post(f"/api/jobs/{second['id']}/move", json={"direction": "down"}).status_code == 200
+    assert (
+        api.post(f"/api/jobs/{third['id']}/move", json={"direction": "sideways"}).status_code == 422
+    )
+    assert [job["id"] for job in api.get("/api/jobs").json()["jobs"]] == [
+        third["id"],
+        first["id"],
+        second["id"],
+    ]
+
+    api.post("/api/jobs/resume")
+    for job in (first, second, third):
+        assert wait_job(api, job["id"])["status"] == "completed"
+    downloads = [call[2] for call in fake.calls if call[0] == "download"]
+    assert len(downloads) == 3
+    assert "Second Work (1002)" in downloads[0]
+    assert all("First Work (1001)" in path for path in downloads[1:])
+
+
+def test_bulk_collector_can_pause_and_resume_without_duplicates(env):
+    api, app, fake, _settings = env
+    app.state.settings.bulk_max = 1
+    app.state.settings.bulk_collect_max = 10
+    page2_started = threading.Event()
+    release_page2 = threading.Event()
+    blocked_once = {"value": False}
+
+    def search(filters):
+        page = int(filters.get("page") or 1)
+        if page == 1:
+            works = [copy.deepcopy(fake.works[1001])]
+        elif page == 2:
+            if not blocked_once["value"]:
+                blocked_once["value"] = True
+                page2_started.set()
+                assert release_page2.wait(timeout=5)
+            works = [copy.deepcopy(fake.works[1002])]
+        else:
+            works = []
+        for work in works:
+            work["ao3_updated_at"] = fake.ts[work["id"]]
+        return {
+            "works": works,
+            "total": 2,
+            "page": page,
+            "pages": 2,
+            "per_page": 20,
+            "search_url": "https://archiveofourown.org/works/search?test=1",
+            "filters": filters,
+        }
+
+    app.state.client.search = search
+    response = api.post(
+        "/api/downloads/bulk",
+        json={"filters": {}, "formats": ["html"], "limit": 2},
+    )
+    collector_id = response.json()["id"]
+    assert page2_started.wait(timeout=5)
+    paused = api.post(f"/api/jobs/{collector_id}/pause").json()
+    assert paused["status"] == "running" and paused["pause_requested"] is True
+    release_page2.set()
+
+    paused_job = wait_job_status(api, collector_id, {"paused"})
+    assert paused_job["total"] == 2 and paused_job["completed"] == 1
+    state = paused_job["payload"]["bulk_state"]
+    assert state["page"] == 2
+    assert len(state["collected"]) == 1
+    assert len(state["queued_job_ids"]) == 1
+
+    assert api.post(f"/api/jobs/{collector_id}/resume").json()["status"] in {"queued", "running"}
+    done = wait_job(api, collector_id)
+    assert done["status"] == "completed"
+    assert done["total"] == 2 and done["completed"] == 2
+    assert "Collected 2 work ID(s); queued 2 download job(s)." in done["message"]
+    assert "bulk_state" not in done["payload"]
+    children = wait_bulk_children(api, done)
+    assert len(children) == 2
+    assert sorted(child["items"][0]["work_id"] for child in children) == [1001, 1002]
+
+
+def test_queue_pause_persists_across_restart(tmp_path: Path):
+    settings = Settings(data_dir=tmp_path, min_interval=0, retries=0, job_workers=1, concurrency=1)
+    app = create_app(settings)
+    fake = FakeAO3()
+    fake.install(app.state.client)
+    with TestClient(app) as api:
+        assert api.post("/api/jobs/pause").json()["paused"] is True
+        job = api.post("/api/downloads", json={"work_ids": [1001]}).json()
+        assert job["status"] == "paused"
+        time.sleep(0.1)
+        assert fake.calls == []
+    app.state.manager.stop()
+
+    app2 = create_app(settings)
+    fake2 = FakeAO3()
+    fake2.install(app2.state.client)
+    try:
+        with TestClient(app2) as api2:
+            listing = api2.get("/api/jobs").json()
+            assert listing["paused"] is True
+            assert listing["jobs"][0]["status"] == "paused"
+            time.sleep(0.1)
+            assert fake2.calls == []
+            api2.post("/api/jobs/resume")
+            done = wait_job(api2, job["id"])
+            assert done["status"] == "completed"
+    finally:
+        app2.state.manager.stop()
 
 
 def test_presets_and_url_parsing(env):

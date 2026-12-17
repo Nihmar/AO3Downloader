@@ -38,9 +38,10 @@ The UI is responsive (desktop and mobile) with dark and light themes.
     results change while it runs
   - Each ID chunk is queued as soon as it is collected, and the default two
     job workers let ID collection and download jobs run concurrently
-  - Background queue with progress, per-work status, cancellation, history,
-    and on-demand work lists; pending jobs resume automatically after a server
-    restart
+  - Background queue with progress, per-work status, pause/resume all or
+    individual jobs, reordering of queued jobs, cancellation, history, and
+    on-demand work lists; paused/running jobs resume automatically after a
+    server restart
 - **Library manager**
   - Every downloaded work is stored with metadata (authors, fandoms, tags,
     ratings, warnings, categories, stats, summary, timestamps)
@@ -242,13 +243,36 @@ File and folder names are sanitized. Multi-author works appear as
   spacing, collecting 4,000 result IDs takes ~17 minutes (200 search pages) and
   downloads begin after the first 200 IDs are collected; each work needs at
   least two AO3 requests (work page + file), so expect roughly 10 seconds per
-  work overall (~11 hours for 4,000 works). Jobs can be cancelled in the Queue.
+  work overall (~11 hours for 4,000 works). Jobs can be paused (all at once or
+  individually), reordered, or cancelled in the Queue. Pausing a running job
+  lets its current work finish, keeps remaining work queued, and a paused bulk
+  ID collector saves its progress so it resumes without re-collecting results.
   Large bulk downloads are intentionally slow to be considerate of AO3; please
   keep the conservative defaults and review [ACCEPTABLE_USE.md](ACCEPTABLE_USE.md).
 - **Restricted works:** log in under Settings (or import a session cookie) and
   then retry the work or download.
 - **Session cookies:** stored in `library.db` on your machine; use Log out to
   clear them.
+
+## Android client
+
+A Flutter Android client (Android 13+) lives in [`mobile/`](mobile/README.md).
+It talks only to the local Python server over LAN or Tailscale HTTP and keeps
+AO3 sessions, downloads, jobs, and the library on the server.
+
+Current milestone includes server URL setup and connection testing, Material 3
+light/dark theme, the tabbed app shell, settings with server/theme/cache
+controls, the typed API + Drift cache foundation, and Search (full filter sheet,
+autocomplete, presets, URL/work-ID parsing, results, pagination, selection and
+single/batch/bulk download dialogs with cached fallback). Queue, Library,
+notifications, offline files, and the native HTML/EPUB/PDF readers are the next
+milestones.
+
+```bash
+cd mobile
+flutter pub get
+flutter run
+```
 
 ## Development
 

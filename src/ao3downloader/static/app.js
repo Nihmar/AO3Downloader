@@ -164,6 +164,10 @@ function isActiveJob(job) {
   return job.status === 'queued' || job.status === 'running';
 }
 
+function isPendingJob(job) {
+  return job.status === 'queued' || job.status === 'running' || job.status === 'paused';
+}
+
 /* ------------------------------------------------------------------------- *
  *  API, notifications, modal
  * ------------------------------------------------------------------------- */
@@ -331,6 +335,7 @@ const state = {
   view: 'search',
   jobs: [],
   jobStatuses: {},
+  queuePaused: false,
   queueOpen: {},
   jobDetails: {},
   jobDetailsLoading: {},
@@ -351,6 +356,7 @@ const state = {
     controller: null,
     requestId: 0,
     panel: null,
+    ensurePanel: null,
     resultsEl: null,
   },
   library: {
@@ -361,8 +367,11 @@ const state = {
     pages: 0,
     loading: false,
     error: null,
+    dirty: false,
+    requestId: 0,
     facets: null,
     panel: null,
+    ensurePanel: null,
     resultsEl: null,
     selected: new Set(),
   },
@@ -376,6 +385,14 @@ const state = {
     restoring: false,
     renderToken: 0,
     saveTimer: null,
+    scrollMax: 0,
+    scrollRaf: 0,
+    resizeRaf: 0,
+    progressBar: null,
+    pageLabel: null,
+    lastProgressScale: null,
+    lastProgressText: null,
+    resizeObserver: null,
     el: null,
     pendingAnchor: null,
   },
@@ -440,7 +457,7 @@ function updateChrome() {
       text.title = text.textContent;
     }
   }
-  const activeCount = state.jobs.filter(isActiveJob).length;
+  const activeCount = state.jobs.filter(isPendingJob).length;
   for (const id of ['queue-badge', 'queue-badge-mobile']) {
     const badge = document.getElementById(id);
     if (!badge) continue;
@@ -466,16 +483,22 @@ function handleRoute() {
   if (previousView === 'read' && (route.view !== 'read' || route.workId !== previousWorkId)) {
     persistReaderProgress({ keepalive: true });
   }
-  if (route.view !== 'read' && state.reader.data) {
-    state.reader.data = null;
-    state.reader.workId = null;
+  if (route.view !== 'read') {
+    if (state.reader.resizeObserver) {
+      state.reader.resizeObserver.disconnect();
+      state.reader.resizeObserver = null;
+    }
+    if (state.reader.data) {
+      state.reader.data = null;
+      state.reader.workId = null;
+    }
+    // Reset before replacing the view so the new DOM is laid out at the top.
+    window.scrollTo({ top: 0, behavior: 'auto' });
   }
   state.view = route.view;
   state.readerRouteWorkId = route.workId;
   closeDrawer();
   renderCurrentView();
-  updateChrome();
-  if (route.view !== 'read') window.scrollTo({ top: 0, behavior: 'auto' });
 }
 
 function renderCurrentView() {
@@ -483,8 +506,10 @@ function renderCurrentView() {
   if (!root) return;
   root.innerHTML = '';
   state.search.panel = null;
+  state.search.ensurePanel = null;
   state.search.resultsEl = null;
   state.library.panel = null;
+  state.library.ensurePanel = null;
   state.library.resultsEl = null;
   if (state.view === 'search') renderSearchView(root);
   else if (state.view === 'library') renderLibraryView(root);
@@ -788,6 +813,16 @@ const TOKEN_FIELDS = [
   { field: 'exclude_relationship_names', kind: 'relationship' },
   { field: 'exclude_freeform_names', kind: 'freeform' },
 ];
+
+function isMobileFilterLayout() {
+  return typeof window.matchMedia === 'function'
+    && window.matchMedia('(max-width: 920px)').matches;
+}
+
+function ensureFilterPanelForLayout() {
+  if (state.view === 'search' && state.search.ensurePanel) state.search.ensurePanel();
+  else if (state.view === 'library' && state.library.ensurePanel) state.library.ensurePanel();
+}
 
 class FilterPanel {
   constructor(mode, initialFilters, { onApply, onReset }) {
@@ -1459,26 +1494,32 @@ function renderSearchView(root) {
     </div>`;
   root.appendChild(wrap);
 
-  const panel = new FilterPanel('ao3', s.filters, {
-    onApply: (filters) => {
-      s.filters = normalizeFilters({ ...filters, page: 1 });
-      s.page = 1;
-      runSearch({ resetPage: false, clearSelection: true });
-    },
-    onReset: (empty) => {
-      s.filters = empty;
-      s.page = 1;
-      s.results = null;
-      s.error = null;
-      s.total = 0;
-      s.pages = 0;
-      s.selected.clear();
-      s.selectedTitles.clear();
-      renderSearchResults();
-    },
-  });
-  s.panel = panel;
-  wrap.querySelector('#ao3-filter-slot').replaceWith(panel.el);
+  const buildPanel = () => {
+    const panel = new FilterPanel('ao3', s.filters, {
+      onApply: (filters) => {
+        s.filters = normalizeFilters({ ...filters, page: 1 });
+        s.page = 1;
+        runSearch({ resetPage: false, clearSelection: true });
+      },
+      onReset: (empty) => {
+        s.filters = empty;
+        s.page = 1;
+        s.results = null;
+        s.error = null;
+        s.total = 0;
+        s.pages = 0;
+        s.selected.clear();
+        s.selectedTitles.clear();
+        renderSearchResults();
+      },
+    });
+    s.panel = panel;
+    const slot = wrap.querySelector('#ao3-filter-slot');
+    if (slot) slot.replaceWith(panel.el);
+    return panel;
+  };
+  s.ensurePanel = () => s.panel || buildPanel();
+  if (!isMobileFilterLayout()) s.ensurePanel();
   s.resultsEl = wrap.querySelector('#ao3-results');
 
   const urlForm = wrap.querySelector('#search-url-form');
@@ -1508,8 +1549,7 @@ function renderSearchView(root) {
       const filters = normalizeFilters(parsed);
       s.filters = filters;
       s.page = filters.page || 1;
-      panel.setFilters(filters);
-      s.panel = panel;
+      if (s.panel) s.panel.setFilters(filters);
       urlInput.value = '';
       toast('Loaded filters from URL.', 'success');
       runSearch({ resetPage: false, clearSelection: true });
@@ -1733,7 +1773,7 @@ function onSearchResultsClick(event) {
   const action = target.dataset.action;
   const s = state.search;
   if (action === 'open-filters') {
-    openDrawer(s.panel && s.panel.el);
+    openDrawer(s.ensurePanel ? s.ensurePanel().el : null);
     return;
   }
   if (action === 'stop-search') {
@@ -2165,29 +2205,47 @@ function renderLibraryView(root) {
     </div>`;
   root.appendChild(wrap);
 
-  const panel = new FilterPanel('library', lib.filters, {
-    onApply: (filters) => {
-      lib.filters = normalizeFilters({ ...filters, page: 1 });
-      lib.page = 1;
-      lib.selected.clear();
-      runLibrarySearch({ resetPage: false });
-    },
-    onReset: (empty) => {
-      lib.filters = empty;
-      lib.page = 1;
-      lib.selected.clear();
-      runLibrarySearch({ resetPage: false });
-    },
-  });
-  lib.panel = panel;
-  wrap.querySelector('#library-filter-slot').replaceWith(panel.el);
+  const buildPanel = () => {
+    const panel = new FilterPanel('library', lib.filters, {
+      onApply: (filters) => {
+        lib.filters = normalizeFilters({ ...filters, page: 1 });
+        lib.page = 1;
+        lib.selected.clear();
+        runLibrarySearch({ resetPage: false });
+      },
+      onReset: (empty) => {
+        lib.filters = empty;
+        lib.page = 1;
+        lib.selected.clear();
+        runLibrarySearch({ resetPage: false });
+      },
+    });
+    lib.panel = panel;
+    const slot = wrap.querySelector('#library-filter-slot');
+    if (slot) slot.replaceWith(panel.el);
+    return panel;
+  };
+  lib.ensurePanel = () => lib.panel || buildPanel();
+  if (!isMobileFilterLayout()) lib.ensurePanel();
   lib.resultsEl = wrap.querySelector('#library-results');
   lib.filterCountEl = null;
 
   lib.resultsEl.addEventListener('click', onLibraryResultsClick);
   lib.resultsEl.addEventListener('change', onLibraryResultsChange);
-  loadLibraryFacets().catch(() => {});
-  runLibrarySearch({ resetPage: false });
+  if (lib.results === null || lib.loading) {
+    renderLibraryResults();
+    if (!lib.loading) {
+      loadLibraryFacets().catch(() => {});
+      runLibrarySearch({ resetPage: false });
+    }
+  } else {
+    // Show the cached page immediately; refresh silently when data is stale.
+    renderLibraryResults();
+    if (!lib.facets || lib.dirty) {
+      loadLibraryFacets().catch(() => {});
+      if (lib.dirty) runLibrarySearch({ resetPage: false, silent: true });
+    }
+  }
 }
 
 async function loadLibraryFacets() {
@@ -2201,9 +2259,11 @@ async function loadLibraryFacets() {
   }
 }
 
-async function refreshLibraryCurrent() {
+async function refreshLibraryCurrent({ silent = false } = {}) {
   await loadLibraryFacets();
-  if (state.view === 'library') await runLibrarySearch({ resetPage: false });
+  if (state.view === 'library') {
+    await runLibrarySearch({ resetPage: false, silent });
+  }
 }
 
 function libraryResultsSkeleton() {
@@ -2300,7 +2360,7 @@ function renderLibraryResults() {
   if (selectAll) selectAll.indeterminate = someSelected && !selectAllChecked;
 }
 
-async function runLibrarySearch({ resetPage = true } = {}) {
+async function runLibrarySearch({ resetPage = true, silent = false } = {}) {
   const lib = state.library;
   if (resetPage) {
     lib.page = 1;
@@ -2309,24 +2369,36 @@ async function runLibrarySearch({ resetPage = true } = {}) {
   } else {
     lib.filters.page = lib.page;
   }
-  lib.loading = true;
-  lib.error = null;
-  renderLibraryResults();
+  const requestId = ++lib.requestId;
+  const quiet = silent && lib.results !== null;
+  if (!quiet) {
+    lib.loading = true;
+    lib.error = null;
+    renderLibraryResults();
+  } else {
+    lib.loading = false;
+  }
   try {
     const data = await api('/api/library/search', {
       method: 'POST',
       body: { filters: lib.filters, page: lib.page, per_page: 20 },
     });
+    if (requestId !== lib.requestId) return;
     lib.results = data.works || [];
     lib.total = data.total || 0;
     lib.page = data.page || 1;
     lib.pages = data.pages || 0;
     if (data.filters) lib.filters = normalizeFilters(data.filters);
     lib.error = null;
+    lib.dirty = false;
   } catch (err) {
-    lib.error = err.message;
-    lib.results = null;
+    if (requestId !== lib.requestId) return;
+    if (!quiet) {
+      lib.error = err.message;
+      lib.results = null;
+    }
   } finally {
+    if (requestId !== lib.requestId) return;
     lib.loading = false;
     if (state.view === 'library') renderLibraryResults();
   }
@@ -2458,11 +2530,11 @@ async function onLibraryResultsClick(event) {
   const action = target.dataset.action;
   const lib = state.library;
   if (action === 'open-filters') {
-    openDrawer(lib.panel && lib.panel.el);
+    openDrawer(lib.ensurePanel ? lib.ensurePanel().el : null);
     return;
   }
   if (action === 'refresh-library') {
-    await refreshLibraryCurrent();
+    await refreshLibraryCurrent({ silent: true });
     return;
   }
   if (action === 'retry-library') {
@@ -2795,12 +2867,27 @@ function changeReaderFontSize(delta) {
   if (next === r.fontSize) return;
   r.fontSize = next;
   try { localStorage.setItem('ao3-reader-font-size', String(next)); } catch (err) { /* ignore */ }
-  if (r.el) r.el.style.setProperty('--reader-font-size', `${next}px`);
+  if (r.el) {
+    r.el.style.setProperty('--reader-font-size', `${next}px`);
+    requestAnimationFrame(() => {
+      if (state.view === 'read' && state.reader.data) {
+        measureReaderLayout();
+        updateReaderProgressBar();
+      }
+    });
+  }
+}
+
+function measureReaderLayout() {
+  const r = state.reader;
+  if (state.view !== 'read' || !r.data) return 0;
+  r.scrollMax = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+  return r.scrollMax;
 }
 
 function currentReaderScrollPercent() {
-  const doc = document.documentElement;
-  const max = Math.max(1, doc.scrollHeight - window.innerHeight);
+  const r = state.reader;
+  const max = Math.max(1, r.scrollMax || measureReaderLayout());
   return Math.max(0, Math.min(100, (window.scrollY / max) * 100));
 }
 
@@ -2822,6 +2909,7 @@ async function persistReaderProgress({ keepalive = false } = {}) {
   const payload = readerProgressPayload();
   if (!payload || r.workId == null) return null;
   r.savedProgress = payload;
+  state.library.dirty = true;
   const url = `/api/library/works/${r.workId}/progress`;
   try {
     if (keepalive) {
@@ -2846,11 +2934,23 @@ function updateReaderProgressBar() {
   if (!data || !r.el) return;
   const total = Math.max(1, (data.chapters || []).length);
   const scroll = currentReaderScrollPercent();
-  const overall = ((r.chapterIndex + scroll / 100) / total) * 100;
-  const bar = r.el.querySelector('[data-reader-progress]');
-  if (bar) bar.style.width = `${Math.max(0, Math.min(100, overall))}%`;
-  const page = r.el.querySelector('[data-reader-page]');
-  if (page) page.textContent = `Chapter ${r.chapterIndex + 1} of ${total} · ${Math.round(scroll)}%`;
+  const overall = Math.max(0, Math.min(100, ((r.chapterIndex + scroll / 100) / total) * 100));
+  const bar = r.progressBar || (r.progressBar = r.el.querySelector('[data-reader-progress]'));
+  if (bar) {
+    const scale = (overall / 100).toFixed(4);
+    if (r.lastProgressScale !== scale) {
+      bar.style.transform = `scaleX(${scale})`;
+      r.lastProgressScale = scale;
+    }
+  }
+  const page = r.pageLabel || (r.pageLabel = r.el.querySelector('[data-reader-page]'));
+  if (page) {
+    const text = `Chapter ${r.chapterIndex + 1} of ${total} · ${Math.round(scroll)}%`;
+    if (r.lastProgressText !== text) {
+      page.textContent = text;
+      r.lastProgressText = text;
+    }
+  }
 }
 
 function readerTocHtml(data) {
@@ -2910,13 +3010,25 @@ function renderReaderChapter({ restorePercent = null } = {}) {
   r.restoring = true;
   const applyScroll = () => {
     if (r.renderToken !== token) return;
+    const max = measureReaderLayout();
     if (targetPercent > 0) {
-      const max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
       window.scrollTo(0, Math.round(max * targetPercent / 100));
     } else {
       window.scrollTo(0, 0);
     }
   };
+  if (r.resizeObserver) {
+    r.resizeObserver.disconnect();
+    r.resizeObserver = null;
+  }
+  if (typeof ResizeObserver !== 'undefined') {
+    r.resizeObserver = new ResizeObserver(() => {
+      if (state.view !== 'read' || r.data !== data || r.el !== wrap) return;
+      measureReaderLayout();
+      updateReaderProgressBar();
+    });
+    r.resizeObserver.observe(paper);
+  }
   window.scrollTo(0, 0);
   requestAnimationFrame(() => {
     applyScroll();
@@ -3020,6 +3132,7 @@ function onReaderClick(event) {
 }
 
 function buildReaderDom(wrap, data) {
+  const r = state.reader;
   const authors = (data.authors || []).map(esc).join(', ') || 'Anonymous';
   wrap.innerHTML = `
     <div class="reader-topbar card">
@@ -3046,6 +3159,10 @@ function buildReaderDom(wrap, data) {
         </div>
       </div>
     </div>`;
+  r.progressBar = wrap.querySelector('[data-reader-progress]');
+  r.pageLabel = wrap.querySelector('[data-reader-page]');
+  r.lastProgressScale = null;
+  r.lastProgressText = null;
   wrap.addEventListener('click', onReaderClick);
 }
 
@@ -3059,6 +3176,15 @@ function renderReaderView(root, workId) {
   r.restoring = false;
   r.pendingAnchor = null;
   r.saveTimer = null;
+  r.scrollMax = 0;
+  r.progressBar = null;
+  r.pageLabel = null;
+  r.lastProgressScale = null;
+  r.lastProgressText = null;
+  if (r.resizeObserver) {
+    r.resizeObserver.disconnect();
+    r.resizeObserver = null;
+  }
   const wrap = document.createElement('div');
   wrap.className = 'view-inner reader-view';
   wrap.style.setProperty('--reader-font-size', `${r.fontSize}px`);
@@ -3102,6 +3228,7 @@ function renderReaderView(root, workId) {
 const JOB_STATUS_LABELS = {
   queued: 'Queued',
   running: 'Running',
+  paused: 'Paused',
   completed: 'Completed',
   partial: 'Completed with errors',
   failed: 'Failed',
@@ -3121,6 +3248,7 @@ function jobStatusBadge(status) {
   const cls = {
     queued: 'badge-neutral',
     running: 'badge-info',
+    paused: 'badge-warning',
     completed: 'badge-success',
     partial: 'badge-warning',
     failed: 'badge-danger',
@@ -3129,6 +3257,25 @@ function jobStatusBadge(status) {
     skipped: 'badge-info',
   }[status] || 'badge-neutral';
   return `<span class="badge ${cls}">${esc(JOB_STATUS_LABELS[status] || status)}</span>`;
+}
+
+function updateQueueToolbar() {
+  const pauseBtn = document.getElementById('queue-pause-all-btn');
+  const resumeBtn = document.getElementById('queue-resume-all-btn');
+  const banner = document.getElementById('queue-paused-banner');
+  if (!pauseBtn && !resumeBtn && !banner) return;
+  const jobs = state.jobs || [];
+  const pausable = jobs.filter((job) => (
+    !job.cancel_requested && (
+      job.status === 'queued' || (job.status === 'running' && !job.pause_requested)
+    )
+  )).length;
+  const resumable = jobs.filter((job) => (
+    job.status === 'paused' || (job.status === 'running' && job.pause_requested)
+  )).length;
+  if (pauseBtn) pauseBtn.disabled = state.queuePaused && pausable === 0;
+  if (resumeBtn) resumeBtn.disabled = !state.queuePaused && resumable === 0;
+  if (banner) banner.hidden = !state.queuePaused;
 }
 
 function renderQueueView(root) {
@@ -3140,11 +3287,40 @@ function renderQueueView(root) {
           <p class="page-subtitle">Background downloads and library updates. Jobs keep running while you browse other views.</p>
         </div>
         <div class="page-actions">
+          <button type="button" class="btn" id="queue-pause-all-btn">Pause all</button>
+          <button type="button" class="btn" id="queue-resume-all-btn">Resume all</button>
           <button type="button" class="btn" id="queue-clear-btn">${ICONS.trash} Clear finished</button>
         </div>
       </div>
+      <div id="queue-paused-banner" class="queue-paused-banner" hidden>
+        <strong>Queue paused.</strong> Running jobs stop after their current work and new jobs wait until you resume.
+      </div>
       <div id="queue-jobs" aria-live="polite"></div>
     </div>`;
+  root.querySelector('#queue-pause-all-btn').addEventListener('click', async (event) => {
+    event.currentTarget.disabled = true;
+    try {
+      await api('/api/jobs/pause', { method: 'POST' });
+      toast('All jobs paused.', 'success');
+      await refreshJobs(false);
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      updateQueueToolbar();
+    }
+  });
+  root.querySelector('#queue-resume-all-btn').addEventListener('click', async (event) => {
+    event.currentTarget.disabled = true;
+    try {
+      await api('/api/jobs/resume', { method: 'POST' });
+      toast('All jobs resumed.', 'success');
+      await refreshJobs(false);
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      updateQueueToolbar();
+    }
+  });
   root.querySelector('#queue-clear-btn').addEventListener('click', async () => {
     const ok = await confirmDialog({
       title: 'Clear finished jobs?',
@@ -3162,6 +3338,7 @@ function renderQueueView(root) {
     }
   });
   renderQueueList();
+  updateQueueToolbar();
   refreshJobs(false);
 }
 
@@ -3261,7 +3438,25 @@ function queueJobHtml(job) {
       <div class="job-items">${body}</div>
     </details>`;
   }
-  const canCancel = (job.status === 'queued' || job.status === 'running') && !job.cancel_requested;
+  const canCancel = isPendingJob(job) && !job.cancel_requested;
+  const canPause = !job.cancel_requested && (
+    job.status === 'queued' || (job.status === 'running' && !job.pause_requested)
+  );
+  const canResume = !job.cancel_requested && (
+    job.status === 'paused' || (job.status === 'running' && job.pause_requested)
+  );
+  let moveButtons = '';
+  if (job.status === 'queued' || job.status === 'paused') {
+    const movable = (state.jobs || []).filter((entry) => (
+      entry.status === 'queued' || entry.status === 'paused'
+    ));
+    const index = movable.findIndex((entry) => entry.id === job.id);
+    const upDisabled = index <= 0;
+    const downDisabled = index < 0 || index >= movable.length - 1;
+    moveButtons = `
+          <button type="button" class="btn btn-sm" data-action="move-job" data-direction="up" data-job-id="${job.id}" ${upDisabled ? 'disabled' : ''} title="Move up" aria-label="Move job #${job.id} up">↑</button>
+          <button type="button" class="btn btn-sm" data-action="move-job" data-direction="down" data-job-id="${job.id}" ${downDisabled ? 'disabled' : ''} title="Move down" aria-label="Move job #${job.id} down">↓</button>`;
+  }
   return `<article class="job-card" data-job-id="${job.id}">
     <div class="job-head">
       <div>
@@ -3269,8 +3464,12 @@ function queueJobHtml(job) {
         <div class="job-meta">Job #${job.id} · created ${fmtDateTimeShort(job.created_at)} · updated ${fmtDateTimeShort(job.updated_at)}</div>
       </div>
       <div class="job-actions">
+        ${moveButtons}
+        ${canResume ? `<button type="button" class="btn btn-sm" data-action="resume-job" data-job-id="${job.id}">Resume</button>` : ''}
+        ${canPause ? `<button type="button" class="btn btn-sm" data-action="pause-job" data-job-id="${job.id}">Pause</button>` : ''}
         ${canCancel ? `<button type="button" class="btn btn-sm btn-danger" data-action="cancel-job" data-job-id="${job.id}">Cancel</button>` : ''}
-        ${job.cancel_requested && isActiveJob(job) ? '<span class="badge badge-warning">Cancelling…</span>' : ''}
+        ${job.cancel_requested && isPendingJob(job) ? '<span class="badge badge-warning">Cancelling…</span>' : ''}
+        ${job.status === 'running' && job.pause_requested && !job.cancel_requested ? '<span class="badge badge-warning">Pausing…</span>' : ''}
       </div>
     </div>
     <div class="progress"><div class="progress-bar ${barClass}" style="width:${progress.percent}%"></div></div>
@@ -3287,7 +3486,8 @@ function queueRenderSignature() {
   const jobs = state.jobs || [];
   const jobSig = jobs.map((j) => [
     j.id, j.kind, j.status, j.total, j.completed, j.failed,
-    j.message || '', j.error || '', j.cancel_requested ? 1 : 0, j.updated_at,
+    j.message || '', j.error || '', j.cancel_requested ? 1 : 0,
+    j.pause_requested ? 1 : 0, j.sort_order || 0, j.updated_at,
   ].join(':')).join('|');
   const expandedIds = Object.keys(state.queueOpen).filter((id) => state.queueOpen[id]).sort();
   const detailSig = expandedIds.map((id) => {
@@ -3345,6 +3545,35 @@ function renderQueueList() {
       }
     });
   });
+  container.querySelectorAll('[data-action="pause-job"], [data-action="resume-job"]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      const action = btn.dataset.action === 'pause-job' ? 'pause' : 'resume';
+      try {
+        await api(`/api/jobs/${btn.dataset.jobId}/${action}`, { method: 'POST' });
+        toast(action === 'pause' ? 'Job pause requested.' : 'Job resumed.', 'success');
+        await refreshJobs(false);
+      } catch (err) {
+        toast(err.message, 'error');
+        btn.disabled = false;
+      }
+    });
+  });
+  container.querySelectorAll('[data-action="move-job"]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        await api(`/api/jobs/${btn.dataset.jobId}/move`, {
+          method: 'POST',
+          body: { direction: btn.dataset.direction },
+        });
+        await refreshJobs(false);
+      } catch (err) {
+        toast(err.message, 'error');
+        btn.disabled = false;
+      }
+    });
+  });
 }
 
 function jobSummaryMessage(job) {
@@ -3365,6 +3594,26 @@ function jobSummaryMessage(job) {
   return `${label} finished.`;
 }
 
+let jobsPollTimer = null;
+
+function clearJobsPoll() {
+  if (jobsPollTimer) {
+    window.clearTimeout(jobsPollTimer);
+    jobsPollTimer = null;
+  }
+}
+
+function scheduleJobsPoll() {
+  clearJobsPoll();
+  if (document.hidden) return;
+  const pending = (state.jobs || []).some(isPendingJob);
+  jobsPollTimer = window.setTimeout(async () => {
+    jobsPollTimer = null;
+    await refreshJobs(true);
+    if (!jobsPollTimer) scheduleJobsPoll();
+  }, pending ? 4000 : 15000);
+}
+
 async function refreshJobs(notify = true) {
   if (document.hidden && notify) return;
   let data;
@@ -3374,11 +3623,12 @@ async function refreshJobs(notify = true) {
     return;
   }
   const jobs = data.jobs || [];
+  state.queuePaused = Boolean(data.paused);
   const oldStatuses = state.jobStatuses || {};
   let libraryNeedsRefresh = false;
   for (const job of jobs) {
     const old = oldStatuses[job.id];
-    const wasActive = old === 'queued' || old === 'running';
+    const wasActive = old === 'queued' || old === 'running' || old === 'paused';
     const nowFinished = ['completed', 'partial', 'failed', 'cancelled'].includes(job.status);
     if (notify && wasActive && nowFinished) {
       const type = job.status === 'completed'
@@ -3402,6 +3652,7 @@ async function refreshJobs(notify = true) {
   state.jobs = jobs;
   updateChrome();
   if (state.view === 'queue') {
+    updateQueueToolbar();
     await Promise.all(jobs.map(async (job) => {
       if (!state.queueOpen[job.id]) return;
       const key = String(job.id);
@@ -3415,7 +3666,11 @@ async function refreshJobs(notify = true) {
       renderQueueList();
     }
   }
-  if (libraryNeedsRefresh && state.view === 'library') refreshLibraryCurrent();
+  if (libraryNeedsRefresh) {
+    state.library.dirty = true;
+    if (state.view === 'library') refreshLibraryCurrent({ silent: true });
+  }
+  scheduleJobsPoll();
 }
 
 /* ------------------------------------------------------------------------- *
@@ -3768,14 +4023,37 @@ function bindStaticEvents() {
     }
   });
   window.addEventListener('hashchange', handleRoute);
+  if (typeof window.matchMedia === 'function') {
+    const filterMql = window.matchMedia('(max-width: 920px)');
+    const onFilterLayoutChange = (event) => {
+      if (!event.matches) ensureFilterPanelForLayout();
+    };
+    if (filterMql.addEventListener) filterMql.addEventListener('change', onFilterLayoutChange);
+    else if (filterMql.addListener) filterMql.addListener(onFilterLayoutChange);
+  }
   window.addEventListener('scroll', () => {
     if (state.view !== 'read' || !state.reader.data) return;
-    updateReaderProgressBar();
+    if (!state.reader.scrollRaf) {
+      state.reader.scrollRaf = requestAnimationFrame(() => {
+        state.reader.scrollRaf = 0;
+        if (state.view === 'read' && state.reader.data) updateReaderProgressBar();
+      });
+    }
     if (state.reader.restoring || state.reader.saveTimer) return;
     state.reader.saveTimer = window.setTimeout(() => {
       state.reader.saveTimer = null;
       if (state.view === 'read' && state.reader.data) persistReaderProgress();
     }, 700);
+  }, { passive: true });
+  window.addEventListener('resize', () => {
+    if (state.view !== 'read' || !state.reader.data) return;
+    if (state.reader.resizeRaf) return;
+    state.reader.resizeRaf = requestAnimationFrame(() => {
+      state.reader.resizeRaf = 0;
+      if (state.view !== 'read' || !state.reader.data) return;
+      measureReaderLayout();
+      updateReaderProgressBar();
+    });
   }, { passive: true });
   window.addEventListener('pagehide', () => {
     if (state.view === 'read' && state.reader.data) persistReaderProgress({ keepalive: true });
@@ -3811,12 +4089,18 @@ async function init() {
     return;
   }
   state.reader.fontSize = loadStoredReaderFontSize();
+  if ('scrollRestoration' in window.history) window.history.scrollRestoration = 'manual';
   handleRoute();
   updateChrome();
   refreshJobs(false);
-  window.setInterval(() => refreshJobs(true), 4000);
+  scheduleJobsPoll();
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) refreshJobs(true);
+    if (document.hidden) {
+      clearJobsPoll();
+    } else {
+      refreshJobs(true);
+      scheduleJobsPoll();
+    }
   });
 }
 

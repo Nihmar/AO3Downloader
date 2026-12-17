@@ -1,0 +1,1694 @@
+// GENERATED CODE - DO NOT MODIFY BY HAND
+
+part of 'app_database.dart';
+
+// ignore_for_file: type=lint
+class $CachedResponsesTable extends CachedResponses
+    with TableInfo<$CachedResponsesTable, CachedResponse> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $CachedResponsesTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _cacheKeyMeta = const VerificationMeta(
+    'cacheKey',
+  );
+  @override
+  late final GeneratedColumn<String> cacheKey = GeneratedColumn<String>(
+    'cache_key',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _bodyJsonMeta = const VerificationMeta(
+    'bodyJson',
+  );
+  @override
+  late final GeneratedColumn<String> bodyJson = GeneratedColumn<String>(
+    'body_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _fetchedAtMeta = const VerificationMeta(
+    'fetchedAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> fetchedAt = GeneratedColumn<DateTime>(
+    'fetched_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [cacheKey, bodyJson, fetchedAt];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'cached_responses';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<CachedResponse> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('cache_key')) {
+      context.handle(
+        _cacheKeyMeta,
+        cacheKey.isAcceptableOrUnknown(data['cache_key']!, _cacheKeyMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_cacheKeyMeta);
+    }
+    if (data.containsKey('body_json')) {
+      context.handle(
+        _bodyJsonMeta,
+        bodyJson.isAcceptableOrUnknown(data['body_json']!, _bodyJsonMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_bodyJsonMeta);
+    }
+    if (data.containsKey('fetched_at')) {
+      context.handle(
+        _fetchedAtMeta,
+        fetchedAt.isAcceptableOrUnknown(data['fetched_at']!, _fetchedAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_fetchedAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {cacheKey};
+  @override
+  CachedResponse map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return CachedResponse(
+      cacheKey: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}cache_key'],
+      )!,
+      bodyJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}body_json'],
+      )!,
+      fetchedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}fetched_at'],
+      )!,
+    );
+  }
+
+  @override
+  $CachedResponsesTable createAlias(String alias) {
+    return $CachedResponsesTable(attachedDatabase, alias);
+  }
+}
+
+class CachedResponse extends DataClass implements Insertable<CachedResponse> {
+  final String cacheKey;
+  final String bodyJson;
+  final DateTime fetchedAt;
+  const CachedResponse({
+    required this.cacheKey,
+    required this.bodyJson,
+    required this.fetchedAt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['cache_key'] = Variable<String>(cacheKey);
+    map['body_json'] = Variable<String>(bodyJson);
+    map['fetched_at'] = Variable<DateTime>(fetchedAt);
+    return map;
+  }
+
+  CachedResponsesCompanion toCompanion(bool nullToAbsent) {
+    return CachedResponsesCompanion(
+      cacheKey: Value(cacheKey),
+      bodyJson: Value(bodyJson),
+      fetchedAt: Value(fetchedAt),
+    );
+  }
+
+  factory CachedResponse.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return CachedResponse(
+      cacheKey: serializer.fromJson<String>(json['cacheKey']),
+      bodyJson: serializer.fromJson<String>(json['bodyJson']),
+      fetchedAt: serializer.fromJson<DateTime>(json['fetchedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'cacheKey': serializer.toJson<String>(cacheKey),
+      'bodyJson': serializer.toJson<String>(bodyJson),
+      'fetchedAt': serializer.toJson<DateTime>(fetchedAt),
+    };
+  }
+
+  CachedResponse copyWith({
+    String? cacheKey,
+    String? bodyJson,
+    DateTime? fetchedAt,
+  }) => CachedResponse(
+    cacheKey: cacheKey ?? this.cacheKey,
+    bodyJson: bodyJson ?? this.bodyJson,
+    fetchedAt: fetchedAt ?? this.fetchedAt,
+  );
+  CachedResponse copyWithCompanion(CachedResponsesCompanion data) {
+    return CachedResponse(
+      cacheKey: data.cacheKey.present ? data.cacheKey.value : this.cacheKey,
+      bodyJson: data.bodyJson.present ? data.bodyJson.value : this.bodyJson,
+      fetchedAt: data.fetchedAt.present ? data.fetchedAt.value : this.fetchedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('CachedResponse(')
+          ..write('cacheKey: $cacheKey, ')
+          ..write('bodyJson: $bodyJson, ')
+          ..write('fetchedAt: $fetchedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(cacheKey, bodyJson, fetchedAt);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is CachedResponse &&
+          other.cacheKey == this.cacheKey &&
+          other.bodyJson == this.bodyJson &&
+          other.fetchedAt == this.fetchedAt);
+}
+
+class CachedResponsesCompanion extends UpdateCompanion<CachedResponse> {
+  final Value<String> cacheKey;
+  final Value<String> bodyJson;
+  final Value<DateTime> fetchedAt;
+  final Value<int> rowid;
+  const CachedResponsesCompanion({
+    this.cacheKey = const Value.absent(),
+    this.bodyJson = const Value.absent(),
+    this.fetchedAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  CachedResponsesCompanion.insert({
+    required String cacheKey,
+    required String bodyJson,
+    required DateTime fetchedAt,
+    this.rowid = const Value.absent(),
+  }) : cacheKey = Value(cacheKey),
+       bodyJson = Value(bodyJson),
+       fetchedAt = Value(fetchedAt);
+  static Insertable<CachedResponse> custom({
+    Expression<String>? cacheKey,
+    Expression<String>? bodyJson,
+    Expression<DateTime>? fetchedAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (cacheKey != null) 'cache_key': cacheKey,
+      if (bodyJson != null) 'body_json': bodyJson,
+      if (fetchedAt != null) 'fetched_at': fetchedAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  CachedResponsesCompanion copyWith({
+    Value<String>? cacheKey,
+    Value<String>? bodyJson,
+    Value<DateTime>? fetchedAt,
+    Value<int>? rowid,
+  }) {
+    return CachedResponsesCompanion(
+      cacheKey: cacheKey ?? this.cacheKey,
+      bodyJson: bodyJson ?? this.bodyJson,
+      fetchedAt: fetchedAt ?? this.fetchedAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (cacheKey.present) {
+      map['cache_key'] = Variable<String>(cacheKey.value);
+    }
+    if (bodyJson.present) {
+      map['body_json'] = Variable<String>(bodyJson.value);
+    }
+    if (fetchedAt.present) {
+      map['fetched_at'] = Variable<DateTime>(fetchedAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('CachedResponsesCompanion(')
+          ..write('cacheKey: $cacheKey, ')
+          ..write('bodyJson: $bodyJson, ')
+          ..write('fetchedAt: $fetchedAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $LibraryWorksCacheTable extends LibraryWorksCache
+    with TableInfo<$LibraryWorksCacheTable, LibraryWorksCacheData> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $LibraryWorksCacheTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _serverUrlMeta = const VerificationMeta(
+    'serverUrl',
+  );
+  @override
+  late final GeneratedColumn<String> serverUrl = GeneratedColumn<String>(
+    'server_url',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _workIdMeta = const VerificationMeta('workId');
+  @override
+  late final GeneratedColumn<int> workId = GeneratedColumn<int>(
+    'work_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _payloadJsonMeta = const VerificationMeta(
+    'payloadJson',
+  );
+  @override
+  late final GeneratedColumn<String> payloadJson = GeneratedColumn<String>(
+    'payload_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _updatedAtMeta = const VerificationMeta(
+    'updatedAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> updatedAt = GeneratedColumn<DateTime>(
+    'updated_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    serverUrl,
+    workId,
+    payloadJson,
+    updatedAt,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'library_works_cache';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<LibraryWorksCacheData> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('server_url')) {
+      context.handle(
+        _serverUrlMeta,
+        serverUrl.isAcceptableOrUnknown(data['server_url']!, _serverUrlMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_serverUrlMeta);
+    }
+    if (data.containsKey('work_id')) {
+      context.handle(
+        _workIdMeta,
+        workId.isAcceptableOrUnknown(data['work_id']!, _workIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_workIdMeta);
+    }
+    if (data.containsKey('payload_json')) {
+      context.handle(
+        _payloadJsonMeta,
+        payloadJson.isAcceptableOrUnknown(
+          data['payload_json']!,
+          _payloadJsonMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_payloadJsonMeta);
+    }
+    if (data.containsKey('updated_at')) {
+      context.handle(
+        _updatedAtMeta,
+        updatedAt.isAcceptableOrUnknown(data['updated_at']!, _updatedAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_updatedAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {serverUrl, workId};
+  @override
+  LibraryWorksCacheData map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return LibraryWorksCacheData(
+      serverUrl: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}server_url'],
+      )!,
+      workId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}work_id'],
+      )!,
+      payloadJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}payload_json'],
+      )!,
+      updatedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}updated_at'],
+      )!,
+    );
+  }
+
+  @override
+  $LibraryWorksCacheTable createAlias(String alias) {
+    return $LibraryWorksCacheTable(attachedDatabase, alias);
+  }
+}
+
+class LibraryWorksCacheData extends DataClass
+    implements Insertable<LibraryWorksCacheData> {
+  final String serverUrl;
+  final int workId;
+  final String payloadJson;
+  final DateTime updatedAt;
+  const LibraryWorksCacheData({
+    required this.serverUrl,
+    required this.workId,
+    required this.payloadJson,
+    required this.updatedAt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['server_url'] = Variable<String>(serverUrl);
+    map['work_id'] = Variable<int>(workId);
+    map['payload_json'] = Variable<String>(payloadJson);
+    map['updated_at'] = Variable<DateTime>(updatedAt);
+    return map;
+  }
+
+  LibraryWorksCacheCompanion toCompanion(bool nullToAbsent) {
+    return LibraryWorksCacheCompanion(
+      serverUrl: Value(serverUrl),
+      workId: Value(workId),
+      payloadJson: Value(payloadJson),
+      updatedAt: Value(updatedAt),
+    );
+  }
+
+  factory LibraryWorksCacheData.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return LibraryWorksCacheData(
+      serverUrl: serializer.fromJson<String>(json['serverUrl']),
+      workId: serializer.fromJson<int>(json['workId']),
+      payloadJson: serializer.fromJson<String>(json['payloadJson']),
+      updatedAt: serializer.fromJson<DateTime>(json['updatedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'serverUrl': serializer.toJson<String>(serverUrl),
+      'workId': serializer.toJson<int>(workId),
+      'payloadJson': serializer.toJson<String>(payloadJson),
+      'updatedAt': serializer.toJson<DateTime>(updatedAt),
+    };
+  }
+
+  LibraryWorksCacheData copyWith({
+    String? serverUrl,
+    int? workId,
+    String? payloadJson,
+    DateTime? updatedAt,
+  }) => LibraryWorksCacheData(
+    serverUrl: serverUrl ?? this.serverUrl,
+    workId: workId ?? this.workId,
+    payloadJson: payloadJson ?? this.payloadJson,
+    updatedAt: updatedAt ?? this.updatedAt,
+  );
+  LibraryWorksCacheData copyWithCompanion(LibraryWorksCacheCompanion data) {
+    return LibraryWorksCacheData(
+      serverUrl: data.serverUrl.present ? data.serverUrl.value : this.serverUrl,
+      workId: data.workId.present ? data.workId.value : this.workId,
+      payloadJson: data.payloadJson.present
+          ? data.payloadJson.value
+          : this.payloadJson,
+      updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('LibraryWorksCacheData(')
+          ..write('serverUrl: $serverUrl, ')
+          ..write('workId: $workId, ')
+          ..write('payloadJson: $payloadJson, ')
+          ..write('updatedAt: $updatedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(serverUrl, workId, payloadJson, updatedAt);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is LibraryWorksCacheData &&
+          other.serverUrl == this.serverUrl &&
+          other.workId == this.workId &&
+          other.payloadJson == this.payloadJson &&
+          other.updatedAt == this.updatedAt);
+}
+
+class LibraryWorksCacheCompanion
+    extends UpdateCompanion<LibraryWorksCacheData> {
+  final Value<String> serverUrl;
+  final Value<int> workId;
+  final Value<String> payloadJson;
+  final Value<DateTime> updatedAt;
+  final Value<int> rowid;
+  const LibraryWorksCacheCompanion({
+    this.serverUrl = const Value.absent(),
+    this.workId = const Value.absent(),
+    this.payloadJson = const Value.absent(),
+    this.updatedAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  LibraryWorksCacheCompanion.insert({
+    required String serverUrl,
+    required int workId,
+    required String payloadJson,
+    required DateTime updatedAt,
+    this.rowid = const Value.absent(),
+  }) : serverUrl = Value(serverUrl),
+       workId = Value(workId),
+       payloadJson = Value(payloadJson),
+       updatedAt = Value(updatedAt);
+  static Insertable<LibraryWorksCacheData> custom({
+    Expression<String>? serverUrl,
+    Expression<int>? workId,
+    Expression<String>? payloadJson,
+    Expression<DateTime>? updatedAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (serverUrl != null) 'server_url': serverUrl,
+      if (workId != null) 'work_id': workId,
+      if (payloadJson != null) 'payload_json': payloadJson,
+      if (updatedAt != null) 'updated_at': updatedAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  LibraryWorksCacheCompanion copyWith({
+    Value<String>? serverUrl,
+    Value<int>? workId,
+    Value<String>? payloadJson,
+    Value<DateTime>? updatedAt,
+    Value<int>? rowid,
+  }) {
+    return LibraryWorksCacheCompanion(
+      serverUrl: serverUrl ?? this.serverUrl,
+      workId: workId ?? this.workId,
+      payloadJson: payloadJson ?? this.payloadJson,
+      updatedAt: updatedAt ?? this.updatedAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (serverUrl.present) {
+      map['server_url'] = Variable<String>(serverUrl.value);
+    }
+    if (workId.present) {
+      map['work_id'] = Variable<int>(workId.value);
+    }
+    if (payloadJson.present) {
+      map['payload_json'] = Variable<String>(payloadJson.value);
+    }
+    if (updatedAt.present) {
+      map['updated_at'] = Variable<DateTime>(updatedAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('LibraryWorksCacheCompanion(')
+          ..write('serverUrl: $serverUrl, ')
+          ..write('workId: $workId, ')
+          ..write('payloadJson: $payloadJson, ')
+          ..write('updatedAt: $updatedAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $PendingProgressTable extends PendingProgress
+    with TableInfo<$PendingProgressTable, PendingProgressData> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $PendingProgressTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _serverUrlMeta = const VerificationMeta(
+    'serverUrl',
+  );
+  @override
+  late final GeneratedColumn<String> serverUrl = GeneratedColumn<String>(
+    'server_url',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _workIdMeta = const VerificationMeta('workId');
+  @override
+  late final GeneratedColumn<int> workId = GeneratedColumn<int>(
+    'work_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _chapterIndexMeta = const VerificationMeta(
+    'chapterIndex',
+  );
+  @override
+  late final GeneratedColumn<int> chapterIndex = GeneratedColumn<int>(
+    'chapter_index',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _scrollPercentMeta = const VerificationMeta(
+    'scrollPercent',
+  );
+  @override
+  late final GeneratedColumn<double> scrollPercent = GeneratedColumn<double>(
+    'scroll_percent',
+    aliasedName,
+    false,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _chapterTitleMeta = const VerificationMeta(
+    'chapterTitle',
+  );
+  @override
+  late final GeneratedColumn<String> chapterTitle = GeneratedColumn<String>(
+    'chapter_title',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _updatedAtMeta = const VerificationMeta(
+    'updatedAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> updatedAt = GeneratedColumn<DateTime>(
+    'updated_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    serverUrl,
+    workId,
+    chapterIndex,
+    scrollPercent,
+    chapterTitle,
+    updatedAt,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'pending_progress';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<PendingProgressData> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('server_url')) {
+      context.handle(
+        _serverUrlMeta,
+        serverUrl.isAcceptableOrUnknown(data['server_url']!, _serverUrlMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_serverUrlMeta);
+    }
+    if (data.containsKey('work_id')) {
+      context.handle(
+        _workIdMeta,
+        workId.isAcceptableOrUnknown(data['work_id']!, _workIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_workIdMeta);
+    }
+    if (data.containsKey('chapter_index')) {
+      context.handle(
+        _chapterIndexMeta,
+        chapterIndex.isAcceptableOrUnknown(
+          data['chapter_index']!,
+          _chapterIndexMeta,
+        ),
+      );
+    }
+    if (data.containsKey('scroll_percent')) {
+      context.handle(
+        _scrollPercentMeta,
+        scrollPercent.isAcceptableOrUnknown(
+          data['scroll_percent']!,
+          _scrollPercentMeta,
+        ),
+      );
+    }
+    if (data.containsKey('chapter_title')) {
+      context.handle(
+        _chapterTitleMeta,
+        chapterTitle.isAcceptableOrUnknown(
+          data['chapter_title']!,
+          _chapterTitleMeta,
+        ),
+      );
+    }
+    if (data.containsKey('updated_at')) {
+      context.handle(
+        _updatedAtMeta,
+        updatedAt.isAcceptableOrUnknown(data['updated_at']!, _updatedAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_updatedAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {serverUrl, workId};
+  @override
+  PendingProgressData map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return PendingProgressData(
+      serverUrl: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}server_url'],
+      )!,
+      workId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}work_id'],
+      )!,
+      chapterIndex: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}chapter_index'],
+      )!,
+      scrollPercent: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}scroll_percent'],
+      )!,
+      chapterTitle: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}chapter_title'],
+      ),
+      updatedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}updated_at'],
+      )!,
+    );
+  }
+
+  @override
+  $PendingProgressTable createAlias(String alias) {
+    return $PendingProgressTable(attachedDatabase, alias);
+  }
+}
+
+class PendingProgressData extends DataClass
+    implements Insertable<PendingProgressData> {
+  final String serverUrl;
+  final int workId;
+  final int chapterIndex;
+  final double scrollPercent;
+  final String? chapterTitle;
+  final DateTime updatedAt;
+  const PendingProgressData({
+    required this.serverUrl,
+    required this.workId,
+    required this.chapterIndex,
+    required this.scrollPercent,
+    this.chapterTitle,
+    required this.updatedAt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['server_url'] = Variable<String>(serverUrl);
+    map['work_id'] = Variable<int>(workId);
+    map['chapter_index'] = Variable<int>(chapterIndex);
+    map['scroll_percent'] = Variable<double>(scrollPercent);
+    if (!nullToAbsent || chapterTitle != null) {
+      map['chapter_title'] = Variable<String>(chapterTitle);
+    }
+    map['updated_at'] = Variable<DateTime>(updatedAt);
+    return map;
+  }
+
+  PendingProgressCompanion toCompanion(bool nullToAbsent) {
+    return PendingProgressCompanion(
+      serverUrl: Value(serverUrl),
+      workId: Value(workId),
+      chapterIndex: Value(chapterIndex),
+      scrollPercent: Value(scrollPercent),
+      chapterTitle: chapterTitle == null && nullToAbsent
+          ? const Value.absent()
+          : Value(chapterTitle),
+      updatedAt: Value(updatedAt),
+    );
+  }
+
+  factory PendingProgressData.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return PendingProgressData(
+      serverUrl: serializer.fromJson<String>(json['serverUrl']),
+      workId: serializer.fromJson<int>(json['workId']),
+      chapterIndex: serializer.fromJson<int>(json['chapterIndex']),
+      scrollPercent: serializer.fromJson<double>(json['scrollPercent']),
+      chapterTitle: serializer.fromJson<String?>(json['chapterTitle']),
+      updatedAt: serializer.fromJson<DateTime>(json['updatedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'serverUrl': serializer.toJson<String>(serverUrl),
+      'workId': serializer.toJson<int>(workId),
+      'chapterIndex': serializer.toJson<int>(chapterIndex),
+      'scrollPercent': serializer.toJson<double>(scrollPercent),
+      'chapterTitle': serializer.toJson<String?>(chapterTitle),
+      'updatedAt': serializer.toJson<DateTime>(updatedAt),
+    };
+  }
+
+  PendingProgressData copyWith({
+    String? serverUrl,
+    int? workId,
+    int? chapterIndex,
+    double? scrollPercent,
+    Value<String?> chapterTitle = const Value.absent(),
+    DateTime? updatedAt,
+  }) => PendingProgressData(
+    serverUrl: serverUrl ?? this.serverUrl,
+    workId: workId ?? this.workId,
+    chapterIndex: chapterIndex ?? this.chapterIndex,
+    scrollPercent: scrollPercent ?? this.scrollPercent,
+    chapterTitle: chapterTitle.present ? chapterTitle.value : this.chapterTitle,
+    updatedAt: updatedAt ?? this.updatedAt,
+  );
+  PendingProgressData copyWithCompanion(PendingProgressCompanion data) {
+    return PendingProgressData(
+      serverUrl: data.serverUrl.present ? data.serverUrl.value : this.serverUrl,
+      workId: data.workId.present ? data.workId.value : this.workId,
+      chapterIndex: data.chapterIndex.present
+          ? data.chapterIndex.value
+          : this.chapterIndex,
+      scrollPercent: data.scrollPercent.present
+          ? data.scrollPercent.value
+          : this.scrollPercent,
+      chapterTitle: data.chapterTitle.present
+          ? data.chapterTitle.value
+          : this.chapterTitle,
+      updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('PendingProgressData(')
+          ..write('serverUrl: $serverUrl, ')
+          ..write('workId: $workId, ')
+          ..write('chapterIndex: $chapterIndex, ')
+          ..write('scrollPercent: $scrollPercent, ')
+          ..write('chapterTitle: $chapterTitle, ')
+          ..write('updatedAt: $updatedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    serverUrl,
+    workId,
+    chapterIndex,
+    scrollPercent,
+    chapterTitle,
+    updatedAt,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is PendingProgressData &&
+          other.serverUrl == this.serverUrl &&
+          other.workId == this.workId &&
+          other.chapterIndex == this.chapterIndex &&
+          other.scrollPercent == this.scrollPercent &&
+          other.chapterTitle == this.chapterTitle &&
+          other.updatedAt == this.updatedAt);
+}
+
+class PendingProgressCompanion extends UpdateCompanion<PendingProgressData> {
+  final Value<String> serverUrl;
+  final Value<int> workId;
+  final Value<int> chapterIndex;
+  final Value<double> scrollPercent;
+  final Value<String?> chapterTitle;
+  final Value<DateTime> updatedAt;
+  final Value<int> rowid;
+  const PendingProgressCompanion({
+    this.serverUrl = const Value.absent(),
+    this.workId = const Value.absent(),
+    this.chapterIndex = const Value.absent(),
+    this.scrollPercent = const Value.absent(),
+    this.chapterTitle = const Value.absent(),
+    this.updatedAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  PendingProgressCompanion.insert({
+    required String serverUrl,
+    required int workId,
+    this.chapterIndex = const Value.absent(),
+    this.scrollPercent = const Value.absent(),
+    this.chapterTitle = const Value.absent(),
+    required DateTime updatedAt,
+    this.rowid = const Value.absent(),
+  }) : serverUrl = Value(serverUrl),
+       workId = Value(workId),
+       updatedAt = Value(updatedAt);
+  static Insertable<PendingProgressData> custom({
+    Expression<String>? serverUrl,
+    Expression<int>? workId,
+    Expression<int>? chapterIndex,
+    Expression<double>? scrollPercent,
+    Expression<String>? chapterTitle,
+    Expression<DateTime>? updatedAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (serverUrl != null) 'server_url': serverUrl,
+      if (workId != null) 'work_id': workId,
+      if (chapterIndex != null) 'chapter_index': chapterIndex,
+      if (scrollPercent != null) 'scroll_percent': scrollPercent,
+      if (chapterTitle != null) 'chapter_title': chapterTitle,
+      if (updatedAt != null) 'updated_at': updatedAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  PendingProgressCompanion copyWith({
+    Value<String>? serverUrl,
+    Value<int>? workId,
+    Value<int>? chapterIndex,
+    Value<double>? scrollPercent,
+    Value<String?>? chapterTitle,
+    Value<DateTime>? updatedAt,
+    Value<int>? rowid,
+  }) {
+    return PendingProgressCompanion(
+      serverUrl: serverUrl ?? this.serverUrl,
+      workId: workId ?? this.workId,
+      chapterIndex: chapterIndex ?? this.chapterIndex,
+      scrollPercent: scrollPercent ?? this.scrollPercent,
+      chapterTitle: chapterTitle ?? this.chapterTitle,
+      updatedAt: updatedAt ?? this.updatedAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (serverUrl.present) {
+      map['server_url'] = Variable<String>(serverUrl.value);
+    }
+    if (workId.present) {
+      map['work_id'] = Variable<int>(workId.value);
+    }
+    if (chapterIndex.present) {
+      map['chapter_index'] = Variable<int>(chapterIndex.value);
+    }
+    if (scrollPercent.present) {
+      map['scroll_percent'] = Variable<double>(scrollPercent.value);
+    }
+    if (chapterTitle.present) {
+      map['chapter_title'] = Variable<String>(chapterTitle.value);
+    }
+    if (updatedAt.present) {
+      map['updated_at'] = Variable<DateTime>(updatedAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('PendingProgressCompanion(')
+          ..write('serverUrl: $serverUrl, ')
+          ..write('workId: $workId, ')
+          ..write('chapterIndex: $chapterIndex, ')
+          ..write('scrollPercent: $scrollPercent, ')
+          ..write('chapterTitle: $chapterTitle, ')
+          ..write('updatedAt: $updatedAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+abstract class _$AppDatabase extends GeneratedDatabase {
+  _$AppDatabase(QueryExecutor e) : super(e);
+  $AppDatabaseManager get managers => $AppDatabaseManager(this);
+  late final $CachedResponsesTable cachedResponses = $CachedResponsesTable(
+    this,
+  );
+  late final $LibraryWorksCacheTable libraryWorksCache =
+      $LibraryWorksCacheTable(this);
+  late final $PendingProgressTable pendingProgress = $PendingProgressTable(
+    this,
+  );
+  @override
+  Iterable<TableInfo<Table, Object?>> get allTables =>
+      allSchemaEntities.whereType<TableInfo<Table, Object?>>();
+  @override
+  List<DatabaseSchemaEntity> get allSchemaEntities => [
+    cachedResponses,
+    libraryWorksCache,
+    pendingProgress,
+  ];
+}
+
+typedef $$CachedResponsesTableCreateCompanionBuilder =
+    CachedResponsesCompanion Function({
+      required String cacheKey,
+      required String bodyJson,
+      required DateTime fetchedAt,
+      Value<int> rowid,
+    });
+typedef $$CachedResponsesTableUpdateCompanionBuilder =
+    CachedResponsesCompanion Function({
+      Value<String> cacheKey,
+      Value<String> bodyJson,
+      Value<DateTime> fetchedAt,
+      Value<int> rowid,
+    });
+
+class $$CachedResponsesTableFilterComposer
+    extends Composer<_$AppDatabase, $CachedResponsesTable> {
+  $$CachedResponsesTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get cacheKey => $composableBuilder(
+    column: $table.cacheKey,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get bodyJson => $composableBuilder(
+    column: $table.bodyJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get fetchedAt => $composableBuilder(
+    column: $table.fetchedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$CachedResponsesTableOrderingComposer
+    extends Composer<_$AppDatabase, $CachedResponsesTable> {
+  $$CachedResponsesTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get cacheKey => $composableBuilder(
+    column: $table.cacheKey,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get bodyJson => $composableBuilder(
+    column: $table.bodyJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get fetchedAt => $composableBuilder(
+    column: $table.fetchedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$CachedResponsesTableAnnotationComposer
+    extends Composer<_$AppDatabase, $CachedResponsesTable> {
+  $$CachedResponsesTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get cacheKey =>
+      $composableBuilder(column: $table.cacheKey, builder: (column) => column);
+
+  GeneratedColumn<String> get bodyJson =>
+      $composableBuilder(column: $table.bodyJson, builder: (column) => column);
+
+  GeneratedColumn<DateTime> get fetchedAt =>
+      $composableBuilder(column: $table.fetchedAt, builder: (column) => column);
+}
+
+class $$CachedResponsesTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $CachedResponsesTable,
+          CachedResponse,
+          $$CachedResponsesTableFilterComposer,
+          $$CachedResponsesTableOrderingComposer,
+          $$CachedResponsesTableAnnotationComposer,
+          $$CachedResponsesTableCreateCompanionBuilder,
+          $$CachedResponsesTableUpdateCompanionBuilder,
+          (
+            CachedResponse,
+            BaseReferences<
+              _$AppDatabase,
+              $CachedResponsesTable,
+              CachedResponse
+            >,
+          ),
+          CachedResponse,
+          PrefetchHooks Function()
+        > {
+  $$CachedResponsesTableTableManager(
+    _$AppDatabase db,
+    $CachedResponsesTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$CachedResponsesTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$CachedResponsesTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$CachedResponsesTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> cacheKey = const Value.absent(),
+                Value<String> bodyJson = const Value.absent(),
+                Value<DateTime> fetchedAt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => CachedResponsesCompanion(
+                cacheKey: cacheKey,
+                bodyJson: bodyJson,
+                fetchedAt: fetchedAt,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String cacheKey,
+                required String bodyJson,
+                required DateTime fetchedAt,
+                Value<int> rowid = const Value.absent(),
+              }) => CachedResponsesCompanion.insert(
+                cacheKey: cacheKey,
+                bodyJson: bodyJson,
+                fetchedAt: fetchedAt,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$CachedResponsesTable, CachedResponse>(table),
+                  BaseReferences<
+                    _$AppDatabase,
+                    $CachedResponsesTable,
+                    CachedResponse
+                  >(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$CachedResponsesTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $CachedResponsesTable,
+      CachedResponse,
+      $$CachedResponsesTableFilterComposer,
+      $$CachedResponsesTableOrderingComposer,
+      $$CachedResponsesTableAnnotationComposer,
+      $$CachedResponsesTableCreateCompanionBuilder,
+      $$CachedResponsesTableUpdateCompanionBuilder,
+      (
+        CachedResponse,
+        BaseReferences<_$AppDatabase, $CachedResponsesTable, CachedResponse>,
+      ),
+      CachedResponse,
+      PrefetchHooks Function()
+    >;
+typedef $$LibraryWorksCacheTableCreateCompanionBuilder =
+    LibraryWorksCacheCompanion Function({
+      required String serverUrl,
+      required int workId,
+      required String payloadJson,
+      required DateTime updatedAt,
+      Value<int> rowid,
+    });
+typedef $$LibraryWorksCacheTableUpdateCompanionBuilder =
+    LibraryWorksCacheCompanion Function({
+      Value<String> serverUrl,
+      Value<int> workId,
+      Value<String> payloadJson,
+      Value<DateTime> updatedAt,
+      Value<int> rowid,
+    });
+
+class $$LibraryWorksCacheTableFilterComposer
+    extends Composer<_$AppDatabase, $LibraryWorksCacheTable> {
+  $$LibraryWorksCacheTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get serverUrl => $composableBuilder(
+    column: $table.serverUrl,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get workId => $composableBuilder(
+    column: $table.workId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get payloadJson => $composableBuilder(
+    column: $table.payloadJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$LibraryWorksCacheTableOrderingComposer
+    extends Composer<_$AppDatabase, $LibraryWorksCacheTable> {
+  $$LibraryWorksCacheTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get serverUrl => $composableBuilder(
+    column: $table.serverUrl,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get workId => $composableBuilder(
+    column: $table.workId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get payloadJson => $composableBuilder(
+    column: $table.payloadJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$LibraryWorksCacheTableAnnotationComposer
+    extends Composer<_$AppDatabase, $LibraryWorksCacheTable> {
+  $$LibraryWorksCacheTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get serverUrl =>
+      $composableBuilder(column: $table.serverUrl, builder: (column) => column);
+
+  GeneratedColumn<int> get workId =>
+      $composableBuilder(column: $table.workId, builder: (column) => column);
+
+  GeneratedColumn<String> get payloadJson => $composableBuilder(
+    column: $table.payloadJson,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<DateTime> get updatedAt =>
+      $composableBuilder(column: $table.updatedAt, builder: (column) => column);
+}
+
+class $$LibraryWorksCacheTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $LibraryWorksCacheTable,
+          LibraryWorksCacheData,
+          $$LibraryWorksCacheTableFilterComposer,
+          $$LibraryWorksCacheTableOrderingComposer,
+          $$LibraryWorksCacheTableAnnotationComposer,
+          $$LibraryWorksCacheTableCreateCompanionBuilder,
+          $$LibraryWorksCacheTableUpdateCompanionBuilder,
+          (
+            LibraryWorksCacheData,
+            BaseReferences<
+              _$AppDatabase,
+              $LibraryWorksCacheTable,
+              LibraryWorksCacheData
+            >,
+          ),
+          LibraryWorksCacheData,
+          PrefetchHooks Function()
+        > {
+  $$LibraryWorksCacheTableTableManager(
+    _$AppDatabase db,
+    $LibraryWorksCacheTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$LibraryWorksCacheTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$LibraryWorksCacheTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$LibraryWorksCacheTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<String> serverUrl = const Value.absent(),
+                Value<int> workId = const Value.absent(),
+                Value<String> payloadJson = const Value.absent(),
+                Value<DateTime> updatedAt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => LibraryWorksCacheCompanion(
+                serverUrl: serverUrl,
+                workId: workId,
+                payloadJson: payloadJson,
+                updatedAt: updatedAt,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String serverUrl,
+                required int workId,
+                required String payloadJson,
+                required DateTime updatedAt,
+                Value<int> rowid = const Value.absent(),
+              }) => LibraryWorksCacheCompanion.insert(
+                serverUrl: serverUrl,
+                workId: workId,
+                payloadJson: payloadJson,
+                updatedAt: updatedAt,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$LibraryWorksCacheTable, LibraryWorksCacheData>(
+                    table,
+                  ),
+                  BaseReferences<
+                    _$AppDatabase,
+                    $LibraryWorksCacheTable,
+                    LibraryWorksCacheData
+                  >(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$LibraryWorksCacheTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $LibraryWorksCacheTable,
+      LibraryWorksCacheData,
+      $$LibraryWorksCacheTableFilterComposer,
+      $$LibraryWorksCacheTableOrderingComposer,
+      $$LibraryWorksCacheTableAnnotationComposer,
+      $$LibraryWorksCacheTableCreateCompanionBuilder,
+      $$LibraryWorksCacheTableUpdateCompanionBuilder,
+      (
+        LibraryWorksCacheData,
+        BaseReferences<
+          _$AppDatabase,
+          $LibraryWorksCacheTable,
+          LibraryWorksCacheData
+        >,
+      ),
+      LibraryWorksCacheData,
+      PrefetchHooks Function()
+    >;
+typedef $$PendingProgressTableCreateCompanionBuilder =
+    PendingProgressCompanion Function({
+      required String serverUrl,
+      required int workId,
+      Value<int> chapterIndex,
+      Value<double> scrollPercent,
+      Value<String?> chapterTitle,
+      required DateTime updatedAt,
+      Value<int> rowid,
+    });
+typedef $$PendingProgressTableUpdateCompanionBuilder =
+    PendingProgressCompanion Function({
+      Value<String> serverUrl,
+      Value<int> workId,
+      Value<int> chapterIndex,
+      Value<double> scrollPercent,
+      Value<String?> chapterTitle,
+      Value<DateTime> updatedAt,
+      Value<int> rowid,
+    });
+
+class $$PendingProgressTableFilterComposer
+    extends Composer<_$AppDatabase, $PendingProgressTable> {
+  $$PendingProgressTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get serverUrl => $composableBuilder(
+    column: $table.serverUrl,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get workId => $composableBuilder(
+    column: $table.workId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get chapterIndex => $composableBuilder(
+    column: $table.chapterIndex,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get scrollPercent => $composableBuilder(
+    column: $table.scrollPercent,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get chapterTitle => $composableBuilder(
+    column: $table.chapterTitle,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$PendingProgressTableOrderingComposer
+    extends Composer<_$AppDatabase, $PendingProgressTable> {
+  $$PendingProgressTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get serverUrl => $composableBuilder(
+    column: $table.serverUrl,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get workId => $composableBuilder(
+    column: $table.workId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get chapterIndex => $composableBuilder(
+    column: $table.chapterIndex,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get scrollPercent => $composableBuilder(
+    column: $table.scrollPercent,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get chapterTitle => $composableBuilder(
+    column: $table.chapterTitle,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$PendingProgressTableAnnotationComposer
+    extends Composer<_$AppDatabase, $PendingProgressTable> {
+  $$PendingProgressTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get serverUrl =>
+      $composableBuilder(column: $table.serverUrl, builder: (column) => column);
+
+  GeneratedColumn<int> get workId =>
+      $composableBuilder(column: $table.workId, builder: (column) => column);
+
+  GeneratedColumn<int> get chapterIndex => $composableBuilder(
+    column: $table.chapterIndex,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get scrollPercent => $composableBuilder(
+    column: $table.scrollPercent,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get chapterTitle => $composableBuilder(
+    column: $table.chapterTitle,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<DateTime> get updatedAt =>
+      $composableBuilder(column: $table.updatedAt, builder: (column) => column);
+}
+
+class $$PendingProgressTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $PendingProgressTable,
+          PendingProgressData,
+          $$PendingProgressTableFilterComposer,
+          $$PendingProgressTableOrderingComposer,
+          $$PendingProgressTableAnnotationComposer,
+          $$PendingProgressTableCreateCompanionBuilder,
+          $$PendingProgressTableUpdateCompanionBuilder,
+          (
+            PendingProgressData,
+            BaseReferences<
+              _$AppDatabase,
+              $PendingProgressTable,
+              PendingProgressData
+            >,
+          ),
+          PendingProgressData,
+          PrefetchHooks Function()
+        > {
+  $$PendingProgressTableTableManager(
+    _$AppDatabase db,
+    $PendingProgressTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$PendingProgressTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$PendingProgressTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$PendingProgressTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> serverUrl = const Value.absent(),
+                Value<int> workId = const Value.absent(),
+                Value<int> chapterIndex = const Value.absent(),
+                Value<double> scrollPercent = const Value.absent(),
+                Value<String?> chapterTitle = const Value.absent(),
+                Value<DateTime> updatedAt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => PendingProgressCompanion(
+                serverUrl: serverUrl,
+                workId: workId,
+                chapterIndex: chapterIndex,
+                scrollPercent: scrollPercent,
+                chapterTitle: chapterTitle,
+                updatedAt: updatedAt,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String serverUrl,
+                required int workId,
+                Value<int> chapterIndex = const Value.absent(),
+                Value<double> scrollPercent = const Value.absent(),
+                Value<String?> chapterTitle = const Value.absent(),
+                required DateTime updatedAt,
+                Value<int> rowid = const Value.absent(),
+              }) => PendingProgressCompanion.insert(
+                serverUrl: serverUrl,
+                workId: workId,
+                chapterIndex: chapterIndex,
+                scrollPercent: scrollPercent,
+                chapterTitle: chapterTitle,
+                updatedAt: updatedAt,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$PendingProgressTable, PendingProgressData>(
+                    table,
+                  ),
+                  BaseReferences<
+                    _$AppDatabase,
+                    $PendingProgressTable,
+                    PendingProgressData
+                  >(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$PendingProgressTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $PendingProgressTable,
+      PendingProgressData,
+      $$PendingProgressTableFilterComposer,
+      $$PendingProgressTableOrderingComposer,
+      $$PendingProgressTableAnnotationComposer,
+      $$PendingProgressTableCreateCompanionBuilder,
+      $$PendingProgressTableUpdateCompanionBuilder,
+      (
+        PendingProgressData,
+        BaseReferences<
+          _$AppDatabase,
+          $PendingProgressTable,
+          PendingProgressData
+        >,
+      ),
+      PendingProgressData,
+      PrefetchHooks Function()
+    >;
+
+class $AppDatabaseManager {
+  final _$AppDatabase _db;
+  $AppDatabaseManager(this._db);
+  $$CachedResponsesTableTableManager get cachedResponses =>
+      $$CachedResponsesTableTableManager(_db, _db.cachedResponses);
+  $$LibraryWorksCacheTableTableManager get libraryWorksCache =>
+      $$LibraryWorksCacheTableTableManager(_db, _db.libraryWorksCache);
+  $$PendingProgressTableTableManager get pendingProgress =>
+      $$PendingProgressTableTableManager(_db, _db.pendingProgress);
+}

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import queue
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
@@ -25,10 +24,14 @@ def _item_to_dict(row) -> dict:
     return item
 
 
+QUEUE_PAUSED_SETTING = "jobs_paused"
+
+
 def _job_to_dict(row, items: list[dict] | None = None) -> dict:
     job = dict(row)
     job["payload"] = db.json_loads(job.get("payload"), {})
     job["cancel_requested"] = bool(job.get("cancel_requested"))
+    job["pause_requested"] = bool(job.get("pause_requested"))
     if items is not None:
         job["items"] = items
     return job
@@ -51,7 +54,15 @@ def get_job(db_path: Path, job_id: int, include_items: bool = True) -> dict | No
 def list_jobs(db_path: Path, limit: int = 20, include_items: bool = False) -> list[dict]:
     with db.connect(db_path) as conn:
         rows = conn.execute(
-            "SELECT * FROM jobs ORDER BY id DESC LIMIT ?", (max(1, min(100, limit)),)
+            "SELECT * FROM jobs "
+            "ORDER BY "
+            "CASE status WHEN 'running' THEN 0 "
+            "WHEN 'queued' THEN 1 WHEN 'paused' THEN 1 ELSE 2 END, "
+            "CASE WHEN status IN ('queued', 'paused') "
+            "THEN CASE WHEN sort_order > 0 THEN sort_order ELSE id END ELSE 0 END, "
+            "CASE WHEN status = 'running' THEN id ELSE 0 END, "
+            "id DESC LIMIT ?",
+            (max(1, min(100, limit)),),
         ).fetchall()
         jobs: list[dict] = []
         for row in rows:
@@ -72,12 +83,13 @@ def cancel_job(db_path: Path, job_id: int) -> dict | None:
         if row is None:
             return None
         status = row["status"]
-        if status in {"queued", "running"}:
+        if status in {"queued", "running", "paused"}:
             conn.execute(
-                "UPDATE jobs SET cancel_requested = 1, updated_at = ? WHERE id = ?",
+                "UPDATE jobs SET cancel_requested = 1, pause_requested = 0, updated_at = ? "
+                "WHERE id = ?",
                 (now, job_id),
             )
-            if status == "queued":
+            if status in {"queued", "paused"}:
                 conn.execute(
                     "UPDATE jobs SET status = 'cancelled', updated_at = ? WHERE id = ?",
                     (now, job_id),
@@ -115,24 +127,41 @@ class DownloadManager:
         self.client = client
         self.db_path = settings.db_path
         self.settings.ensure_dirs()
-        self._queue: queue.Queue[int | None] = queue.Queue()
+        self._wake = threading.Condition()
         self._stop = threading.Event()
         self._work_locks: dict[int, threading.Lock] = {}
         self._work_locks_guard = threading.Lock()
         self._worker_lock = threading.Lock()
         self._worker_seq = 0
         self._threads: list[threading.Thread] = []
+        self._queue_paused = self._read_queue_paused()
+        self._prepare_pending_jobs()
         self._target_workers = max(1, min(32, int(settings.job_workers)))
         self.set_job_workers(self._target_workers)
-        self._requeue_pending_jobs()
 
-    def _requeue_pending_jobs(self) -> None:
+    @property
+    def queue_paused(self) -> bool:
+        return self._queue_paused
+
+    def _read_queue_paused(self) -> bool:
         with db.connect(self.db_path) as conn:
-            rows = conn.execute(
-                "SELECT id FROM jobs WHERE status = 'queued' ORDER BY id"
-            ).fetchall()
-        for row in rows:
-            self._queue.put(int(row["id"]))
+            return store.get_setting(conn, QUEUE_PAUSED_SETTING) == "1"
+
+    def _prepare_pending_jobs(self) -> None:
+        # Workers pull runnable jobs from SQLite by sort_order. When the queue
+        # was globally paused before a restart, keep recovered queued jobs paused.
+        if not self._queue_paused:
+            return
+        with db.connect(self.db_path) as conn:
+            conn.execute(
+                "UPDATE jobs SET status = 'paused', pause_requested = 0, updated_at = ? "
+                "WHERE status = 'queued' AND cancel_requested = 0",
+                (db.utcnow(),),
+            )
+
+    def _notify_workers(self) -> None:
+        with self._wake:
+            self._wake.notify_all()
 
     def _alive_workers_locked(self) -> list[threading.Thread]:
         self._threads = [t for t in self._threads if t.is_alive()]
@@ -152,18 +181,15 @@ class DownloadManager:
                     )
                     self._threads.append(thread)
                     thread.start()
-            elif len(alive) > count:
-                for _ in range(len(alive) - count):
-                    self._queue.put(None)
+        self._notify_workers()
 
     def stop(self) -> None:
         if self._stop.is_set():
             return
         self._stop.set()
+        self._notify_workers()
         with self._worker_lock:
             alive = self._alive_workers_locked()
-        for _ in alive:
-            self._queue.put(None)
         for thread in alive:
             thread.join(timeout=0.5)
 
@@ -175,6 +201,18 @@ class DownloadManager:
     def _locked_work(self, work_id: int):
         with self._work_lock(work_id):
             yield
+
+    def _finish_job_insert(self, conn, job_id: int) -> bool:
+        """Assign queue order and paused state to a newly inserted job."""
+        conn.execute("UPDATE jobs SET sort_order = ? WHERE id = ?", (job_id, job_id))
+        paused = self._queue_paused or store.get_setting(conn, QUEUE_PAUSED_SETTING) == "1"
+        if paused:
+            conn.execute(
+                "UPDATE jobs SET status = 'paused', updated_at = ? WHERE id = ?",
+                (db.utcnow(), job_id),
+            )
+            return False
+        return True
 
     # -------------------------------------------------------------- submitting
     def submit_download(
@@ -215,7 +253,9 @@ class DownloadManager:
                 "VALUES (?, ?, ?, ?, 'queued', ?)",
                 [(job_id, wid, title_map.get(wid), db.json_dumps(requested), now) for wid in ids],
             )
-        self._queue.put(job_id)
+            queued = self._finish_job_insert(conn, job_id)
+        if queued:
+            self._notify_workers()
         return get_job(self.db_path, job_id)
 
     def submit_convert(self, work_ids: list[int], titles: dict[str, str] | None = None) -> dict:
@@ -248,7 +288,9 @@ class DownloadManager:
                 "VALUES (?, ?, ?, ?, 'queued', ?)",
                 [(job_id, wid, title_map.get(wid), db.json_dumps(["epub"]), now) for wid in ids],
             )
-        self._queue.put(job_id)
+            queued = self._finish_job_insert(conn, job_id)
+        if queued:
+            self._notify_workers()
         return get_job(self.db_path, job_id)
 
     def submit_bulk(
@@ -278,7 +320,9 @@ class DownloadManager:
                 ),
             )
             job_id = cursor.lastrowid
-        self._queue.put(job_id)
+            queued = self._finish_job_insert(conn, job_id)
+        if queued:
+            self._notify_workers()
         return get_job(self.db_path, job_id)
 
     def submit_update(self, work_ids: list[int], force: bool = False) -> dict:
@@ -314,7 +358,113 @@ class DownloadManager:
                 "VALUES (?, ?, ?, ?, 'queued', ?)",
                 [(job_id, wid, title, fmts, ts) for wid, title, fmts, ts in items],
             )
-        self._queue.put(job_id)
+            queued = self._finish_job_insert(conn, job_id)
+        if queued:
+            self._notify_workers()
+        return get_job(self.db_path, job_id)
+
+    # -------------------------------------------------------------- job controls
+    def pause_all(self) -> bool:
+        now = db.utcnow()
+        with db.connect(self.db_path) as conn:
+            store.set_setting(conn, QUEUE_PAUSED_SETTING, "1")
+            conn.execute(
+                "UPDATE jobs SET status = 'paused', pause_requested = 0, updated_at = ? "
+                "WHERE status = 'queued' AND cancel_requested = 0",
+                (now,),
+            )
+            conn.execute(
+                "UPDATE jobs SET pause_requested = 1, updated_at = ? "
+                "WHERE status = 'running' AND cancel_requested = 0",
+                (now,),
+            )
+        self._queue_paused = True
+        return self._queue_paused
+
+    def resume_all(self) -> bool:
+        now = db.utcnow()
+        with db.connect(self.db_path) as conn:
+            store.set_setting(conn, QUEUE_PAUSED_SETTING, "0")
+            conn.execute(
+                "UPDATE jobs SET pause_requested = 0, updated_at = ? "
+                "WHERE status = 'running' AND pause_requested = 1 AND cancel_requested = 0",
+                (now,),
+            )
+            conn.execute(
+                "UPDATE jobs SET status = 'queued', pause_requested = 0, updated_at = ? "
+                "WHERE status = 'paused' AND cancel_requested = 0",
+                (now,),
+            )
+        self._queue_paused = False
+        self._notify_workers()
+        return self._queue_paused
+
+    def pause_job(self, job_id: int) -> dict | None:
+        now = db.utcnow()
+        with db.connect(self.db_path) as conn:
+            # Conditional UPDATEs avoid clobbering a job a worker just claimed.
+            conn.execute(
+                "UPDATE jobs SET status = 'paused', pause_requested = 0, updated_at = ? "
+                "WHERE id = ? AND status = 'queued' AND cancel_requested = 0",
+                (now, job_id),
+            )
+            conn.execute(
+                "UPDATE jobs SET pause_requested = 1, updated_at = ? "
+                "WHERE id = ? AND status = 'running' AND cancel_requested = 0",
+                (now, job_id),
+            )
+            row = conn.execute("SELECT id FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if row is None:
+                return None
+        return get_job(self.db_path, job_id)
+
+    def resume_job(self, job_id: int) -> dict | None:
+        now = db.utcnow()
+        with db.connect(self.db_path) as conn:
+            queued = conn.execute(
+                "UPDATE jobs SET status = 'queued', pause_requested = 0, updated_at = ? "
+                "WHERE id = ? AND status = 'paused' AND cancel_requested = 0",
+                (now, job_id),
+            ).rowcount
+            conn.execute(
+                "UPDATE jobs SET pause_requested = 0, updated_at = ? "
+                "WHERE id = ? AND status = 'running' AND pause_requested = 1 "
+                "AND cancel_requested = 0",
+                (now, job_id),
+            )
+            row = conn.execute("SELECT id FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if row is None:
+                return None
+        if queued:
+            self._notify_workers()
+        return get_job(self.db_path, job_id)
+
+    def move_job(self, job_id: int, direction: str) -> dict | None:
+        if direction not in {"up", "down"}:
+            raise ValueError("Direction must be 'up' or 'down'.")
+        moved = False
+        with db.connect(self.db_path) as conn:
+            row = conn.execute("SELECT status FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if row is None:
+                return None
+            if row["status"] in {"queued", "paused"}:
+                rows = conn.execute(
+                    "SELECT id FROM jobs WHERE status IN ('queued', 'paused') "
+                    "ORDER BY CASE WHEN sort_order > 0 THEN sort_order ELSE id END, id"
+                ).fetchall()
+                ids = [int(item["id"]) for item in rows]
+                index = ids.index(job_id)
+                target = index - 1 if direction == "up" else index + 1
+                if 0 <= target < len(ids):
+                    ids[index], ids[target] = ids[target], ids[index]
+                    for position, current_id in enumerate(ids, start=1):
+                        conn.execute(
+                            "UPDATE jobs SET sort_order = ? WHERE id = ?",
+                            (position, current_id),
+                        )
+                    moved = True
+        if moved:
+            self._notify_workers()
         return get_job(self.db_path, job_id)
 
     # ---------------------------------------------------------------- runner
@@ -337,22 +487,12 @@ class DownloadManager:
         while not self._stop.is_set():
             if self._worker_should_exit():
                 return
-            try:
-                job_id = self._queue.get(timeout=0.2)
-            except queue.Empty:
-                continue
+            job_id = self._claim_next_job()
             if job_id is None:
-                self._queue.task_done()
-                current = threading.current_thread()
-                with self._worker_lock:
-                    alive = self._alive_workers_locked()
-                    should_exit = self._stop.is_set() or (
-                        len(alive) > self._target_workers and current in alive
-                    )
-                    if should_exit and current in self._threads:
-                        self._threads.remove(current)
-                if should_exit:
-                    return
+                with self._wake:
+                    if self._stop.is_set():
+                        return
+                    self._wake.wait(timeout=0.25)
                 continue
             try:
                 self._run_job(job_id)
@@ -360,18 +500,46 @@ class DownloadManager:
                 logger.exception("Job %s crashed", job_id)
                 with db.connect(self.db_path) as conn:
                     conn.execute(
-                        "UPDATE jobs SET status = 'failed', error = ?, updated_at = ? WHERE id = ?",
+                        "UPDATE jobs SET status = 'failed', error = ?, pause_requested = 0, "
+                        "updated_at = ? WHERE id = ?",
                         (f"Unexpected error: {exc}", db.utcnow(), job_id),
                     )
-            finally:
-                self._queue.task_done()
 
-    def _cancel_requested(self, job_id: int) -> bool:
+    def _claim_next_job(self) -> int | None:
+        """Atomically claim the next runnable queued job in queue order."""
+        while not self._stop.is_set():
+            with db.connect(self.db_path) as conn:
+                row = conn.execute(
+                    "SELECT id FROM jobs WHERE status = 'queued' "
+                    "ORDER BY CASE WHEN sort_order > 0 THEN sort_order ELSE id END, id "
+                    "LIMIT 1"
+                ).fetchone()
+                if row is None:
+                    return None
+                job_id = int(row["id"])
+                cursor = conn.execute(
+                    "UPDATE jobs SET status = 'running', pause_requested = 0, updated_at = ? "
+                    "WHERE id = ? AND status = 'queued'",
+                    (db.utcnow(), job_id),
+                )
+                if cursor.rowcount == 1:
+                    return job_id
+        return None
+
+    def _job_controls(self, job_id: int) -> tuple[bool, bool]:
+        """Return (cancel_requested, pause_requested) for a job."""
         with db.connect(self.db_path) as conn:
             row = conn.execute(
-                "SELECT cancel_requested, status FROM jobs WHERE id = ?", (job_id,)
+                "SELECT cancel_requested, pause_requested, status FROM jobs WHERE id = ?",
+                (job_id,),
             ).fetchone()
-            return bool(row is None or row["cancel_requested"] or row["status"] == "cancelled")
+            if row is None:
+                return True, False
+            cancel = bool(row["cancel_requested"]) or row["status"] == "cancelled"
+            paused = row["status"] == "paused" or (
+                row["status"] == "running" and bool(row["pause_requested"])
+            )
+            return cancel, paused
 
     def _run_job(self, job_id: int) -> None:
         with db.connect(self.db_path) as conn:
@@ -380,16 +548,15 @@ class DownloadManager:
                 return
             if row["status"] == "cancelled" or row["cancel_requested"]:
                 conn.execute(
-                    "UPDATE jobs SET status = 'cancelled', updated_at = ? WHERE id = ?",
+                    "UPDATE jobs SET status = 'cancelled', pause_requested = 0, updated_at = ? "
+                    "WHERE id = ?",
                     (db.utcnow(), job_id),
                 )
                 return
+            if row["status"] != "running":
+                return
             kind = row["kind"]
             payload = db.json_loads(row["payload"], {})
-            conn.execute(
-                "UPDATE jobs SET status = 'running', updated_at = ? WHERE id = ?",
-                (db.utcnow(), job_id),
-            )
 
         if kind == "bulk":
             self._run_bulk_collector(job_id, payload)
@@ -434,26 +601,103 @@ class DownloadManager:
         )
         offset = max(0, int(payload.get("offset") or 0))
         chunk_size = max(1, self.settings.bulk_max)
-        page = offset // 20 + 1
-        skip = offset % 20
-        first_page = True
-        collected: list[tuple[int, str | None]] = []
-        pending: list[tuple[int, str | None]] = []
-        seen: set[int] = set()
-        queued_job_ids: list[int] = []
-        queued_count = 0
+        base_payload = {k: v for k, v in payload.items() if k != "bulk_state"}
+        saved = payload.get("bulk_state") if isinstance(payload.get("bulk_state"), dict) else {}
+
+        def load_items(key: str) -> list[tuple[int, str | None]]:
+            loaded: list[tuple[int, str | None]] = []
+            for entry in saved.get(key) or []:
+                if not isinstance(entry, (list, tuple)) or not entry:
+                    continue
+                try:
+                    wid = int(entry[0])
+                except (TypeError, ValueError):
+                    continue
+                title = entry[1] if len(entry) > 1 else None
+                loaded.append((wid, title if title is None else str(title)))
+            return loaded
+
+        collected = load_items("collected")
+        pending = load_items("pending")
+        seen = {wid for wid, _title in collected}
+        try:
+            queued_job_ids = [int(value) for value in (saved.get("queued_job_ids") or [])]
+        except (TypeError, ValueError):
+            queued_job_ids = []
+        queued_count = max(0, len(collected) - len(pending))
+        try:
+            page = max(1, int(saved.get("page") or (offset // 20 + 1)))
+        except (TypeError, ValueError):
+            page = offset // 20 + 1
+        try:
+            skip = max(0, int(saved.get("skip", offset % 20)))
+        except (TypeError, ValueError):
+            skip = offset % 20
+        first_page = bool(saved.get("first_page", True))
 
         def finish_cancelled() -> None:
             with db.connect(self.db_path) as conn:
                 conn.execute(
-                    "UPDATE jobs SET status = 'cancelled', total = ?, completed = ?, failed = 0, "
-                    "message = ?, error = NULL, updated_at = ? WHERE id = ?",
+                    "UPDATE jobs SET status = 'cancelled', pause_requested = 0, total = ?, "
+                    "completed = ?, failed = 0, message = ?, error = NULL, updated_at = ? "
+                    "WHERE id = ?",
                     (
                         len(collected),
                         len(collected),
                         f"Cancelled after collecting {len(collected)} work ID(s) and queueing "
                         f"{len(queued_job_ids)} download job(s).",
                         db.utcnow(),
+                        job_id,
+                    ),
+                )
+
+        def persist_paused() -> None:
+            saved_payload = {
+                **base_payload,
+                "bulk_state": {
+                    "collected": [[wid, title] for wid, title in collected],
+                    "pending": [[wid, title] for wid, title in pending],
+                    "queued_job_ids": list(queued_job_ids),
+                    "page": page,
+                    "skip": skip,
+                    "first_page": first_page,
+                },
+            }
+            queued_note = (
+                f"; {len(queued_job_ids)} download job(s) queued" if queued_job_ids else ""
+            )
+            now = db.utcnow()
+            with db.connect(self.db_path) as conn:
+                current = conn.execute(
+                    "SELECT cancel_requested, status FROM jobs WHERE id = ?", (job_id,)
+                ).fetchone()
+                if current is not None and (
+                    current["cancel_requested"] or current["status"] == "cancelled"
+                ):
+                    conn.execute(
+                        "UPDATE jobs SET status = 'cancelled', pause_requested = 0, total = ?, "
+                        "completed = ?, failed = 0, message = ?, error = NULL, updated_at = ? "
+                        "WHERE id = ?",
+                        (
+                            len(collected),
+                            len(collected),
+                            f"Cancelled after collecting {len(collected)} work ID(s) and queueing "
+                            f"{len(queued_job_ids)} download job(s).",
+                            now,
+                            job_id,
+                        ),
+                    )
+                    return
+                conn.execute(
+                    "UPDATE jobs SET status = 'paused', pause_requested = 0, total = ?, "
+                    "completed = ?, failed = 0, message = ?, error = NULL, payload = ?, "
+                    "updated_at = ? WHERE id = ?",
+                    (
+                        limit,
+                        len(collected),
+                        f"Paused after collecting {len(collected)} / {limit} ID(s){queued_note}.",
+                        db.json_dumps(saved_payload),
+                        now,
                         job_id,
                     ),
                 )
@@ -478,19 +722,36 @@ class DownloadManager:
 
         with db.connect(self.db_path) as conn:
             conn.execute(
-                "UPDATE jobs SET total = ?, completed = 0, failed = 0, message = ?, updated_at = ? "
+                "UPDATE jobs SET total = ?, completed = ?, failed = 0, message = ?, updated_at = ? "
                 "WHERE id = ?",
-                (limit, f"Collecting search result IDs (0 / {limit})…", db.utcnow(), job_id),
+                (
+                    limit,
+                    len(collected),
+                    f"Collecting search result IDs ({len(collected)} / {limit})…",
+                    db.utcnow(),
+                    job_id,
+                ),
             )
 
         try:
             while len(collected) < limit:
-                if self._cancel_requested(job_id):
+                cancel, paused = self._job_controls(job_id)
+                if cancel:
                     finish_cancelled()
+                    return
+                if paused:
+                    persist_paused()
                     return
                 page_filters = dict(filters)
                 page_filters["page"] = page
                 result = self.client.search(page_filters)
+                cancel, paused = self._job_controls(job_id)
+                if cancel:
+                    finish_cancelled()
+                    return
+                if paused:
+                    persist_paused()
+                    return
                 works = result.get("works") or []
                 was_first_page = first_page
                 if was_first_page and skip:
@@ -507,7 +768,8 @@ class DownloadManager:
                     collected.append(item)
                     pending.append(item)
                     while len(pending) >= chunk_size:
-                        if self._cancel_requested(job_id):
+                        cancel, _paused = self._job_controls(job_id)
+                        if cancel:
                             finish_cancelled()
                             return
                         chunk = pending[:chunk_size]
@@ -542,7 +804,7 @@ class DownloadManager:
             with db.connect(self.db_path) as conn:
                 conn.execute(
                     "UPDATE jobs SET status = 'failed', error = ?, message = NULL, total = ?, "
-                    "completed = ?, updated_at = ? WHERE id = ?",
+                    "completed = ?, pause_requested = 0, updated_at = ? WHERE id = ?",
                     (
                         f"{exc} (after collecting {len(collected)} work ID(s), queueing "
                         f"{len(queued_job_ids)} download job(s))",
@@ -558,7 +820,7 @@ class DownloadManager:
             with db.connect(self.db_path) as conn:
                 conn.execute(
                     "UPDATE jobs SET status = 'failed', error = ?, message = NULL, total = ?, "
-                    "completed = ?, updated_at = ? WHERE id = ?",
+                    "completed = ?, pause_requested = 0, updated_at = ? WHERE id = ?",
                     (
                         f"Search failed: {exc}",
                         len(collected),
@@ -572,13 +834,15 @@ class DownloadManager:
         if not collected:
             with db.connect(self.db_path) as conn:
                 conn.execute(
-                    "UPDATE jobs SET status = 'completed', total = 0, completed = 0, failed = 0, "
-                    "message = ?, error = NULL, updated_at = ? WHERE id = ?",
+                    "UPDATE jobs SET status = 'completed', pause_requested = 0, total = 0, "
+                    "completed = 0, failed = 0, message = ?, error = NULL, updated_at = ? "
+                    "WHERE id = ?",
                     ("No search results found.", db.utcnow(), job_id),
                 )
             return
 
-        if self._cancel_requested(job_id):
+        cancel, _paused = self._job_controls(job_id)
+        if cancel:
             finish_cancelled()
             return
         if pending:
@@ -586,8 +850,9 @@ class DownloadManager:
 
         with db.connect(self.db_path) as conn:
             conn.execute(
-                "UPDATE jobs SET status = 'completed', total = ?, completed = ?, failed = 0, "
-                "message = ?, error = NULL, payload = ?, updated_at = ? WHERE id = ?",
+                "UPDATE jobs SET status = 'completed', pause_requested = 0, total = ?, "
+                "completed = ?, failed = 0, message = ?, error = NULL, payload = ?, "
+                "updated_at = ? WHERE id = ?",
                 (
                     len(collected),
                     len(collected),
@@ -595,7 +860,7 @@ class DownloadManager:
                     f"download job(s).",
                     db.json_dumps(
                         {
-                            **payload,
+                            **base_payload,
                             "filters": filters,
                             "formats": formats,
                             "limit": limit,
@@ -610,7 +875,8 @@ class DownloadManager:
 
     def _process_item(self, job_id: int, item: dict, payload: dict) -> None:
         now = db.utcnow()
-        if self._cancel_requested(job_id):
+        cancel, paused = self._job_controls(job_id)
+        if cancel:
             with db.connect(self.db_path) as conn:
                 conn.execute(
                     "UPDATE job_items SET status = 'cancelled', error = 'Cancelled', updated_at = ? "
@@ -618,6 +884,9 @@ class DownloadManager:
                     (now, item["id"]),
                 )
                 self._update_job_counts(conn, job_id)
+            return
+        if paused:
+            # Leave this item queued so a later resume picks it up.
             return
 
         with db.connect(self.db_path) as conn:
@@ -682,8 +951,16 @@ class DownloadManager:
             job = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
             if job is None:
                 return
-            if job["status"] in {"failed", "cancelled"}:
+            if job["status"] in {"failed", "cancelled", "paused"}:
                 return
+            now = db.utcnow()
+            if job["cancel_requested"]:
+                conn.execute(
+                    "UPDATE job_items SET status = 'cancelled', "
+                    "error = COALESCE(error, 'Cancelled'), updated_at = ? "
+                    "WHERE job_id = ? AND status IN ('queued', 'running')",
+                    (now, job_id),
+                )
             rows = conn.execute(
                 "SELECT status, COUNT(*) AS count FROM job_items WHERE job_id = ? GROUP BY status",
                 (job_id,),
@@ -692,35 +969,45 @@ class DownloadManager:
             total = sum(counts.values())
             failed = counts.get("failed", 0)
             cancelled = counts.get("cancelled", 0)
-            if self._cancel_requested(job_id):
+            remaining = counts.get("queued", 0) + counts.get("running", 0)
+            requeue = False
+            if remaining > 0 and not job["cancel_requested"]:
+                # A run paused (or was resumed while skipping queued items): stop
+                # here and let a worker pick up the remaining items later.
+                next_status = "paused" if job["pause_requested"] else "queued"
                 conn.execute(
-                    "UPDATE job_items SET status = 'cancelled', error = COALESCE(error, 'Cancelled'), "
-                    "updated_at = ? WHERE job_id = ? AND status = 'queued'",
-                    (db.utcnow(), job_id),
+                    "UPDATE jobs SET status = ?, pause_requested = 0, updated_at = ? WHERE id = ?",
+                    (next_status, now, job_id),
                 )
-            if cancelled or (job["cancel_requested"] and cancelled):
-                status = "cancelled"
-            elif total == 0:
-                status = "completed"
-            elif failed == total:
-                status = "failed"
-            elif failed > 0:
-                status = "partial"
+                requeue = next_status == "queued"
             else:
-                status = "completed"
-            error = job["error"]
-            if status == "failed" and not error:
-                first_error = conn.execute(
-                    "SELECT error FROM job_items WHERE job_id = ? AND status = 'failed' AND error IS NOT NULL LIMIT 1",
-                    (job_id,),
-                ).fetchone()
-                if first_error:
-                    error = first_error["error"]
-            conn.execute(
-                "UPDATE jobs SET status = ?, error = ?, message = NULL, updated_at = ? WHERE id = ?",
-                (status, error, db.utcnow(), job_id),
-            )
-            self._update_job_counts(conn, job_id)
+                if job["cancel_requested"] or cancelled:
+                    status = "cancelled"
+                elif total == 0:
+                    status = "completed"
+                elif failed == total:
+                    status = "failed"
+                elif failed > 0:
+                    status = "partial"
+                else:
+                    status = "completed"
+                error = job["error"]
+                if status == "failed" and not error:
+                    first_error = conn.execute(
+                        "SELECT error FROM job_items WHERE job_id = ? AND status = 'failed' "
+                        "AND error IS NOT NULL LIMIT 1",
+                        (job_id,),
+                    ).fetchone()
+                    if first_error:
+                        error = first_error["error"]
+                conn.execute(
+                    "UPDATE jobs SET status = ?, error = ?, message = NULL, pause_requested = 0, "
+                    "updated_at = ? WHERE id = ?",
+                    (status, error, now, job_id),
+                )
+                self._update_job_counts(conn, job_id)
+        if requeue:
+            self._notify_workers()
 
     # ------------------------------------------------------------- work logic
     def _download_one(

@@ -4,7 +4,7 @@ import logging
 import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.exceptions import RequestValidationError
@@ -80,6 +80,10 @@ class BulkDownloadRequest(BaseModel):
 class UpdateRequest(BaseModel):
     work_ids: list[int] = Field(min_length=1)
     force: bool = False
+
+
+class MoveJobRequest(BaseModel):
+    direction: Literal["up", "down"]
 
 
 class PresetRequest(BaseModel):
@@ -409,11 +413,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/jobs")
     def jobs_list(limit: int = Query(default=20, ge=1, le=100)):
         # Job summaries only; fetch /api/jobs/{id} for the per-work item list.
-        return {"jobs": list_jobs(settings.db_path, limit=limit, include_items=False)}
+        return {
+            "jobs": list_jobs(settings.db_path, limit=limit, include_items=False),
+            "paused": manager.queue_paused,
+        }
 
     @app.delete("/api/jobs")
     def jobs_clear():
         return {"deleted": clear_finished_jobs(settings.db_path)}
+
+    @app.post("/api/jobs/pause")
+    def jobs_pause_all():
+        return {"paused": manager.pause_all()}
+
+    @app.post("/api/jobs/resume")
+    def jobs_resume_all():
+        return {"paused": manager.resume_all()}
 
     @app.get("/api/jobs/{job_id}")
     def jobs_get(job_id: int):
@@ -425,6 +440,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/jobs/{job_id}/cancel")
     def jobs_cancel(job_id: int):
         job = cancel_job(settings.db_path, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Job not found.")
+        return job
+
+    @app.post("/api/jobs/{job_id}/pause")
+    def jobs_pause(job_id: int):
+        job = manager.pause_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Job not found.")
+        return job
+
+    @app.post("/api/jobs/{job_id}/resume")
+    def jobs_resume(job_id: int):
+        job = manager.resume_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Job not found.")
+        return job
+
+    @app.post("/api/jobs/{job_id}/move")
+    def jobs_move(job_id: int, payload: MoveJobRequest):
+        job = manager.move_job(job_id, payload.direction)
         if job is None:
             raise HTTPException(status_code=404, detail="Job not found.")
         return job

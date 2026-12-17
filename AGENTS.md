@@ -46,7 +46,7 @@ src/ao3downloader/
   app.py             FastAPI app, API routes, file serving, static mount
   config.py          Settings (env defaults + runtime overrides)
   db.py              SQLite schema/connection helpers
-  jobs.py            DownloadManager queue, job items, cancellation, updates
+  jobs.py            DownloadManager queue, pausing/resuming, ordering, items, cancellation, updates
   ao3/
     client.py        curl_cffi AO3 client (search/fetch/login/autocomplete/download)
     parsers.py       BeautifulSoup parsers for AO3 search and work pages
@@ -60,6 +60,13 @@ src/ao3downloader/
     epub.py          AO3-detailed HTML -> EPUB 3 conversion + image fetching
   static/
     index.html, styles.css, app.js, favicon.svg
+mobile/              Flutter Android client (Android 13+; talks only to this API)
+  lib/
+    app/             router, shell, theme, Riverpod providers
+    core/            API client, server URL, preferences
+    data/            Drift cache database + models
+    features/        setup, settings, search/library/queue screens
+  test/              unit + widget tests
 tests/
   fixtures/          minimal AO3 HTML fixtures
   test_ao3.py        filters + parsers
@@ -83,14 +90,27 @@ tests/
 - UI performance conventions: `api()` accepts an `AbortSignal`; `runSearch()`
   tracks an `AbortController` + `requestId` so Stop search/stale responses
   cannot overwrite newer state. Queue details are collapsed by default and
-  fetched only when expanded; `refreshJobs()` polls every 4s (paused when the
-  tab is hidden) and only re-renders the queue via `queueRenderSignature()`
-  when job/detail state actually changed. Avoid `backdrop-filter` on scrolling
-  or fixed UI regions (mobile topbar/bottom nav/sticky toolbars) as it causes
-  jank on some phones.
+  fetched only when expanded; `refreshJobs()` polls every 4s while jobs are
+  pending (15s when idle, paused when the tab is hidden) and only re-renders
+  the queue via `queueRenderSignature()` when job/detail state actually
+  changed. Mobile filter panels are created lazily on first open; the library
+  renders cached results immediately and refreshes silently via
+  `state.library.dirty` instead of flashing skeletons on every tab switch.
+  Reader progress uses a cached scroll height, `ResizeObserver`, and rAF
+  (`transform: scaleX(...)`) instead of per-scroll layout/DOM queries. Long
+  card lists use `content-visibility: auto`; mobile cards use a lighter
+  `--shadow`. Avoid `backdrop-filter` on scrolling or fixed UI regions (mobile
+  topbar/bottom nav/sticky toolbars) as it causes jank on some phones.
 - Tests use temporary data dirs and monkeypatched/fake AO3 clients; never make
   live AO3 requests in tests.
 - Run `uv run pytest` and `uv run ruff check .` before finishing.
+- Flutter client (`mobile/`): `flutter analyze`, `flutter test`, and
+  `flutter build apk --debug`; Drift generated code is committed (regenerate
+  after changing `app_database.dart` with `dart run build_runner build`). The
+  Android client must never call AO3 directly; all AO3 access stays in Python.
+  It targets Android 13+ (API 33) and connects to the server over LAN/Tailscale
+  HTTP; cleartext traffic is enabled only for that private local use. Do not
+  add GitHub Actions/CI workflows (the repository is private).
 - Update `README.md` when user-facing behavior/config changes.
 
 ## Notes / known trade-offs
@@ -124,8 +144,9 @@ tests/
   `ThreadPoolExecutor` runs up to `AO3_CONCURRENCY` works in parallel. Per-work
   locks in `DownloadManager` prevent two concurrent jobs from writing the same
   work files at once. All HTTP requests share one global rate limiter
-  (`AO3_MIN_INTERVAL`). Queued/running jobs and unfinished items survive a
-  server restart and resume automatically.
+  (`AO3_MIN_INTERVAL`). Queued/paused/running jobs and unfinished items survive
+  a server restart; paused jobs stay paused, globally paused queues stay paused,
+  and other pending work resumes automatically.
 - Bulk requests (`kind='bulk'`) are **collector** jobs: they carry
   `{filters, formats, limit, offset}` (`offset` maps to AO3 search pages via
   `offset // 20 + 1`, skipping `offset % 20` on the first page) and scrape the

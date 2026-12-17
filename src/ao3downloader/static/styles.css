@@ -73,6 +73,8 @@ html[data-theme="dark"] {
 
 html {
   -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
 }
 
 body {
@@ -96,6 +98,11 @@ textarea {
 
 button {
   cursor: pointer;
+}
+
+button,
+a {
+  touch-action: manipulation;
 }
 
 a {
@@ -990,6 +997,9 @@ a:focus-visible {
   grid-template-columns: auto minmax(0, 1fr);
   gap: 12px;
   transition: border-color 0.15s ease;
+  content-visibility: auto;
+  contain-intrinsic-size: 220px;
+  contain-intrinsic-size: auto 220px;
 }
 
 .work-card.selected {
@@ -1373,15 +1383,25 @@ a.work-title:hover {
 /* --------------------------------------------------------------- skeletons */
 .skeleton {
   border-radius: var(--radius-lg);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  position: relative;
+  overflow: hidden;
+}
+
+.skeleton::before {
+  content: "";
+  position: absolute;
+  inset: 0;
   background: linear-gradient(
     90deg,
-    var(--surface) 0%,
+    transparent 0%,
     var(--surface-2) 50%,
-    var(--surface) 100%
+    transparent 100%
   );
-  background-size: 200% 100%;
+  transform: translateX(-100%);
   animation: shimmer 1.4s ease infinite;
-  border: 1px solid var(--border);
+  pointer-events: none;
 }
 
 .skeleton-card {
@@ -1413,11 +1433,8 @@ a.work-title:hover {
 }
 
 @keyframes shimmer {
-  0% {
-    background-position: 200% 0;
-  }
-  100% {
-    background-position: -200% 0;
+  to {
+    transform: translateX(100%);
   }
 }
 
@@ -1737,12 +1754,31 @@ a.work-title:hover {
   gap: 12px;
 }
 
+.queue-paused-banner {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--warning) 35%, var(--border));
+  border-radius: var(--radius);
+  background: var(--warning-bg);
+  color: var(--text-soft);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.queue-paused-banner strong {
+  color: var(--warning);
+  margin-right: 4px;
+}
+
 .job-card {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   padding: 15px 16px;
   box-shadow: var(--shadow);
+  content-visibility: auto;
+  contain-intrinsic-size: 170px;
+  contain-intrinsic-size: auto 170px;
 }
 
 .job-head {
@@ -2184,9 +2220,11 @@ details.job-details[open] summary::before {
 
 .reader-progress-fill {
   height: 100%;
-  width: 0%;
+  width: 100%;
   background: var(--accent);
-  transition: width 0.12s linear;
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 0.12s linear;
 }
 
 .reader-layout {
@@ -2455,6 +2493,11 @@ details.job-details[open] summary::before {
 @media (max-width: 920px) {
   :root {
     --drawer-width: min(350px, 88vw);
+    --shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+  }
+
+  html[data-theme="dark"] {
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
   }
 
   .sidebar {
@@ -2583,6 +2626,10 @@ details.job-details[open] summary::before {
     transition: transform 0.22s ease;
     box-shadow: var(--shadow-lg);
     visibility: hidden;
+  }
+
+  .filters-panel:not(.open) {
+    content-visibility: hidden;
   }
 
   .filters-panel.open {

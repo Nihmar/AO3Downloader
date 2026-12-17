@@ -73,6 +73,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     error TEXT,
     payload TEXT NOT NULL DEFAULT '{}',
     cancel_requested INTEGER NOT NULL DEFAULT 0,
+    pause_requested INTEGER NOT NULL DEFAULT 0,
+    sort_order INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -149,17 +151,24 @@ def init_db(db_path: Path) -> None:
     with connect(db_path) as conn:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA)
-        # Migration for databases created before files.origin existed.
+        # Migrations for databases created before newer columns existed.
         file_columns = {row["name"] for row in conn.execute("PRAGMA table_info(files)")}
         if "origin" not in file_columns:
             conn.execute("ALTER TABLE files ADD COLUMN origin TEXT NOT NULL DEFAULT 'ao3'")
+        job_columns = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)")}
+        if "pause_requested" not in job_columns:
+            conn.execute("ALTER TABLE jobs ADD COLUMN pause_requested INTEGER NOT NULL DEFAULT 0")
+        if "sort_order" not in job_columns:
+            conn.execute("ALTER TABLE jobs ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0")
+        conn.execute("UPDATE jobs SET sort_order = id WHERE sort_order = 0")
         # Recover jobs that were pending/running when the process stopped so a
         # restart resumes them instead of dropping work. In-flight items go back
         # to the queue; completed items stay done.
         now = utcnow()
         conn.execute(
             "UPDATE jobs SET status = 'cancelled', message = COALESCE(message, 'Cancelled'), "
-            "updated_at = ? WHERE status IN ('queued', 'running') AND cancel_requested = 1",
+            "pause_requested = 0, updated_at = ? "
+            "WHERE status IN ('queued', 'running', 'paused') AND cancel_requested = 1",
             (now,),
         )
         conn.execute(
@@ -171,20 +180,30 @@ def init_db(db_path: Path) -> None:
         conn.execute(
             "UPDATE job_items SET status = 'queued', error = NULL, updated_at = ? "
             "WHERE status = 'running' AND job_id IN "
-            "(SELECT id FROM jobs WHERE status IN ('queued', 'running'))",
+            "(SELECT id FROM jobs WHERE status IN ('queued', 'running', 'paused'))",
             (now,),
         )
         active_jobs = conn.execute(
-            "SELECT id, kind FROM jobs WHERE status IN ('queued', 'running')"
+            "SELECT id, kind, status, pause_requested FROM jobs "
+            "WHERE status IN ('queued', 'running')"
         ).fetchall()
         for job in active_jobs:
             job_id = job["id"]
+            pause_requested = bool(job["status"] == "running" and job["pause_requested"])
             if job["kind"] == "bulk":
-                conn.execute(
-                    "UPDATE jobs SET status = 'queued', total = 0, completed = 0, failed = 0, "
-                    "message = 'Collecting search result IDs…', updated_at = ? WHERE id = ?",
-                    (now, job_id),
-                )
+                if pause_requested:
+                    conn.execute(
+                        "UPDATE jobs SET status = 'paused', pause_requested = 0, updated_at = ? "
+                        "WHERE id = ?",
+                        (now, job_id),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE jobs SET status = 'queued', total = 0, completed = 0, failed = 0, "
+                        "message = 'Collecting search result IDs…', pause_requested = 0, "
+                        "updated_at = ? WHERE id = ?",
+                        (now, job_id),
+                    )
                 continue
             rows = conn.execute(
                 "SELECT status, COUNT(*) AS count FROM job_items WHERE job_id = ? GROUP BY status",
@@ -195,7 +214,14 @@ def init_db(db_path: Path) -> None:
             completed = counts.get("done", 0) + counts.get("skipped", 0)
             failed = counts.get("failed", 0)
             conn.execute(
-                "UPDATE jobs SET status = 'queued', total = ?, completed = ?, failed = ?, "
-                "updated_at = ? WHERE id = ?",
-                (total, completed, failed, now, job_id),
+                "UPDATE jobs SET status = ?, pause_requested = 0, total = ?, completed = ?, "
+                "failed = ?, updated_at = ? WHERE id = ?",
+                (
+                    "paused" if pause_requested else "queued",
+                    total,
+                    completed,
+                    failed,
+                    now,
+                    job_id,
+                ),
             )
