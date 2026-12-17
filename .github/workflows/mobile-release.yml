@@ -1,0 +1,149 @@
+name: Mobile release
+
+on:
+  push:
+    tags: ["mobile-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Test mobile app
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.2"
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+
+  build:
+    name: Build Android APKs
+    needs: test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - name: Install required Android SDK packages
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-37.0" "build-tools;37.0.0" >/dev/null
+          if [ ! -e "$ANDROID_HOME/platforms/android-37" ]; then
+            ln -s android-37.0 "$ANDROID_HOME/platforms/android-37"
+          fi
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.2"
+          channel: stable
+          cache: true
+      - name: Validate tag version
+        if: startsWith(github.ref, 'refs/tags/mobile-v')
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#mobile-v}"
+          PUB_VERSION="$(sed -n 's/^version: *\([^+]*\).*/\1/p' pubspec.yaml)"
+          if [ "$TAG_VERSION" != "$PUB_VERSION" ]; then
+            echo "::error::Tag mobile-v${TAG_VERSION} does not match pubspec version ${PUB_VERSION}"
+            exit 1
+          fi
+      - name: Configure release signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 secret is not configured"
+            exit 1
+          fi
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/release.jks
+          {
+            echo "storePassword=${ANDROID_KEYSTORE_PASSWORD}"
+            echo "keyPassword=${ANDROID_KEY_PASSWORD}"
+            echo "keyAlias=${ANDROID_KEY_ALIAS}"
+            echo "storeFile=release.jks"
+          } > android/key.properties
+      - name: Build APKs
+        run: |
+          flutter pub get
+          flutter build apk --release
+          flutter build apk --release --split-per-abi
+      - name: Verify signing
+        run: |
+          APKSIGNER="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}" -path '*/build-tools/*/apksigner' | sort -V | tail -1)"
+          "$APKSIGNER" verify --verbose build/app/outputs/flutter-apk/app-release.apk
+          "$APKSIGNER" verify --verbose build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+      - name: Collect release assets
+        run: |
+          VERSION="${GITHUB_REF_NAME#mobile-v}"
+          if [ "$VERSION" = "$GITHUB_REF_NAME" ]; then
+            VERSION="$(sed -n 's/^version: *\([^+]*\).*/\1/p' pubspec.yaml)"
+          fi
+          mkdir -p ../dist/mobile
+          cp build/app/outputs/flutter-apk/app-release.apk "../dist/mobile/ao3downloader-mobile-${VERSION}-universal.apk"
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "../dist/mobile/ao3downloader-mobile-${VERSION}-arm64-v8a.apk"
+          cd ../dist/mobile
+          sha256sum *.apk > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-apks
+          path: dist/mobile/*
+          if-no-files-found: error
+
+  release:
+    name: Publish mobile release
+    if: startsWith(github.ref, 'refs/tags/mobile-v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mobile-apks
+          path: release-assets
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#mobile-v}"
+          NOTES=$(cat <<'NOTES_EOF'
+          Android client for AO3Downloader (Android 13+).
+
+          ## Downloads
+          - **Most phones (recommended, smaller):** `ao3downloader-mobile-@VERSION@-arm64-v8a.apk`
+          - **Universal (all ABIs):** `ao3downloader-mobile-@VERSION@-universal.apk`
+          - `SHA256SUMS.txt` contains checksums.
+
+          ## Install
+          1. Download the APK on your Android 13+ phone and allow install from unknown sources when prompted.
+          2. Open the app and enter your AO3Downloader server URL (for example `http://100.x.x.x:8000` over Tailscale or your LAN URL).
+          3. The app talks only to your private server; it never contacts AO3 directly.
+
+          ## Notes
+          - Unofficial project, not affiliated with AO3/OTW. Personal, non-commercial offline reading only. See `ACCEPTABLE_USE.md` and the project README.
+          - The APK is signed with the project's release key; verify the SHA-256 checksum before installing.
+          NOTES_EOF
+          )
+          NOTES="${NOTES//@VERSION@/$VERSION}"
+          gh release create "$TAG" release-assets/* \
+            --title "AO3Downloader Mobile ${VERSION}" \
+            --verify-tag \
+            --notes "$NOTES"

@@ -89,10 +89,35 @@ The UI is responsive (desktop and mobile) with dark and light themes.
 
 ## Requirements
 
-- Linux (or macOS) with [`uv`](https://docs.astral.sh/uv/getting-started/installation/)
+- **Prebuilt server binaries:** Linux x64 or Windows x64 (no Python install needed)
+- **Running from source:** Linux (or macOS) with [`uv`](https://docs.astral.sh/uv/getting-started/installation/)
+- **Android client:** Android 13+ (prebuilt APK)
 - Internet access to `archiveofourown.org`
 
-## Run
+## Downloads (GitHub Releases)
+
+Releases are built and published automatically by GitHub Actions:
+
+- **Server** (`server-v*` tags, also available from the Actions tab):
+  - Linux x64: `ao3downloader-server-<version>-linux-x64.tar.gz`
+  - Windows x64: `ao3downloader-server-<version>-windows-x64.zip`
+  - Standalone executables bundled with Python and all dependencies. Extract the
+    archive and run `ao3downloader` (Linux) or `ao3downloader.exe` (Windows).
+    Data still lives in your local `AO3_DATA_DIR`; the same `AO3_*` environment
+    variables apply. On Windows, override the data directory with
+    `AO3_DATA_DIR` if you do not want `%LOCALAPPDATA%\ao3downloader`.
+  - Each release includes `SHA256SUMS.txt`. The binaries are unsigned; verify
+    checksums before running.
+- **Android app** (`mobile-v*` tags):
+  - `ao3downloader-mobile-<version>-arm64-v8a.apk` (recommended, smaller)
+  - `ao3downloader-mobile-<version>-universal.apk` (all ABIs)
+  - Signed release APK for Android 13+, with matching `SHA256SUMS.txt`.
+  - Install the APK, then enter your server's LAN or Tailscale URL in the app.
+- Releases are **not** automatically published from `main`; the maintainer
+  pushes a version tag (see Development below). Continuous integration runs
+  tests for both the server and mobile app on every push/PR to `main`.
+
+## Run from source
 
 ```bash
 uv sync
@@ -293,6 +318,28 @@ uv run pytest
 uv run ruff check .
 uv run ruff format --check .
 ```
+
+CI (`.github/workflows/ci.yml`) runs Python lint/tests on 3.12 and 3.13 plus
+`flutter analyze`/`flutter test`. Release workflows:
+
+- **Server release** (`server-v*` tag): tests, builds standalone Linux/Windows
+  executables with PyInstaller, smoke-tests them, and publishes a GitHub Release.
+- **Mobile release** (`mobile-v*` tag): tests, builds signed universal and
+  arm64 release APKs, verifies signatures, and publishes a GitHub Release. The
+  workflow requires repository secrets `ANDROID_KEYSTORE_BASE64`,
+  `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`.
+
+Build the server executable locally with:
+
+```bash
+uv run python packaging/build_server.py
+uv run python packaging/smoke_test_server.py
+```
+
+To cut a release, bump the matching version (`pyproject.toml` or
+`mobile/pubspec.yaml`), then push a matching tag (`server-vX.Y.Z` or
+`mobile-vX.Y.Z`); the workflow validates tag versions and creates the GitHub
+Release.
 
 Tests cover filter URL building/parsing, HTML parsers (search results, work
 pages, restricted works), SQLite library filtering, background jobs/downloads

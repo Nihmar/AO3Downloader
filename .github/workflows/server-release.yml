@@ -1,0 +1,99 @@
+name: Server release
+
+on:
+  push:
+    tags: ["server-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Test server
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv python install 3.12
+      - run: uv sync --frozen --group dev --python 3.12
+      - run: uv run --python 3.12 ruff check .
+      - run: uv run --python 3.12 pytest -q
+
+  build:
+    name: Build server (${{ matrix.platform }})
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux-x64
+          - os: windows-latest
+            platform: windows-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Set up Python
+        run: uv python install 3.12
+      - name: Install dependencies
+        run: uv sync --frozen --group dev --python 3.12
+      - name: Build standalone executable
+        run: uv run --python 3.12 python packaging/build_server.py
+      - name: Smoke test executable
+        run: uv run --python 3.12 python packaging/smoke_test_server.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-${{ matrix.platform }}
+          path: dist/server/ao3downloader-server-*
+          if-no-files-found: error
+
+  release:
+    name: Publish server release
+    if: startsWith(github.ref, 'refs/tags/server-v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: server-*
+          path: release-assets
+          merge-multiple: true
+      - name: Generate combined checksums
+        run: |
+          cd release-assets
+          rm -f *.sha256
+          sha256sum ao3downloader-server-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#server-}"
+          NOTES=$(cat <<'NOTES_EOF'
+          Standalone AO3Downloader server builds for Linux and Windows.
+
+          ## Downloads
+          - **Linux x64**: `ao3downloader-server-@VERSION@-linux-x64.tar.gz` — extract, then run `./ao3downloader-server-@VERSION@/ao3downloader`.
+          - **Windows x64**: `ao3downloader-server-@VERSION@-windows-x64.zip` — extract, then run `ao3downloader-server-@VERSION@\ao3downloader.exe`.
+          - `SHA256SUMS.txt` contains checksums for all archives.
+
+          ## Notes
+          - First launch creates the local data directory (`~/.local/share/ao3downloader` on Linux, `%LOCALAPPDATA%\ao3downloader` on Windows; override with `AO3_DATA_DIR`).
+          - The server opens `http://127.0.0.1:8000` by default. Keep it on localhost, LAN, or Tailscale; do not expose it to the public internet.
+          - Unofficial project, not affiliated with AO3/OTW. Personal, non-commercial offline reading only. See `ACCEPTABLE_USE.md` and the project README.
+          - These executables are unsigned; verify checksums before running.
+          NOTES_EOF
+          )
+          NOTES="${NOTES//@VERSION@/$VERSION}"
+          gh release create "$TAG" release-assets/* \
+            --title "AO3Downloader Server ${VERSION}" \
+            --verify-tag \
+            --notes "$NOTES"
