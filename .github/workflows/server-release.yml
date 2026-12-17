@@ -93,7 +93,14 @@ jobs:
           NOTES_EOF
           )
           NOTES="${NOTES//@VERSION@/$VERSION}"
-          gh release create "$TAG" release-assets/* \
-            --title "AO3Downloader Server ${VERSION}" \
-            --verify-tag \
-            --notes "$NOTES"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --title "AO3Downloader Server ${VERSION}" \
+              --notes "$NOTES"
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "AO3Downloader Server ${VERSION}" \
+              --verify-tag \
+              --notes "$NOTES"
+          fi
