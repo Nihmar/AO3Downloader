@@ -26,6 +26,9 @@ final class ServerUrl {
     if (uri.host.isEmpty) {
       throw const FormatException('Enter the server host or IP address.');
     }
+    if (uri.userInfo.isNotEmpty) {
+      throw const FormatException('Do not include credentials in the server address.');
+    }
     final path = uri.path.replaceAll(RegExp(r'/+$'), '');
     final normalized = Uri(
       scheme: uri.scheme.toLowerCase(),

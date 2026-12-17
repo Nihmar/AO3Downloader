@@ -85,9 +85,16 @@ ReaderBook _readEpub(int workId, String path, String cacheDir) {
       );
     }
 
-    final linkChapters = <int?>[];
+    final linkChapters = <ReaderLinkTarget?>[];
     for (final target in book.links) {
-      linkChapters.add(chapterIndexByFile[target.file]);
+      final chapterIndex = chapterIndexByFile[target.file];
+      int? line;
+      if (chapterIndex != null && target.fragment.isNotEmpty) {
+        line = epubAnchorLine(book.chapters[chapterIndex].anchors, target.fragment);
+      }
+      linkChapters.add(
+        chapterIndex == null ? null : ReaderLinkTarget(chapterIndex: chapterIndex, line: line),
+      );
     }
 
     final infoTitle = book.info.title?.trim();

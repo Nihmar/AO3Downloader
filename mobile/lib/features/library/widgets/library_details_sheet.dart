@@ -12,6 +12,7 @@ import '../../../data/models/ao3_work.dart';
 import '../../../data/models/library_work.dart';
 import '../../../data/models/server_meta.dart';
 import '../../search/search_providers.dart';
+import '../../reader/reader_providers.dart';
 import '../library_providers.dart';
 
 Future<void> showLibraryWorkDetails(
@@ -20,6 +21,7 @@ Future<void> showLibraryWorkDetails(
   required ServerMeta meta,
   required ValueChanged<LibraryWork> onUpdated,
   required ValueChanged<int> onDeleted,
+  bool offline = false,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -32,6 +34,7 @@ Future<void> showLibraryWorkDetails(
         meta: meta,
         onUpdated: onUpdated,
         onDeleted: onDeleted,
+        offline: offline,
       ),
     ),
   );
@@ -43,12 +46,14 @@ final class _LibraryDetailsSheet extends ConsumerStatefulWidget {
     required this.meta,
     required this.onUpdated,
     required this.onDeleted,
+    this.offline = false,
   });
 
   final LibraryWork work;
   final ServerMeta meta;
   final ValueChanged<LibraryWork> onUpdated;
   final ValueChanged<int> onDeleted;
+  final bool offline;
 
   @override
   ConsumerState<_LibraryDetailsSheet> createState() => _LibraryDetailsSheetState();
@@ -95,17 +100,21 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
   }
 
   Future<void> _downloadOffline(LibraryFile file) async {
-    if (_downloading.containsKey(file.format)) return;
+    if (_downloading.containsKey(file.format) || widget.offline) return;
     setState(() {
       _downloading[file.format] = null;
       _error = null;
     });
     try {
+      if (file.format == 'html') {
+        await ref.read(readerRepositoryProvider).prefetchHtmlBook(_work.id);
+      }
       final record = await ref
           .read(fileCacheProvider)
           .download(
             _work.id,
             file.format,
+            version: '${file.size}:${file.downloadedAt}',
             onProgress: (received, total) {
               if (!mounted) return;
               setState(() {
@@ -135,7 +144,7 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
   }
 
   Future<void> _deleteFile(LibraryFile file) async {
-    if (_busy.contains('file:${file.format}')) return;
+    if (_busy.contains('file:${file.format}') || widget.offline) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -182,7 +191,7 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
   }
 
   Future<void> _convertEpub() async {
-    if (_busy.contains('convert')) return;
+    if (_busy.contains('convert') || widget.offline) return;
     setState(() {
       _busy.add('convert');
       _error = null;
@@ -202,6 +211,7 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
   }
 
   Future<void> _addFormat() async {
+    if (widget.offline) return;
     final job = await showModalBottomSheet<SubmittedJob>(
       context: context,
       isScrollControlled: true,
@@ -216,7 +226,7 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
   }
 
   Future<void> _updateWork() async {
-    if (_busy.contains('update')) return;
+    if (_busy.contains('update') || widget.offline) return;
     setState(() {
       _busy.add('update');
       _error = null;
@@ -235,7 +245,7 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
   }
 
   Future<void> _deleteWork() async {
-    if (_busy.contains('delete')) return;
+    if (_busy.contains('delete') || widget.offline) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -322,6 +332,21 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
                 borderRadius: BorderRadius.circular(12),
               ),
               child: Text(_error!, style: TextStyle(color: scheme.onErrorContainer)),
+            ),
+          ),
+        if (widget.offline)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+            child: Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(
+                'Offline cache: reading works, but changes and downloads require the server.',
+                style: TextStyle(color: scheme.onSurfaceVariant),
+              ),
             ),
           ),
         Expanded(
@@ -412,23 +437,23 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
                 label: const Text('AO3'),
               ),
               OutlinedButton.icon(
-                onPressed: busy ? null : _addFormat,
+                onPressed: busy || widget.offline ? null : _addFormat,
                 icon: const Icon(Icons.add, size: 17),
                 label: const Text('Add format'),
               ),
               OutlinedButton.icon(
-                onPressed: busy ? null : _updateWork,
+                onPressed: busy || widget.offline ? null : _updateWork,
                 icon: const Icon(Icons.refresh, size: 17),
                 label: const Text('Update'),
               ),
               if (canConvertHtml)
                 OutlinedButton.icon(
-                  onPressed: busy ? null : _convertEpub,
+                  onPressed: busy || widget.offline ? null : _convertEpub,
                   icon: const Icon(Icons.menu_book_outlined, size: 17),
                   label: Text(epubFile?.origin == 'converted' ? 'Rebuild EPUB' : 'Convert EPUB'),
                 ),
               OutlinedButton.icon(
-                onPressed: busy ? null : _deleteWork,
+                onPressed: busy || widget.offline ? null : _deleteWork,
                 style: OutlinedButton.styleFrom(foregroundColor: scheme.error),
                 icon: const Icon(Icons.delete_outline, size: 17),
                 label: const Text('Delete work'),
@@ -488,14 +513,14 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
                 ),
               if (offline == null)
                 OutlinedButton.icon(
-                  onPressed: isDownloading || _busy.contains('offline') ? null : () => _downloadOffline(file),
+                  onPressed: isDownloading || widget.offline ? null : () => _downloadOffline(file),
                   icon: isDownloading
                       ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
                       : const Icon(Icons.cloud_download_outlined, size: 17),
                   label: Text(isDownloading ? 'Saving…' : 'Save offline'),
                 ),
               OutlinedButton.icon(
-                onPressed: _busy.contains('file:${file.format}') ? null : () => _deleteFile(file),
+                onPressed: _busy.contains('file:${file.format}') || widget.offline ? null : () => _deleteFile(file),
                 style: OutlinedButton.styleFrom(foregroundColor: scheme.error),
                 icon: const Icon(Icons.delete_outline, size: 17),
                 label: const Text('Delete'),

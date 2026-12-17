@@ -203,21 +203,23 @@ Format adapters under one native reader shell:
 - [x] HTML reader adapter + progress sync/offline queue
 - [x] EPUB reader adapter + local picture cache/mapping progress
 - [x] PDF adapter via `pdfrx`
-- [x] Reader look settings (theme, font size), contents, links
-- [ ] Backend reader image proxy/cache endpoint (remote HTML images currently load natively; proxy remains for strict server-only image access/offline caching)
-- [x] HTML reader payload cache + offline progress queue; EPUB/PDF files cached locally
+- [x] Reader look settings (theme, font size), contents, links, anchor/endnote scrolling
+- [x] Backend reader image proxy/cache endpoint + client image cache
+- [x] HTML reader payload prefetch + image cache + offline progress queue; EPUB/PDF files cached locally with version revalidation and bounded LRU eviction
+- [x] HTML conversion isolated off the UI isolate; local per-format progress for EPUB/PDF
+- [ ] Windowed/block-sliver reader renderer (current renderer lays out a whole chapter at a time; large single-chapter works may need optimization)
 
-### Settings & account (planned / next)
-- [ ] Runtime settings get/update/reset
-- [ ] AO3 login, cookie import, verify, logout
-- [ ] Full cache management UI (reader/epub cache details)
+### Settings & account
+- [x] Runtime settings get/update/reset
+- [x] AO3 login, cookie import, verify, logout
+- [x] Full cache management UI (offline files, reader images, EPUB picture cache cleared)
 
 ### Polish & release
-- [x] Pending reading-progress sync queue
+- [x] Pending reading-progress sync queue + local per-format EPUB/PDF progress
 - [x] Widget/unit tests for existing features
 - [x] Debug and release APK build verification
 - [ ] Android 13+ device QA over LAN/Tailscale
-- [ ] Remote HTML reader image proxy/cache
+- [x] Remote HTML reader image proxy/cache
 
 ## Implementation phases
 
@@ -226,8 +228,15 @@ Format adapters under one native reader shell:
 3. **Queue** — Done (including local notifications + WorkManager 15-minute checks).
 4. **Library + offline file cache** — Done.
 5. **Native reader (Niman port + HTML/EPUB/PDF)** — Done (remote HTML image proxy/cache remains).
-6. **Offline polish, pending progress sync, remaining settings/account parity** — In progress (pending progress sync and reader caches done; AO3 auth/runtime settings in Settings next).
-7. **Full test pass, device QA, release APK build** — Debug and release APK builds verified; device QA remains.
+6. **Offline polish, pending progress sync, remaining settings/account parity** — Done.
+7. **Full test pass, device QA, release APK build** — Debug and signed release APK verified; Android device QA remains.
+
+## Signing
+
+Local release signing is configured through `android/key.properties` and
+`android/app/ao3downloader-release.jks` (both gitignored). Without
+`key.properties`, the Gradle config falls back to debug signing. The generated
+local release APK is signed with this local key.
 
 ## Verification commands
 

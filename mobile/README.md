@@ -2,7 +2,7 @@
 
 Flutter client for the local AO3 Downloader FastAPI server.
 
-## Current status (Phases 1–5)
+## Current status (Phases 1–5 + review fixes)
 
 - Android 13+ app (`minSdk = 33`)
 - Server URL onboarding with connection test (`GET /api/meta`)
@@ -33,9 +33,18 @@ Flutter client for the local AO3 Downloader FastAPI server.
   - theme-aware native Markdown rendering with images and external/internal
     link handling
 
-Remaining: remote HTML reader image proxy/cache, runtime settings + AO3 auth
-screens, full cache management UI, and device QA. See [`PLAN.md`](PLAN.md) for
-the full phased plan and status.
+- Runtime settings editor and AO3 account login/cookie/verify/logout in Settings
+- Reader image proxy/cache through the server, local reader image cache, offline
+  HTML reader prefetch, anchor/endnote navigation improvements
+- Bounded/versioned offline file cache with LRU eviction, bounded response
+  cache, local per-format reader progress for EPUB/PDF, isolated HTML
+  conversion, global foreground job polling with queue badge, notification tap
+  routing, and signed local release builds (gitignored `android/key.properties`
+  + `.jks`)
+
+Remaining: Android device QA over LAN/Tailscale and optional future polish
+(windowed reader renderer, smaller ABI-split release APKs). See
+[`PLAN.md`](PLAN.md) for the full phased plan and status.
 
 All AO3 access stays on the Python server; the app only talks HTTP to that
 server over private LAN/Tailscale.

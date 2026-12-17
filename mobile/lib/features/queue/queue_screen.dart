@@ -7,10 +7,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
-import '../../app/providers.dart';
-
 import '../../core/api_exception.dart';
 import '../../data/models/queue_job.dart';
+import 'jobs_monitor.dart';
 import 'queue_providers.dart';
 
 const Map<String, String> _statusLabels = {
@@ -42,21 +41,12 @@ final class QueueScreen extends ConsumerStatefulWidget {
 }
 
 final class _QueueScreenState extends ConsumerState<QueueScreen>
-    with AutomaticKeepAliveClientMixin, WidgetsBindingObserver {
-  List<QueueJob> _jobs = const [];
-  bool _queuePaused = false;
-  bool _initialLoading = true;
-  bool _refreshing = false;
-  bool _refreshQueued = false;
-  bool _fromCache = false;
-  String? _error;
-  Timer? _pollTimer;
+    with AutomaticKeepAliveClientMixin {
   final Map<int, QueueJob> _details = {};
   final Map<int, String> _detailErrors = {};
   final Set<int> _loadingDetails = {};
   final Set<int> _expanded = {};
   final Set<String> _busyActions = {};
-  Map<int, String> _lastStatuses = {};
 
   @override
   bool get wantKeepAlive => true;
@@ -64,25 +54,9 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    unawaited(_refresh(initial: true));
-  }
-
-  @override
-  void dispose() {
-    _pollTimer?.cancel();
-    WidgetsBinding.instance.removeObserver(this);
-    super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      unawaited(_refresh());
-    } else {
-      _pollTimer?.cancel();
-      _pollTimer = null;
-    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) ref.read(jobsMonitorProvider.notifier).start();
+    });
   }
 
   void _showMessage(String message, {SnackBarAction? action}) {
@@ -92,50 +66,25 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
     messenger.showSnackBar(SnackBar(content: Text(message), action: action));
   }
 
-  void _schedulePoll() {
-    _pollTimer?.cancel();
-    if (!mounted) return;
-    final lifecycle = WidgetsBinding.instance.lifecycleState ?? AppLifecycleState.resumed;
-    if (lifecycle != AppLifecycleState.resumed) return;
-    final pending = _jobs.any((job) => job.isPending);
-    _pollTimer = Timer(Duration(seconds: pending ? 4 : 15), () {
-      _pollTimer = null;
-      unawaited(_refresh());
-    });
-  }
+  Future<void> _refresh() => ref.read(jobsMonitorProvider.notifier).refreshNow();
 
-  Future<void> _refresh({bool initial = false}) async {
-    if (_refreshing) {
-      _refreshQueued = true;
-      return;
+  void _onMonitorChanged(JobsMonitorState? previous, JobsMonitorState next) {
+    if (!mounted) return;
+    if (previous != null) {
+      final oldStatuses = {for (final job in previous.jobs) job.id: job.status};
+      for (final job in next.jobs) {
+        final old = oldStatuses[job.id];
+        final wasPending = old == 'queued' || old == 'running' || old == 'paused';
+        if (wasPending && _finishedStatuses.contains(job.status)) {
+          _showMessage(_finishedMessage(job));
+        }
+      }
     }
-    if (initial && mounted) {
+    final ids = next.jobs.map((job) => job.id).toSet();
+    final removedDetails = _details.keys.where((id) => !ids.contains(id)).toList();
+    final removedExpanded = _expanded.where((id) => !ids.contains(id)).toList();
+    if (removedDetails.isNotEmpty || removedExpanded.isNotEmpty) {
       setState(() {
-        _initialLoading = _jobs.isEmpty;
-        _error = null;
-      });
-    } else if (mounted) {
-      setState(() => _refreshing = true);
-    }
-    try {
-      final data = await ref.read(jobsRepositoryProvider).listJobs(limit: 100);
-      if (!mounted) return;
-      final oldStatuses = _lastStatuses;
-      final serverUrl = ref.read(serverUrlProvider) ?? '';
-      final notificationService = ref.read(notificationServiceProvider);
-      final transitions = await notificationService.recordAndFindFinished(serverUrl, data.jobs);
-      if (!mounted) return;
-      _lastStatuses = {for (final job in data.jobs) job.id: job.status};
-      final ids = data.jobs.map((job) => job.id).toSet();
-      final removedDetails = _details.keys.where((id) => !ids.contains(id)).toList();
-      final removedExpanded = _expanded.where((id) => !ids.contains(id)).toList();
-      setState(() {
-        _jobs = data.jobs;
-        _queuePaused = data.paused;
-        _fromCache = data.fromCache;
-        _error = null;
-        _initialLoading = false;
-        _refreshing = false;
         for (final id in removedDetails) {
           _details.remove(id);
           _detailErrors.remove(id);
@@ -145,42 +94,15 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
           _expanded.remove(id);
         }
       });
-      for (final job in transitions) {
-        _showMessage(_finishedMessage(job));
-      }
-      if (transitions.isNotEmpty) {
-        unawaited(notificationService.notifyFinished(transitions));
-      }
-      for (final id in _expanded.toList()) {
-        final job = data.jobs.where((item) => item.id == id).firstOrNull;
-        if (job == null || job.kind == 'bulk') continue;
-        final needsDetail =
-            !_details.containsKey(id) ||
-            job.isPending ||
-            oldStatuses[id] != job.status;
-        if (needsDetail) unawaited(_loadDetail(id, silent: true));
-      }
-    } on ApiException catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _error = error.message;
-        _initialLoading = false;
-        _refreshing = false;
-        if (_jobs.isNotEmpty) _fromCache = true;
-      });
-    } on Object catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _error = 'Could not load the queue: $error';
-        _initialLoading = false;
-        _refreshing = false;
-      });
     }
-    if (!mounted) return;
-    _schedulePoll();
-    if (_refreshQueued) {
-      _refreshQueued = false;
-      unawaited(_refresh());
+    for (final id in _expanded.toList()) {
+      final job = next.jobs.where((item) => item.id == id).firstOrNull;
+      if (job == null || job.kind == 'bulk') continue;
+      final needsDetail =
+          !_details.containsKey(id) ||
+          job.isPending ||
+          _details[id]?.status != job.status;
+      if (needsDetail) unawaited(_loadDetail(id, silent: true));
     }
   }
 
@@ -290,19 +212,27 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    ref.listen<JobsMonitorState>(jobsMonitorProvider, _onMonitorChanged);
+    final monitor = ref.watch(jobsMonitorProvider);
+    final jobs = monitor.jobs;
+    final queuePaused = monitor.paused;
+    final initialLoading = monitor.loading;
+    final refreshing = monitor.refreshing;
+    final fromCache = monitor.fromCache;
+    final error = monitor.error;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final pendingCount = _jobs.where((job) => job.isPending).length;
-    final hasFinished = _jobs.any((job) => _finishedStatuses.contains(job.status));
-    final pausable = _jobs.where((job) => job.canPause).length;
-    final resumable = _jobs.where((job) => job.canResume).length;
-    final pauseAllDisabled = _fromCache ||
+    final pendingCount = jobs.where((job) => job.isPending).length;
+    final hasFinished = jobs.any((job) => _finishedStatuses.contains(job.status));
+    final pausable = jobs.where((job) => job.canPause).length;
+    final resumable = jobs.where((job) => job.canResume).length;
+    final pauseAllDisabled = fromCache ||
         _busyActions.contains('all:pause') ||
-        (_queuePaused && pausable == 0);
-    final resumeAllDisabled = _fromCache ||
+        (queuePaused && pausable == 0);
+    final resumeAllDisabled = fromCache ||
         _busyActions.contains('all:resume') ||
-        (!_queuePaused && resumable == 0);
-    final movableJobs = _jobs.where((job) => job.canMove).toList(growable: false);
+        (!queuePaused && resumable == 0);
+    final movableJobs = jobs.where((job) => job.canMove).toList(growable: false);
 
     return RefreshIndicator(
       onRefresh: () => _refresh(),
@@ -363,7 +293,7 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
                                 label: const Text('Resume all'),
                               ),
                               OutlinedButton.icon(
-                                onPressed: _fromCache ||
+                                onPressed: fromCache ||
                                         !hasFinished ||
                                         _busyActions.contains('all:clear')
                                     ? null
@@ -373,8 +303,8 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
                               ),
                               IconButton(
                                 tooltip: 'Refresh queue',
-                                onPressed: _refreshing ? null : () => _refresh(),
-                                icon: _refreshing
+                                onPressed: refreshing ? null : () => _refresh(),
+                                icon: refreshing
                                     ? const SizedBox(
                                         width: 18,
                                         height: 18,
@@ -384,11 +314,11 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
                               ),
                             ],
                           ),
-                          if (_jobs.isNotEmpty) ...[
+                          if (jobs.isNotEmpty) ...[
                             const SizedBox(height: 8),
                             Text(
                               '$pendingCount unfinished job${pendingCount == 1 ? '' : 's'} · '
-                              'auto-refreshes ${_jobs.any((job) => job.isPending) ? 'every 4s' : 'when idle'}',
+                              'auto-refreshes ${jobs.any((job) => job.isPending) ? 'every 4s' : 'when idle'}',
                               style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                             ),
                           ],
@@ -396,7 +326,7 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
                       ),
                     ),
                   ),
-                  if (_queuePaused) ...[
+                  if (queuePaused) ...[
                     const SizedBox(height: 10),
                     _Banner(
                       icon: Icons.pause_circle_outline,
@@ -405,7 +335,7 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
                       text: 'Queue paused. Running jobs stop after their current work and new jobs wait until you resume.',
                     ),
                   ],
-                  if (_fromCache) ...[
+                  if (fromCache) ...[
                     const SizedBox(height: 10),
                     _Banner(
                       icon: Icons.cloud_off_outlined,
@@ -414,13 +344,13 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
                       text: 'Showing a cached queue snapshot. Controls are disabled until the server is reachable.',
                     ),
                   ],
-                  if (_error != null && _jobs.isNotEmpty) ...[
+                  if (error != null && jobs.isNotEmpty) ...[
                     const SizedBox(height: 10),
                     _Banner(
                       icon: Icons.error_outline,
                       background: scheme.errorContainer,
                       foreground: scheme.onErrorContainer,
-                      text: _error!,
+                      text: error,
                     ),
                   ],
                   const SizedBox(height: 10),
@@ -428,12 +358,12 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
               ),
             ),
           ),
-          if (_initialLoading)
+          if (initialLoading)
             const SliverFillRemaining(
               hasScrollBody: false,
               child: Center(child: CircularProgressIndicator()),
             )
-          else if (_error != null && _jobs.isEmpty)
+          else if (error != null && jobs.isEmpty)
             SliverFillRemaining(
               hasScrollBody: false,
               child: Padding(
@@ -450,7 +380,7 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
                           Text('Could not load the queue', style: theme.textTheme.titleMedium),
                           const SizedBox(height: 6),
                           Text(
-                            _error!,
+                            error,
                             textAlign: TextAlign.center,
                             style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                           ),
@@ -467,7 +397,7 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
                 ),
               ),
             )
-          else if (_jobs.isEmpty)
+          else if (jobs.isEmpty)
             SliverFillRemaining(
               hasScrollBody: false,
               child: Padding(
@@ -500,12 +430,12 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
             SliverPadding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               sliver: SliverList.builder(
-                itemCount: _jobs.length,
+                itemCount: jobs.length,
                 itemBuilder: (context, index) {
-                  final job = _jobs[index];
+                  final job = jobs[index];
                   return Padding(
-                    padding: EdgeInsets.only(bottom: index == _jobs.length - 1 ? 0 : 12),
-                    child: _buildJobCard(theme, job, movableJobs),
+                    padding: EdgeInsets.only(bottom: index == jobs.length - 1 ? 0 : 12),
+                    child: _buildJobCard(theme, job, movableJobs, fromCache),
                   );
                 },
               ),
@@ -516,14 +446,14 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
     );
   }
 
-  Widget _buildJobCard(ThemeData theme, QueueJob job, List<QueueJob> movableJobs) {
+  Widget _buildJobCard(ThemeData theme, QueueJob job, List<QueueJob> movableJobs, bool fromCache) {
     final scheme = theme.colorScheme;
     final kindLabel = _kindLabels[job.kind] ?? job.kind;
     final progress = _jobProgress(job);
     final detail = _details[job.id];
     final items = detail?.items;
     final isExpanded = _expanded.contains(job.id);
-    final busy = _isBusyForJob(job.id) || _fromCache;
+    final busy = _isBusyForJob(job.id) || fromCache;
     final movableIndex = movableJobs.indexWhere((item) => item.id == job.id);
     final canMoveUp = movableIndex > 0;
     final canMoveDown = movableIndex >= 0 && movableIndex < movableJobs.length - 1;

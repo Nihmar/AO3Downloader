@@ -45,6 +45,7 @@ class OfflineFiles extends Table {
   TextColumn get format => text()();
   TextColumn get localPath => text()();
   IntColumn get size => integer()();
+  TextColumn get version => text().withDefault(const Constant(''))();
   DateTimeColumn get downloadedAt => dateTime()();
 
   @override
@@ -56,7 +57,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase(super.e);
 
   @override
-  int get schemaVersion => 2;
+  int get schemaVersion => 3;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -64,6 +65,9 @@ class AppDatabase extends _$AppDatabase {
     onUpgrade: (m, from, to) async {
       if (from < 2) {
         await m.createTable(offlineFiles);
+      }
+      if (from == 2) {
+        await m.addColumn(offlineFiles, offlineFiles.version);
       }
     },
   );

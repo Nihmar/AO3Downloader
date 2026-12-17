@@ -68,24 +68,32 @@ final class ApiClient {
     try {
       final file = File(savePath);
       await file.parent.create(recursive: true);
-      final tempPath = '$savePath.part';
-      await _dio.download(
-        path,
-        tempPath,
-        queryParameters: query,
-        cancelToken: cancelToken,
-        onReceiveProgress: onProgress,
-      );
+      final tempPath = '$savePath.${DateTime.now().microsecondsSinceEpoch}.part';
       final tempFile = File(tempPath);
-      if (!await tempFile.exists()) {
-        throw const ApiException(
-          'The server returned an empty file.',
-          kind: ApiErrorKind.invalidResponse,
+      try {
+        await _dio.download(
+          path,
+          tempPath,
+          queryParameters: query,
+          cancelToken: cancelToken,
+          onReceiveProgress: onProgress,
         );
+        if (!await tempFile.exists()) {
+          throw const ApiException(
+            'The server returned an empty file.',
+            kind: ApiErrorKind.invalidResponse,
+          );
+        }
+        if (await file.exists()) await file.delete();
+        await tempFile.rename(savePath);
+        return await file.length();
+      } finally {
+        try {
+          if (await tempFile.exists()) await tempFile.delete();
+        } on FileSystemException {
+          // Best-effort cleanup of a stale partial download.
+        }
       }
-      if (await file.exists()) await file.delete();
-      await tempFile.rename(savePath);
-      return await file.length();
     } on DioException catch (error) {
       if (error.type == DioExceptionType.cancel) {
         throw const RequestCancelledException();

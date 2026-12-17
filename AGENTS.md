@@ -111,8 +111,10 @@ tests/
   after changing `app_database.dart` with `dart run build_runner build`). The
   Android client must never call AO3 directly; all AO3 access stays in Python.
   It targets Android 13+ (API 33) and connects to the server over LAN/Tailscale
-  HTTP; cleartext traffic is enabled only for that private local use. Do not
-  add GitHub Actions/CI workflows (the repository is private).
+  HTTP; cleartext traffic is enabled only for that private local use. Local
+  release signing uses gitignored `mobile/android/key.properties` + `.jks`
+  (falls back to debug signing when absent). Do not add GitHub Actions/CI
+  workflows (the repository is private).
 - Update `README.md` when user-facing behavior/config changes.
 
 ## Notes / known trade-offs

@@ -35,8 +35,9 @@ from .jobs import (
     list_jobs,
 )
 from .library import store
-from .library.epub import EpubConversionError, convert_work_to_epub
+from .library.epub import EpubConversionError, EpubImageFetcher, convert_work_to_epub
 from .library.paths import safe_join
+from .library.reader_images import collect_image_sources, fetch_reader_image
 
 logger = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).parent / "static"
@@ -551,6 +552,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "progress": work.get("progress"),
             "source": book.source or work.get("url"),
         }
+
+    @app.get("/api/library/works/{work_id}/reader/image")
+    def library_reader_image(work_id: int, src: str = Query(default="")):
+        _, book = _load_reader_book(work_id)
+        src = src.strip()
+        if not src or src not in collect_image_sources(book):
+            raise HTTPException(status_code=404, detail="Image is not referenced by this work.")
+        if src.lower().startswith("data:image/"):
+            raise HTTPException(
+                status_code=400, detail="Data URI images are handled by the client."
+            )
+        cache_dir = settings.data_dir / "reader_images"
+        fetcher = EpubImageFetcher(settings.user_agent)
+        try:
+            cached = fetch_reader_image(cache_dir, src, fetcher)
+        finally:
+            fetcher.close()
+        if cached is None:
+            raise HTTPException(status_code=404, detail="Could not load this image.")
+        path, mime = cached
+        return FileResponse(path, media_type=mime)
 
     @app.post("/api/library/works/{work_id}/progress")
     def library_progress(work_id: int, payload: ProgressRequest):

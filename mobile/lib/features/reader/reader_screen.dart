@@ -14,6 +14,8 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../app/providers.dart';
 import '../../core/api_exception.dart';
+import '../../core/preferences/app_preferences.dart';
+import '../../data/models/library_work.dart';
 import '../../data/models/reader_book.dart';
 import '../../data/repositories/reader_repository.dart';
 import '../library/library_providers.dart';
@@ -41,9 +43,12 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   bool _restoring = false;
   Timer? _saveTimer;
   Timer? _restoreTimer;
-  Timer? _chapterTimer;
   late double _fontSize;
   late final ReaderRepository _repository;
+  late final AppPreferences _preferences;
+  late final LibraryRefreshNotifier _libraryRefresh;
+  final Map<String, Future<String>> _imageFutures = {};
+  int _pdfInitialPage = 1;
 
   @override
   void initState() {
@@ -51,8 +56,10 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     _format = const {'html', 'epub', 'pdf'}.contains(widget.initialFormat)
         ? widget.initialFormat
         : 'html';
-    _fontSize = ref.read(preferencesProvider).readerFontSize;
+    _preferences = ref.read(preferencesProvider);
+    _fontSize = _preferences.readerFontSize;
     _repository = ref.read(readerRepositoryProvider);
+    _libraryRefresh = ref.read(libraryRefreshTickProvider.notifier);
     _scroll.addListener(_onScroll);
     unawaited(_repository.flushPendingProgress());
     unawaited(_load());
@@ -62,8 +69,8 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   void dispose() {
     _saveTimer?.cancel();
     _restoreTimer?.cancel();
-    _chapterTimer?.cancel();
     _saveProgressNow();
+    _libraryRefresh.bump();
     _scroll.removeListener(_onScroll);
     _scroll.dispose();
     super.dispose();
@@ -86,14 +93,28 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     final book = _book;
     if (book == null || book.chapters.isEmpty) return;
     final index = _chapterIndex.clamp(0, book.chapters.length - 1);
-    unawaited(
-      _repository.saveProgress(
-            workId: widget.workId,
-            chapterIndex: index,
-            scrollPercent: _currentPercent(),
-            chapterTitle: book.chapters[index].title,
-          ),
-    );
+    final title = book.chapters[index].title;
+    final percent = _currentPercent();
+    if (_format == 'html') {
+      unawaited(
+        _repository.saveProgress(
+          workId: widget.workId,
+          chapterIndex: index,
+          scrollPercent: percent,
+          chapterTitle: title,
+        ),
+      );
+    } else {
+      unawaited(
+        _preferences.setReaderProgress(
+          widget.workId,
+          _format,
+          chapterIndex: index,
+          scrollPercent: percent,
+          chapterTitle: title,
+        ),
+      );
+    }
   }
 
   Future<void> _load() async {
@@ -104,6 +125,8 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     });
     try {
       if (_format == 'pdf') {
+        _pdfInitialPage = (_preferences.getReaderProgress(widget.workId, 'pdf')?.chapterIndex ?? 1)
+            .clamp(1, 100000);
         final path = await _repository.ensurePdfFile(
               widget.workId,
               onProgress: (progress) {
@@ -119,19 +142,23 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       }
       ReaderBook book;
       if (_format == 'epub') {
-        final progressFuture = ref
-            .read(libraryRepositoryProvider)
-            .getWork(widget.workId)
-            .then((work) => work.progress)
-            .catchError((Object _) => null);
         book = await _repository.openEpubBook(
-              widget.workId,
-              onProgress: (progress) {
-                if (mounted) setState(() => _downloadProgress = progress);
-              },
-            );
-        final saved = await progressFuture;
-        book = book.withProgress(saved);
+          widget.workId,
+          onProgress: (progress) {
+            if (mounted) setState(() => _downloadProgress = progress);
+          },
+        );
+        final local = _preferences.getReaderProgress(widget.workId, 'epub');
+        if (local != null) {
+          book = book.withProgress(
+            ReadingProgress(
+              chapterIndex: local.chapterIndex,
+              scrollPercent: local.scrollPercent,
+              chapterTitle: local.chapterTitle,
+              updatedAt: '',
+            ),
+          );
+        }
       } else {
         book = await _repository.fetchHtmlBook(widget.workId);
       }
@@ -172,7 +199,7 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     }
   }
 
-  void _restoreScroll(double percent) {
+  void _restoreScroll(double percent, {bool saveAfter = false}) {
     _restoring = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -185,43 +212,53 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         if (mounted) {
           _restoring = false;
           if (_scroll.hasClients) _scroll.jumpTo(_scroll.offset);
+          if (saveAfter) _saveProgressNow();
         }
       });
     });
   }
 
-  void _goToChapter(int index) {
+  double _linePercent(int line, String markdown) {
+    final total = '\n'.allMatches(markdown).length + 1;
+    if (total <= 1) return 0;
+    return ((line.clamp(0, total - 1) / total) * 100).clamp(0, 100).toDouble();
+  }
+
+  void _scrollToAnchorLine(int line, String markdown) {
+    if (!_scroll.hasClients) return;
+    final percent = _linePercent(line, markdown);
+    final target = _scroll.position.maxScrollExtent * (percent / 100);
+    _scroll.animateTo(
+      target,
+      duration: const Duration(milliseconds: 240),
+      curve: Curves.easeOut,
+    );
+  }
+
+  void _goToChapter(int index, {int? anchorLine}) {
     final book = _book;
     if (book == null || book.chapters.isEmpty) return;
     final target = index.clamp(0, book.chapters.length - 1);
     if (target == _chapterIndex) {
-      if (_scroll.hasClients) _scroll.animateTo(0, duration: const Duration(milliseconds: 220), curve: Curves.easeOut);
+      if (anchorLine != null) {
+        _scrollToAnchorLine(anchorLine, book.chapters[target].markdown);
+      } else if (_scroll.hasClients) {
+        _scroll.animateTo(0, duration: const Duration(milliseconds: 220), curve: Curves.easeOut);
+      }
       return;
     }
     _saveProgressNow();
-    setState(() {
-      _chapterIndex = target;
-      _restoring = true;
-    });
+    setState(() => _chapterIndex = target);
+    final percent = anchorLine == null ? 0.0 : _linePercent(anchorLine, book.chapters[target].markdown);
     if (_scroll.hasClients) _scroll.jumpTo(0);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      if (_scroll.hasClients) _scroll.jumpTo(0);
-      _chapterTimer?.cancel();
-      _chapterTimer = Timer(const Duration(milliseconds: 120), () {
-        if (mounted) {
-          _restoring = false;
-          _saveProgressNow();
-        }
-      });
-    });
+    _restoreScroll(percent, saveAfter: true);
   }
 
   void _changeFontSize(double delta) {
     final next = (_fontSize + delta).clamp(14.0, 32.0);
     if (next == _fontSize) return;
     setState(() => _fontSize = next);
-    unawaited(ref.read(preferencesProvider).setReaderFontSize(next));
+    unawaited(_preferences.setReaderFontSize(next));
   }
 
   Future<void> _openContents() async {
@@ -294,9 +331,15 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       final book = _book;
       if (book == null) return;
       for (var i = 0; i < book.chapters.length; i++) {
-        if (book.chapters[i].anchors.containsKey(target) ||
-            RegExp('id\\s*=\\s*["\']${RegExp.escape(target)}["\']').hasMatch(book.chapters[i].markdown)) {
-          if (i != _chapterIndex) _goToChapter(i);
+        final chapter = book.chapters[i];
+        final line = chapter.anchors[target];
+        if (line != null ||
+            RegExp('id\\s*=\\s*["\']${RegExp.escape(target)}["\']').hasMatch(chapter.markdown)) {
+          if (i != _chapterIndex) {
+            _goToChapter(i, anchorLine: line);
+          } else if (line != null) {
+            _scrollToAnchorLine(line, chapter.markdown);
+          }
           return;
         }
       }
@@ -307,14 +350,23 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       final book = _book;
       if (index == null || book == null || index < 0 || index >= book.linkChapters.length) return;
       final target = book.linkChapters[index];
-      if (target != null) _goToChapter(target);
+      if (target != null) _goToChapter(target.chapterIndex, anchorLine: target.line);
       return;
     }
     final uri = Uri.tryParse(href);
     if (uri == null) return;
     if (uri.scheme == 'http' || uri.scheme == 'https' || uri.scheme == 'mailto') {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
+      final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!opened && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not open this link.')),
+        );
+      }
     }
+  }
+
+  Future<String> _localImage(String src) {
+    return _imageFutures.putIfAbsent(src, () => _repository.ensureReaderImage(widget.workId, src));
   }
 
   Widget _imageBuilder(BuildContext context, MarkdownImageConfig config) {
@@ -328,6 +380,36 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         fit: BoxFit.contain,
         errorBuilder: _imageError,
       );
+    }
+    if (uri.path.contains('/api/library/works/${widget.workId}/reader/image')) {
+      final src = uri.queryParameters['src'];
+      if (src != null && src.isNotEmpty) {
+        return FutureBuilder<String>(
+          future: _localImage(src),
+          builder: (context, snapshot) {
+            if (snapshot.hasData) {
+              return Image.file(
+                File(snapshot.data!),
+                fit: BoxFit.contain,
+                errorBuilder: _imageError,
+              );
+            }
+            if (snapshot.hasError) {
+              return _imageError(context, snapshot.error!, snapshot.stackTrace);
+            }
+            return const Padding(
+              padding: EdgeInsets.all(12),
+              child: Center(
+                child: SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              ),
+            );
+          },
+        );
+      }
     }
     if (key.startsWith('data:image/')) {
       try {
@@ -511,7 +593,24 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     if (_format == 'pdf') {
       final path = _pdfPath;
       if (path == null) return const SizedBox.shrink();
-      return PdfViewer.file(path);
+      return PdfViewer.file(
+        path,
+        initialPageNumber: _pdfInitialPage,
+        params: PdfViewerParams(
+          onPageChanged: (page) {
+            if (page == null) return;
+            unawaited(
+              _preferences.setReaderProgress(
+                widget.workId,
+                'pdf',
+                chapterIndex: page,
+                scrollPercent: 0,
+                chapterTitle: 'Page $page',
+              ),
+            );
+          },
+        ),
+      );
     }
     if (book == null || book.chapters.isEmpty) {
       return const Center(child: Text('No readable chapters.'));

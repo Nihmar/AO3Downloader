@@ -223,6 +223,9 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
         fromCache: response.fromCache,
       );
     });
+    if (works.isEmpty && response.total > 1 && response.page > 1) {
+      unawaited(_runSearch(page: response.page - 1, silent: true));
+    }
   }
 
   Future<void> _openDetails(LibraryWork work, ServerMeta meta) async {
@@ -232,6 +235,7 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
       meta: meta,
       onUpdated: _replaceWork,
       onDeleted: _removeWork,
+      offline: _fromCache,
     );
   }
 
@@ -401,6 +405,10 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    ref.listen<int>(libraryRefreshTickProvider, (previous, next) {
+      if (!mounted) return;
+      unawaited(_runSearch(page: _filters.page, silent: true));
+    });
     final metaAsync = ref.watch(metaProvider);
     return metaAsync.when(
       loading: () => const Center(child: CircularProgressIndicator()),

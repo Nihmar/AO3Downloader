@@ -1084,6 +1084,18 @@ class $OfflineFilesTable extends OfflineFiles
     type: DriftSqlType.int,
     requiredDuringInsert: true,
   );
+  static const VerificationMeta _versionMeta = const VerificationMeta(
+    'version',
+  );
+  @override
+  late final GeneratedColumn<String> version = GeneratedColumn<String>(
+    'version',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
   static const VerificationMeta _downloadedAtMeta = const VerificationMeta(
     'downloadedAt',
   );
@@ -1102,6 +1114,7 @@ class $OfflineFilesTable extends OfflineFiles
     format,
     localPath,
     size,
+    version,
     downloadedAt,
   ];
   @override
@@ -1156,6 +1169,12 @@ class $OfflineFilesTable extends OfflineFiles
     } else if (isInserting) {
       context.missing(_sizeMeta);
     }
+    if (data.containsKey('version')) {
+      context.handle(
+        _versionMeta,
+        version.isAcceptableOrUnknown(data['version']!, _versionMeta),
+      );
+    }
     if (data.containsKey('downloaded_at')) {
       context.handle(
         _downloadedAtMeta,
@@ -1196,6 +1215,10 @@ class $OfflineFilesTable extends OfflineFiles
         DriftSqlType.int,
         data['${effectivePrefix}size'],
       )!,
+      version: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}version'],
+      )!,
       downloadedAt: attachedDatabase.typeMapping.read(
         DriftSqlType.dateTime,
         data['${effectivePrefix}downloaded_at'],
@@ -1215,6 +1238,7 @@ class OfflineFile extends DataClass implements Insertable<OfflineFile> {
   final String format;
   final String localPath;
   final int size;
+  final String version;
   final DateTime downloadedAt;
   const OfflineFile({
     required this.serverUrl,
@@ -1222,6 +1246,7 @@ class OfflineFile extends DataClass implements Insertable<OfflineFile> {
     required this.format,
     required this.localPath,
     required this.size,
+    required this.version,
     required this.downloadedAt,
   });
   @override
@@ -1232,6 +1257,7 @@ class OfflineFile extends DataClass implements Insertable<OfflineFile> {
     map['format'] = Variable<String>(format);
     map['local_path'] = Variable<String>(localPath);
     map['size'] = Variable<int>(size);
+    map['version'] = Variable<String>(version);
     map['downloaded_at'] = Variable<DateTime>(downloadedAt);
     return map;
   }
@@ -1243,6 +1269,7 @@ class OfflineFile extends DataClass implements Insertable<OfflineFile> {
       format: Value(format),
       localPath: Value(localPath),
       size: Value(size),
+      version: Value(version),
       downloadedAt: Value(downloadedAt),
     );
   }
@@ -1258,6 +1285,7 @@ class OfflineFile extends DataClass implements Insertable<OfflineFile> {
       format: serializer.fromJson<String>(json['format']),
       localPath: serializer.fromJson<String>(json['localPath']),
       size: serializer.fromJson<int>(json['size']),
+      version: serializer.fromJson<String>(json['version']),
       downloadedAt: serializer.fromJson<DateTime>(json['downloadedAt']),
     );
   }
@@ -1270,6 +1298,7 @@ class OfflineFile extends DataClass implements Insertable<OfflineFile> {
       'format': serializer.toJson<String>(format),
       'localPath': serializer.toJson<String>(localPath),
       'size': serializer.toJson<int>(size),
+      'version': serializer.toJson<String>(version),
       'downloadedAt': serializer.toJson<DateTime>(downloadedAt),
     };
   }
@@ -1280,6 +1309,7 @@ class OfflineFile extends DataClass implements Insertable<OfflineFile> {
     String? format,
     String? localPath,
     int? size,
+    String? version,
     DateTime? downloadedAt,
   }) => OfflineFile(
     serverUrl: serverUrl ?? this.serverUrl,
@@ -1287,6 +1317,7 @@ class OfflineFile extends DataClass implements Insertable<OfflineFile> {
     format: format ?? this.format,
     localPath: localPath ?? this.localPath,
     size: size ?? this.size,
+    version: version ?? this.version,
     downloadedAt: downloadedAt ?? this.downloadedAt,
   );
   OfflineFile copyWithCompanion(OfflineFilesCompanion data) {
@@ -1296,6 +1327,7 @@ class OfflineFile extends DataClass implements Insertable<OfflineFile> {
       format: data.format.present ? data.format.value : this.format,
       localPath: data.localPath.present ? data.localPath.value : this.localPath,
       size: data.size.present ? data.size.value : this.size,
+      version: data.version.present ? data.version.value : this.version,
       downloadedAt: data.downloadedAt.present
           ? data.downloadedAt.value
           : this.downloadedAt,
@@ -1310,14 +1342,22 @@ class OfflineFile extends DataClass implements Insertable<OfflineFile> {
           ..write('format: $format, ')
           ..write('localPath: $localPath, ')
           ..write('size: $size, ')
+          ..write('version: $version, ')
           ..write('downloadedAt: $downloadedAt')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode =>
-      Object.hash(serverUrl, workId, format, localPath, size, downloadedAt);
+  int get hashCode => Object.hash(
+    serverUrl,
+    workId,
+    format,
+    localPath,
+    size,
+    version,
+    downloadedAt,
+  );
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -1327,6 +1367,7 @@ class OfflineFile extends DataClass implements Insertable<OfflineFile> {
           other.format == this.format &&
           other.localPath == this.localPath &&
           other.size == this.size &&
+          other.version == this.version &&
           other.downloadedAt == this.downloadedAt);
 }
 
@@ -1336,6 +1377,7 @@ class OfflineFilesCompanion extends UpdateCompanion<OfflineFile> {
   final Value<String> format;
   final Value<String> localPath;
   final Value<int> size;
+  final Value<String> version;
   final Value<DateTime> downloadedAt;
   final Value<int> rowid;
   const OfflineFilesCompanion({
@@ -1344,6 +1386,7 @@ class OfflineFilesCompanion extends UpdateCompanion<OfflineFile> {
     this.format = const Value.absent(),
     this.localPath = const Value.absent(),
     this.size = const Value.absent(),
+    this.version = const Value.absent(),
     this.downloadedAt = const Value.absent(),
     this.rowid = const Value.absent(),
   });
@@ -1353,6 +1396,7 @@ class OfflineFilesCompanion extends UpdateCompanion<OfflineFile> {
     required String format,
     required String localPath,
     required int size,
+    this.version = const Value.absent(),
     required DateTime downloadedAt,
     this.rowid = const Value.absent(),
   }) : serverUrl = Value(serverUrl),
@@ -1367,6 +1411,7 @@ class OfflineFilesCompanion extends UpdateCompanion<OfflineFile> {
     Expression<String>? format,
     Expression<String>? localPath,
     Expression<int>? size,
+    Expression<String>? version,
     Expression<DateTime>? downloadedAt,
     Expression<int>? rowid,
   }) {
@@ -1376,6 +1421,7 @@ class OfflineFilesCompanion extends UpdateCompanion<OfflineFile> {
       if (format != null) 'format': format,
       if (localPath != null) 'local_path': localPath,
       if (size != null) 'size': size,
+      if (version != null) 'version': version,
       if (downloadedAt != null) 'downloaded_at': downloadedAt,
       if (rowid != null) 'rowid': rowid,
     });
@@ -1387,6 +1433,7 @@ class OfflineFilesCompanion extends UpdateCompanion<OfflineFile> {
     Value<String>? format,
     Value<String>? localPath,
     Value<int>? size,
+    Value<String>? version,
     Value<DateTime>? downloadedAt,
     Value<int>? rowid,
   }) {
@@ -1396,6 +1443,7 @@ class OfflineFilesCompanion extends UpdateCompanion<OfflineFile> {
       format: format ?? this.format,
       localPath: localPath ?? this.localPath,
       size: size ?? this.size,
+      version: version ?? this.version,
       downloadedAt: downloadedAt ?? this.downloadedAt,
       rowid: rowid ?? this.rowid,
     );
@@ -1419,6 +1467,9 @@ class OfflineFilesCompanion extends UpdateCompanion<OfflineFile> {
     if (size.present) {
       map['size'] = Variable<int>(size.value);
     }
+    if (version.present) {
+      map['version'] = Variable<String>(version.value);
+    }
     if (downloadedAt.present) {
       map['downloaded_at'] = Variable<DateTime>(downloadedAt.value);
     }
@@ -1436,6 +1487,7 @@ class OfflineFilesCompanion extends UpdateCompanion<OfflineFile> {
           ..write('format: $format, ')
           ..write('localPath: $localPath, ')
           ..write('size: $size, ')
+          ..write('version: $version, ')
           ..write('downloadedAt: $downloadedAt, ')
           ..write('rowid: $rowid')
           ..write(')'))
@@ -2104,6 +2156,7 @@ typedef $$OfflineFilesTableCreateCompanionBuilder =
       required String format,
       required String localPath,
       required int size,
+      Value<String> version,
       required DateTime downloadedAt,
       Value<int> rowid,
     });
@@ -2114,6 +2167,7 @@ typedef $$OfflineFilesTableUpdateCompanionBuilder =
       Value<String> format,
       Value<String> localPath,
       Value<int> size,
+      Value<String> version,
       Value<DateTime> downloadedAt,
       Value<int> rowid,
     });
@@ -2149,6 +2203,11 @@ class $$OfflineFilesTableFilterComposer
 
   ColumnFilters<int> get size => $composableBuilder(
     column: $table.size,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get version => $composableBuilder(
+    column: $table.version,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -2192,6 +2251,11 @@ class $$OfflineFilesTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get version => $composableBuilder(
+    column: $table.version,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<DateTime> get downloadedAt => $composableBuilder(
     column: $table.downloadedAt,
     builder: (column) => ColumnOrderings(column),
@@ -2221,6 +2285,9 @@ class $$OfflineFilesTableAnnotationComposer
 
   GeneratedColumn<int> get size =>
       $composableBuilder(column: $table.size, builder: (column) => column);
+
+  GeneratedColumn<String> get version =>
+      $composableBuilder(column: $table.version, builder: (column) => column);
 
   GeneratedColumn<DateTime> get downloadedAt => $composableBuilder(
     column: $table.downloadedAt,
@@ -2264,6 +2331,7 @@ class $$OfflineFilesTableTableManager
                 Value<String> format = const Value.absent(),
                 Value<String> localPath = const Value.absent(),
                 Value<int> size = const Value.absent(),
+                Value<String> version = const Value.absent(),
                 Value<DateTime> downloadedAt = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => OfflineFilesCompanion(
@@ -2272,6 +2340,7 @@ class $$OfflineFilesTableTableManager
                 format: format,
                 localPath: localPath,
                 size: size,
+                version: version,
                 downloadedAt: downloadedAt,
                 rowid: rowid,
               ),
@@ -2282,6 +2351,7 @@ class $$OfflineFilesTableTableManager
                 required String format,
                 required String localPath,
                 required int size,
+                Value<String> version = const Value.absent(),
                 required DateTime downloadedAt,
                 Value<int> rowid = const Value.absent(),
               }) => OfflineFilesCompanion.insert(
@@ -2290,6 +2360,7 @@ class $$OfflineFilesTableTableManager
                 format: format,
                 localPath: localPath,
                 size: size,
+                version: version,
                 downloadedAt: downloadedAt,
                 rowid: rowid,
               ),

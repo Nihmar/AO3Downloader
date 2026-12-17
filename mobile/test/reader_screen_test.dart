@@ -75,6 +75,7 @@ void main() {
       client,
       cache,
       FileCache(client: client, cache: cache, directoryProvider: () async => temp),
+      isolateHtml: false,
     );
     await tester.pumpWidget(
       ProviderScope(

@@ -30,6 +30,44 @@ final class _FakeAdapter implements HttpClientAdapter {
 }
 
 void main() {
+  test('revalidates cached work files by version and validates formats', () async {
+    final temp = await Directory.systemTemp.createTemp('ao3-file-cache-version-');
+    addTearDown(() => temp.delete(recursive: true));
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    var calls = 0;
+    final dio = Dio(BaseOptions(baseUrl: 'http://test:8000'));
+    dio.httpClientAdapter = _FakeAdapter((options) {
+      calls += 1;
+      if (options.path == '/api/library/works/1001/files/html') {
+        return ResponseBody.fromBytes(
+          utf8.encode('version $calls'),
+          200,
+          headers: {
+            Headers.contentTypeHeader: ['text/html'],
+          },
+        );
+      }
+      return ResponseBody.fromString('not found', 404);
+    });
+    final cache = CacheStore(db);
+    final fileCache = FileCache(
+      client: ApiClient(baseUrl: 'http://test:8000', dio: dio),
+      cache: cache,
+      directoryProvider: () async => temp,
+    );
+    final first = await fileCache.download(1001, 'html', version: '10:2026-01-01');
+    expect(calls, 1);
+    expect(await File(first.localPath).readAsString(), 'version 1');
+    final cached = await fileCache.download(1001, 'html', version: '10:2026-01-01');
+    expect(calls, 1);
+    expect(cached.localPath, first.localPath);
+    await fileCache.download(1001, 'html', version: '20:2026-01-02');
+    expect(calls, 2);
+    expect(await File(first.localPath).readAsString(), 'version 2');
+    expect(() => fileCache.download(1001, '../escape'), throwsArgumentError);
+  });
+
   test('downloads a work file into the offline cache and removes it', () async {
     final temp = await Directory.systemTemp.createTemp('ao3-file-cache-test-');
     addTearDown(() => temp.delete(recursive: true));

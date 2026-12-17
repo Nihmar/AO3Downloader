@@ -26,6 +26,7 @@ void main() {
       expect(() => ServerUrl.normalize('  '), throwsFormatException);
       expect(() => ServerUrl.normalize('ftp://example.com'), throwsFormatException);
       expect(() => ServerUrl.normalize('http://'), throwsFormatException);
+      expect(() => ServerUrl.normalize('http://user:pass@example.com:8000'), throwsFormatException);
     });
 
     test('tryNormalize returns null for invalid input', () {

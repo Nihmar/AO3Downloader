@@ -45,6 +45,8 @@ void main() {
   late CacheStore cache;
   late _FakeAdapter adapter;
   late ReaderRepository repository;
+  late Directory tempDir;
+  late FileCache fileCache;
 
   setUp(() {
     db = AppDatabase(NativeDatabase.memory());
@@ -53,13 +55,10 @@ void main() {
     final dio = Dio(BaseOptions(baseUrl: 'http://test:8000'));
     dio.httpClientAdapter = adapter;
     final client = ApiClient(baseUrl: 'http://test:8000', dio: dio);
-    final temp = Directory.systemTemp.createTempSync('ao3-reader-test-');
-    addTearDown(() => temp.deleteSync(recursive: true));
-    repository = ReaderRepository(
-      client,
-      cache,
-      FileCache(client: client, cache: cache, directoryProvider: () async => temp),
-    );
+    tempDir = Directory.systemTemp.createTempSync('ao3-reader-test-');
+    addTearDown(() => tempDir.deleteSync(recursive: true));
+    fileCache = FileCache(client: client, cache: cache, directoryProvider: () async => tempDir);
+    repository = ReaderRepository(client, cache, fileCache);
   });
 
   tearDown(() async {
@@ -109,6 +108,50 @@ void main() {
     final cached = await repository.fetchHtmlBook(1001);
     expect(cached.title, 'Test Work');
     expect(cached.chapters.single.markdown, contains('First line.'));
+  });
+
+  test('rewrites remote HTML images through the server proxy and caches them', () async {
+    final src = 'https://example.org/pic.png';
+    var imageCalls = 0;
+    adapter.handler = (options) {
+      if (options.path == '/api/library/works/1001/reader') {
+        return _json({
+          'title': 'Test Work',
+          'authors': ['Author One'],
+          'intro_html': '',
+          'chapters': [
+            {
+              'title': 'Chapter 1',
+              'html': '<p>Text</p><p><img src="$src" alt="Pic"/></p>',
+            },
+          ],
+          'work': {'id': 1001, 'title': 'Test Work'},
+        });
+      }
+      if (options.path == '/api/library/works/1001/reader/image') {
+        imageCalls += 1;
+        expect(options.queryParameters['src'], src);
+        return ResponseBody.fromBytes(
+          [0x89, 0x50, 0x4e, 0x47],
+          200,
+          headers: {
+            Headers.contentTypeHeader: ['image/png'],
+          },
+        );
+      }
+      return _json({'detail': 'unexpected'}, status: 404);
+    };
+    final book = await repository.fetchHtmlBook(1001);
+    final encoded = Uri.encodeQueryComponent(src);
+    expect(
+      book.chapters.single.markdown,
+      contains('/api/library/works/1001/reader/image?src=$encoded'),
+    );
+    final path = await repository.ensureReaderImage(1001, src);
+    expect(File(path).existsSync(), isTrue);
+    expect(imageCalls, 1);
+    await repository.ensureReaderImage(1001, src);
+    expect(imageCalls, 1);
   });
 
   test('queues progress offline and flushes it when the server returns', () async {

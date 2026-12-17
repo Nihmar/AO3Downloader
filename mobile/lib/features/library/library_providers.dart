@@ -7,6 +7,17 @@ import '../../app/providers.dart';
 import '../../data/cache/file_cache.dart';
 import '../../data/repositories/library_repository.dart';
 
+final class LibraryRefreshNotifier extends Notifier<int> {
+  @override
+  int build() => 0;
+
+  void bump() => state = state + 1;
+}
+
+final libraryRefreshTickProvider = NotifierProvider<LibraryRefreshNotifier, int>(
+  LibraryRefreshNotifier.new,
+);
+
 final libraryRepositoryProvider = Provider<LibraryRepository>((ref) {
   return LibraryRepository(ref.watch(apiClientProvider), ref.watch(cacheStoreProvider));
 });

@@ -727,6 +727,41 @@ def test_presets_and_url_parsing(env):
     assert api.post("/api/search/parse-url", json={"url": "https://example.com"}).status_code == 400
 
 
+def test_reader_image_proxy_allowlist_and_cache(env, monkeypatch):
+    api, app, _fake, settings = env
+    seed_html_work(settings, 1001)
+    fetched: list[str] = []
+
+    def fake_fetch(self, url: str):
+        fetched.append(url)
+        return b"\x89PNG\r\n\x1a\nfake", "png"
+
+    monkeypatch.setattr(epub_lib.EpubImageFetcher, "fetch", fake_fetch)
+    src = "https://example.org/pixel.png"
+    response = api.get(
+        "/api/library/works/1001/reader/image",
+        params={"src": src},
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("image/png")
+    assert response.content.startswith(b"\x89PNG")
+    assert fetched == [src]
+
+    # Served from cache on a second request without refetching.
+    again = api.get("/api/library/works/1001/reader/image", params={"src": src})
+    assert again.status_code == 200
+    assert fetched == [src]
+
+    # URLs not referenced by the work's reader HTML are refused.
+    denied = api.get(
+        "/api/library/works/1001/reader/image",
+        params={"src": "https://evil.example/tracker.png"},
+    )
+    assert denied.status_code == 404
+    assert fetched == [src]
+    assert api.get("/api/library/works/99999/reader/image", params={"src": src}).status_code == 404
+
+
 def test_auth_cookie_persistence(tmp_path: Path):
     settings = Settings(data_dir=tmp_path, min_interval=0, retries=0)
     app = create_app(settings)

@@ -12,6 +12,8 @@ final class CacheStore {
 
   final AppDatabase _db;
 
+  static const int maxResponseEntries = 500;
+
   Future<void> putResponse(String key, Map<String, dynamic> body) async {
     await _db
         .into(_db.cachedResponses)
@@ -22,6 +24,31 @@ final class CacheStore {
             fetchedAt: Value(DateTime.now().toUtc()),
           ),
         );
+    await _pruneResponses();
+  }
+
+  Future<void> _pruneResponses() async {
+    final rows = await (_db.select(_db.cachedResponses)
+          ..orderBy([(table) => OrderingTerm(expression: table.fetchedAt)]))
+        .get();
+    final overflow = rows.length - maxResponseEntries;
+    if (overflow <= 0) return;
+    for (final row in rows.take(overflow)) {
+      await (_db.delete(_db.cachedResponses)
+            ..where((table) => table.cacheKey.equals(row.cacheKey)))
+          .go();
+    }
+  }
+
+  Future<void> deleteResponsePrefix(String prefix) async {
+    final rows = await (_db.select(_db.cachedResponses)
+          ..where((table) => table.cacheKey.like('$prefix%')))
+        .get();
+    for (final row in rows) {
+      await (_db.delete(_db.cachedResponses)
+            ..where((table) => table.cacheKey.equals(row.cacheKey)))
+          .go();
+    }
   }
 
   Future<Map<String, dynamic>?> getResponse(String key) async {
@@ -53,6 +80,12 @@ final class CacheStore {
         );
   }
 
+  Future<void> deleteLibraryWork(String serverUrl, int workId) async {
+    await (_db.delete(_db.libraryWorksCache)
+          ..where((table) => table.serverUrl.equals(serverUrl) & table.workId.equals(workId)))
+        .go();
+  }
+
   Future<Map<String, dynamic>?> getLibraryWork(String serverUrl, int workId) async {
     final row = await (_db.select(_db.libraryWorksCache)
           ..where((table) => table.serverUrl.equals(serverUrl) & table.workId.equals(workId)))
@@ -75,6 +108,7 @@ final class CacheStore {
     required String format,
     required String localPath,
     required int size,
+    String version = '',
   }) async {
     await _db
         .into(_db.offlineFiles)
@@ -85,6 +119,7 @@ final class CacheStore {
             format: Value(format),
             localPath: Value(localPath),
             size: Value(size),
+            version: Value(version),
             downloadedAt: Value(DateTime.now().toUtc()),
           ),
         );
@@ -101,10 +136,12 @@ final class CacheStore {
         .getSingleOrNull();
     if (row == null) return null;
     return OfflineFileRecord(
+      serverUrl: row.serverUrl,
       workId: row.workId,
       format: row.format,
       localPath: row.localPath,
       size: row.size,
+      version: row.version,
       downloadedAt: row.downloadedAt,
     );
   }
@@ -116,10 +153,12 @@ final class CacheStore {
     return [
       for (final row in rows)
         OfflineFileRecord(
+          serverUrl: row.serverUrl,
           workId: row.workId,
           format: row.format,
           localPath: row.localPath,
           size: row.size,
+          version: row.version,
           downloadedAt: row.downloadedAt,
         ),
     ];
@@ -180,16 +219,33 @@ final class CacheStore {
         .go();
   }
 
+  Future<List<OfflineFileRecord>> listAllOfflineFiles() async {
+    final rows = await _db.select(_db.offlineFiles).get();
+    return [
+      for (final row in rows)
+        OfflineFileRecord(
+          serverUrl: row.serverUrl,
+          workId: row.workId,
+          format: row.format,
+          localPath: row.localPath,
+          size: row.size,
+          version: row.version,
+          downloadedAt: row.downloadedAt,
+        ),
+    ];
+  }
+
   Future<CacheSummary> summary() async {
-    final responses = await _db.select(_db.cachedResponses).get();
-    final works = await _db.select(_db.libraryWorksCache).get();
-    final pending = await _db.select(_db.pendingProgress).get();
-    final offline = await _db.select(_db.offlineFiles).get();
+    Future<int> count(String table) async {
+      final row = await _db.customSelect('SELECT COUNT(*) AS c FROM $table').getSingle();
+      return row.data['c'] as int? ?? 0;
+    }
+
     return CacheSummary(
-      responseEntries: responses.length,
-      cachedWorks: works.length,
-      pendingProgress: pending.length,
-      offlineFiles: offline.length,
+      responseEntries: await count('cached_responses'),
+      cachedWorks: await count('library_works_cache'),
+      pendingProgress: await count('pending_progress'),
+      offlineFiles: await count('offline_files'),
     );
   }
 
@@ -209,13 +265,17 @@ final class OfflineFileRecord {
     required this.format,
     required this.localPath,
     required this.size,
+    this.serverUrl = '',
+    this.version = '',
     required this.downloadedAt,
   });
 
+  final String serverUrl;
   final int workId;
   final String format;
   final String localPath;
   final int size;
+  final String version;
   final DateTime downloadedAt;
 }
 

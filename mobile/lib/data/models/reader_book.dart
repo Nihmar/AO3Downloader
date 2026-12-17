@@ -27,6 +27,13 @@ final class ReaderContentsEntry {
   final int depth;
 }
 
+final class ReaderLinkTarget {
+  const ReaderLinkTarget({required this.chapterIndex, this.line});
+
+  final int chapterIndex;
+  final int? line;
+}
+
 final class ReaderBook {
   const ReaderBook({
     required this.workId,
@@ -51,7 +58,7 @@ final class ReaderBook {
   final List<ReaderChapter> chapters;
   final List<ReaderContentsEntry> contents;
   final Map<String, String> pictures;
-  final List<int?> linkChapters;
+  final List<ReaderLinkTarget?> linkChapters;
   final ReadingProgress? progress;
 
   ReaderBook withProgress(ReadingProgress? progress) {

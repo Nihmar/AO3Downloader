@@ -1,8 +1,10 @@
 /// Job completion notifications and shared transition tracking.
 library;
 
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -34,7 +36,9 @@ final class JobNotificationService {
 
   final SharedPreferences _prefs;
   final FlutterLocalNotificationsPlugin _plugin;
+  static final ValueNotifier<String?> pendingRoute = ValueNotifier<String?>(null);
   bool _ready = false;
+  Future<void> _chain = Future<void>.value();
 
   Future<void> initialize({bool requestPermission = false}) async {
     try {
@@ -42,6 +46,11 @@ final class JobNotificationService {
         settings: const InitializationSettings(
           android: AndroidInitializationSettings(_icon),
         ),
+        onDidReceiveNotificationResponse: (response) {
+          if ((response.payload ?? '').startsWith('job:')) {
+            pendingRoute.value = '/queue';
+          }
+        },
       );
       final android = _plugin
           .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
@@ -78,9 +87,25 @@ final class JobNotificationService {
   Future<List<QueueJob>> recordAndFindFinished(
     String serverUrl,
     List<QueueJob> jobs,
+  ) {
+    final completer = Completer<List<QueueJob>>();
+    _chain = _chain.then((_) async {
+      try {
+        completer.complete(await _recordAndFindFinished(serverUrl, jobs));
+      } on Object catch (error, stack) {
+        completer.completeError(error, stack);
+      }
+    });
+    return completer.future;
+  }
+
+  Future<List<QueueJob>> _recordAndFindFinished(
+    String serverUrl,
+    List<QueueJob> jobs,
   ) async {
+    final key = _keyFor(serverUrl);
+    final raw = _prefs.getString(key);
     final previous = <String, String>{};
-    final raw = _prefs.getString(_keyFor(serverUrl));
     if (raw != null && raw.isNotEmpty) {
       try {
         final decoded = jsonDecode(raw);
@@ -93,7 +118,7 @@ final class JobNotificationService {
         // Ignore a corrupt status snapshot.
       }
     }
-    final next = <String, String>{};
+    final next = Map<String, String>.from(previous);
     final finished = <QueueJob>[];
     for (final job in jobs) {
       final id = '${job.id}';
@@ -104,8 +129,21 @@ final class JobNotificationService {
       }
       next[id] = job.status;
     }
-    await _prefs.setString(_keyFor(serverUrl), jsonEncode(next));
+    while (next.length > 500) {
+      next.remove(next.keys.first);
+    }
+    final encoded = jsonEncode(next);
+    if (encoded != raw) {
+      await _prefs.setString(key, encoded);
+    }
     return finished;
+  }
+
+  Future<void> clearSnapshots() async {
+    final keys = _prefs.getKeys().where((key) => key.startsWith(_statusKeyPrefix)).toList();
+    for (final key in keys) {
+      await _prefs.remove(key);
+    }
   }
 
   Future<void> notifyFinished(List<QueueJob> jobs) async {

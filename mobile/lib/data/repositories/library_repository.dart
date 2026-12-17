@@ -99,20 +99,31 @@ final class LibraryRepository {
     }
   }
 
+  Future<void> _invalidateLibraryCache({int? deletedWorkId}) async {
+    await _cache.deleteResponsePrefix('$_baseUrl|POST|/api/library/search');
+    await _cache.deleteResponsePrefix('$_baseUrl|GET|/api/library/facets');
+    if (deletedWorkId != null) {
+      await _cache.deleteLibraryWork(_baseUrl, deletedWorkId);
+    }
+  }
+
   Future<SubmittedJob> updateWorks(List<int> workIds, {bool force = false}) async {
     final json = await _client.postJson(
       '/api/library/update',
       body: {'work_ids': workIds, 'force': force},
     );
+    await _invalidateLibraryCache();
     return SubmittedJob.fromJson(json);
   }
 
   Future<void> deleteWork(int workId) async {
     await _client.deleteJson('/api/library/works/$workId');
+    await _invalidateLibraryCache(deletedWorkId: workId);
   }
 
   Future<void> deleteFile(int workId, String format) async {
     await _client.deleteJson('/api/library/works/$workId/files/$format');
+    await _invalidateLibraryCache();
   }
 
   Future<LibraryWork> convertSingle(int workId) async {
@@ -123,6 +134,7 @@ final class LibraryRepository {
         : <String, dynamic>{};
     final work = LibraryWork.fromJson(workMap);
     await _cache.putLibraryWork(_baseUrl, work.id, workMap);
+    await _invalidateLibraryCache();
     return work;
   }
 
@@ -131,6 +143,7 @@ final class LibraryRepository {
       '/api/library/convert-epub',
       body: {'work_ids': workIds, 'all': all},
     );
+    await _invalidateLibraryCache();
     return SubmittedJob.fromJson(json);
   }
 }

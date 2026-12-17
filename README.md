@@ -272,9 +272,12 @@ WorkManager background checks, and the native reader (HTML, EPUB via the
 ported Niman MIT EPUB/Markdown stack, and PDF via pdfrx) with contents, font
 controls, progress sync, and offline progress queue.
 
-Still planned: remote HTML reader image proxy/cache, runtime settings and AO3
-auth screens, full cache management UI, and device QA. See
-[`mobile/PLAN.md`](mobile/PLAN.md) for the detailed plan and status checklist.
+Also implemented: runtime settings and AO3 auth screens, global foreground job
+polling/queue badge, reader image proxy/cache, offline HTML reader prefetch,
+bounded/versioned offline file cache, local EPUB/PDF reader progress, and local
+release signing configuration (gitignored keystore). Remaining: Android device
+QA over LAN/Tailscale. See [`mobile/PLAN.md`](mobile/PLAN.md) for the detailed
+plan and status checklist.
 
 ```bash
 cd mobile

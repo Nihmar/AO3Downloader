@@ -154,7 +154,7 @@ final class _FilterSheetState extends ConsumerState<FilterSheet> {
         ],
       ),
     );
-    controller.dispose();
+    WidgetsBinding.instance.addPostFrameCallback((_) => controller.dispose());
     final trimmed = (name ?? '').trim();
     if (trimmed.isEmpty || !mounted) return;
     setState(() {
@@ -376,6 +376,7 @@ final class _FilterSheetState extends ConsumerState<FilterSheet> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               DropdownButtonFormField<int?>(
+                key: ValueKey(_selectedPresetId),
                 initialValue: value.any((preset) => preset.id == _selectedPresetId)
                     ? _selectedPresetId
                     : null,

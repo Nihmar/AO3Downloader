@@ -11,6 +11,7 @@ import '../core/server_url.dart';
 import '../data/cache/app_database.dart';
 import '../data/cache/cache_store.dart';
 import '../data/models/server_meta.dart';
+import '../data/repositories/settings_repository.dart';
 
 final preferencesProvider = Provider<AppPreferences>((ref) {
   throw UnimplementedError('preferencesProvider must be overridden in main().');
@@ -22,6 +23,10 @@ final databaseProvider = Provider<AppDatabase>((ref) {
 
 final cacheStoreProvider = Provider<CacheStore>((ref) {
   return CacheStore(ref.watch(databaseProvider));
+});
+
+final settingsRepositoryProvider = Provider<SettingsRepository>((ref) {
+  return SettingsRepository(ref.watch(apiClientProvider));
 });
 
 final notificationServiceProvider = Provider<JobNotificationService>((ref) {

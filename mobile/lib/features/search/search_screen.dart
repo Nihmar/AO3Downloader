@@ -356,7 +356,12 @@ final class _SearchScreenState extends ConsumerState<SearchScreen>
       slivers.add(
         SliverPadding(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-          sliver: SliverToBoxAdapter(child: _ErrorCard(message: _error!)),
+          sliver: SliverToBoxAdapter(
+            child: _ErrorCard(
+              message: _error!,
+              onRetry: () => _runSearch(page: _filters.page),
+            ),
+          ),
         ),
       );
     } else if (_loading) {
@@ -617,9 +622,10 @@ final class _MetaError extends ConsumerWidget {
 }
 
 final class _ErrorCard extends StatelessWidget {
-  const _ErrorCard({required this.message});
+  const _ErrorCard({required this.message, required this.onRetry});
 
   final String message;
+  final VoidCallback onRetry;
 
   @override
   Widget build(BuildContext context) {
@@ -638,6 +644,10 @@ final class _ErrorCard extends StatelessWidget {
                 message,
                 style: TextStyle(color: theme.colorScheme.onErrorContainer),
               ),
+            ),
+            TextButton(
+              onPressed: onRetry,
+              child: const Text('Retry'),
             ),
           ],
         ),

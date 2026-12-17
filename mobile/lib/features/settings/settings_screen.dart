@@ -1,12 +1,15 @@
 /// Settings: server, appearance, local cache, and about.
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/providers.dart';
 import '../../core/api_exception.dart';
 import '../../data/cache/cache_store.dart';
+import '../../data/repositories/settings_repository.dart';
 import '../library/library_providers.dart';
 import 'change_server_dialog.dart';
 
@@ -20,11 +23,383 @@ final class SettingsScreen extends ConsumerStatefulWidget {
 final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   late Future<CacheSummary> _cacheSummary;
   bool _testing = false;
+  AuthStatus? _auth;
+  bool _authBusy = false;
+  final _usernameController = TextEditingController();
+  final _passwordController = TextEditingController();
+  final _cookieController = TextEditingController();
+  RuntimeSettings? _runtime;
+  bool _runtimeBusy = false;
+  String? _runtimeError;
+  final Map<String, TextEditingController> _runtimeControllers = {};
 
   @override
   void initState() {
     super.initState();
     _cacheSummary = ref.read(cacheStoreProvider).summary();
+    unawaited(_loadAuth());
+    unawaited(_loadRuntime());
+  }
+
+  @override
+  void dispose() {
+    _usernameController.dispose();
+    _passwordController.dispose();
+    _cookieController.dispose();
+    for (final controller in _runtimeControllers.values) {
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
+  void _showMessage(String message) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _loadAuth() async {
+    try {
+      final auth = await ref.read(settingsRepositoryProvider).authStatus();
+      if (mounted) setState(() => _auth = auth);
+    } on Object {
+      if (mounted) setState(() => _auth = const AuthStatus(authenticated: false));
+    }
+  }
+
+  Future<void> _runAuth(Future<AuthStatus> Function(SettingsRepository) action) async {
+    if (_authBusy) return;
+    setState(() => _authBusy = true);
+    try {
+      final auth = await action(ref.read(settingsRepositoryProvider));
+      if (mounted) setState(() => _auth = auth);
+    } on ApiException catch (error) {
+      _showMessage(error.message);
+    } on Object catch (error) {
+      _showMessage('AO3 account action failed: $error');
+    } finally {
+      if (mounted) setState(() => _authBusy = false);
+    }
+  }
+
+  Future<void> _loadRuntime() async {
+    try {
+      final runtime = await ref.read(settingsRepositoryProvider).fetchRuntime();
+      if (!mounted) return;
+      _fillRuntimeControllers(runtime);
+      setState(() {
+        _runtime = runtime;
+        _runtimeError = null;
+      });
+    } on ApiException catch (error) {
+      if (mounted) setState(() => _runtimeError = error.message);
+    } on Object catch (error) {
+      if (mounted) setState(() => _runtimeError = 'Could not load runtime settings: $error');
+    }
+  }
+
+  void _fillRuntimeControllers(RuntimeSettings runtime) {
+    void set(String key, String value) {
+      final existing = _runtimeControllers[key];
+      if (existing != null) {
+        existing.text = value;
+      } else {
+        _runtimeControllers[key] = TextEditingController(text: value);
+      }
+    }
+
+    set('min_interval', '${runtime.minInterval}');
+    set('timeout', '${runtime.timeout}');
+    set('retries', '${runtime.retries}');
+    set('concurrency', '${runtime.concurrency}');
+    set('job_workers', '${runtime.jobWorkers}');
+    set('bulk_limit', '${runtime.bulkLimit}');
+    set('bulk_max', '${runtime.bulkMax}');
+    set('bulk_collect_max', '${runtime.bulkCollectMax}');
+    set('user_agent', runtime.userAgent);
+  }
+
+  Future<void> _saveRuntime() async {
+    if (_runtimeBusy) return;
+    final updates = <String, dynamic>{};
+    for (final key in const ['min_interval', 'timeout']) {
+      final value = double.tryParse(_runtimeControllers[key]!.text.trim());
+      if (value == null) {
+        _showMessage('${key.replaceAll('_', ' ')} must be a number.');
+        return;
+      }
+      updates[key] = value;
+    }
+    for (final key in const [
+      'retries',
+      'concurrency',
+      'job_workers',
+      'bulk_limit',
+      'bulk_max',
+      'bulk_collect_max',
+    ]) {
+      final value = int.tryParse(_runtimeControllers[key]!.text.trim());
+      if (value == null) {
+        _showMessage('${key.replaceAll('_', ' ')} must be a whole number.');
+        return;
+      }
+      updates[key] = value;
+    }
+    final userAgent = _runtimeControllers['user_agent']!.text.trim();
+    if (userAgent.isEmpty) {
+      _showMessage('User-Agent cannot be empty.');
+      return;
+    }
+    updates['user_agent'] = userAgent;
+    setState(() => _runtimeBusy = true);
+    try {
+      await ref.read(settingsRepositoryProvider).updateRuntime(updates);
+      ref.invalidate(metaProvider);
+      if (mounted) {
+        _showMessage('Runtime settings saved.');
+        await _loadRuntime();
+      }
+    } on ApiException catch (error) {
+      _showMessage(error.message);
+    } on Object catch (error) {
+      _showMessage('Could not save settings: $error');
+    } finally {
+      if (mounted) setState(() => _runtimeBusy = false);
+    }
+  }
+
+  Future<void> _resetRuntime() async {
+    if (_runtimeBusy) return;
+    setState(() => _runtimeBusy = true);
+    try {
+      await ref.read(settingsRepositoryProvider).resetRuntime();
+      ref.invalidate(metaProvider);
+      if (mounted) {
+        _showMessage('Runtime settings reset to environment defaults.');
+        await _loadRuntime();
+      }
+    } on ApiException catch (error) {
+      _showMessage(error.message);
+    } on Object catch (error) {
+      _showMessage('Could not reset settings: $error');
+    } finally {
+      if (mounted) setState(() => _runtimeBusy = false);
+    }
+  }
+
+  Widget _runtimeField(String key, String label, {TextInputType? keyboardType}) {
+    return Expanded(
+      child: TextField(
+        controller: _runtimeControllers[key],
+        enabled: !_runtimeBusy,
+        keyboardType: keyboardType,
+        decoration: InputDecoration(labelText: label, isDense: true),
+      ),
+    );
+  }
+
+  Widget _accountCard() {
+    final auth = _auth;
+    final scheme = Theme.of(context).colorScheme;
+    return _SectionCard(
+      icon: Icons.person_outline,
+      title: 'AO3 account',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (auth?.authenticated == true) ...[
+            Row(
+              children: [
+                Icon(Icons.verified_user_outlined, color: scheme.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Logged in as ${auth?.username ?? 'AO3 user'}'
+                    '${(auth?.cookieCount ?? 0) > 0 ? ' · ${auth!.cookieCount} cookie(s)' : ''}',
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: _authBusy ? null : () => _runAuth((repo) => repo.verify()),
+                  icon: const Icon(Icons.verified_outlined, size: 18),
+                  label: const Text('Verify session'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _authBusy
+                      ? null
+                      : () => _runAuth((repo) => repo.logout()),
+                  icon: Icon(Icons.logout, size: 18, color: scheme.error),
+                  label: Text('Log out', style: TextStyle(color: scheme.error)),
+                ),
+              ],
+            ),
+          ] else ...[
+            Text(
+              'Log in for restricted works and account downloads. Passwords are sent only to your local server and never stored.',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _usernameController,
+              enabled: !_authBusy,
+              autocorrect: false,
+              decoration: const InputDecoration(labelText: 'AO3 username or email', isDense: true),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _passwordController,
+              enabled: !_authBusy,
+              obscureText: true,
+              decoration: const InputDecoration(labelText: 'Password', isDense: true),
+            ),
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: FilledButton.icon(
+                onPressed: _authBusy
+                    ? null
+                    : () {
+                        final username = _usernameController.text.trim();
+                        final password = _passwordController.text;
+                        if (username.isEmpty || password.isEmpty) {
+                          _showMessage('Enter your AO3 username/email and password.');
+                          return;
+                        }
+                        _runAuth((repo) => repo.login(username, password)).then((_) {
+                          _passwordController.clear();
+                        });
+                      },
+                icon: const Icon(Icons.login, size: 18),
+                label: const Text('Log in'),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text('Or paste a browser Cookie header from a logged-in AO3 session:',
+                style: Theme.of(context).textTheme.bodySmall),
+            const SizedBox(height: 6),
+            TextField(
+              controller: _cookieController,
+              enabled: !_authBusy,
+              maxLines: 2,
+              autocorrect: false,
+              decoration: const InputDecoration(labelText: 'Cookie header', hintText: '_otwarchive_session=…', isDense: true),
+            ),
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                onPressed: _authBusy
+                    ? null
+                    : () {
+                        final cookie = _cookieController.text.trim();
+                        if (cookie.isEmpty) {
+                          _showMessage('Paste a Cookie header first.');
+                          return;
+                        }
+                        _runAuth((repo) => repo.importCookie(cookie)).then((_) {
+                          _cookieController.clear();
+                        });
+                      },
+                icon: const Icon(Icons.cookie_outlined, size: 18),
+                label: const Text('Import cookie'),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _runtimeCard() {
+    final scheme = Theme.of(context).colorScheme;
+    final runtime = _runtime;
+    return _SectionCard(
+      icon: Icons.tune_outlined,
+      title: 'Download & server runtime',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (runtime == null && _runtimeError == null)
+            const LinearProgressIndicator()
+          else if (_runtimeError != null)
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(_runtimeError!, style: TextStyle(color: scheme.error)),
+                const SizedBox(height: 8),
+                OutlinedButton(onPressed: _loadRuntime, child: const Text('Retry')),
+              ],
+            )
+          else ...[
+            Row(
+              children: [
+                _runtimeField('min_interval', 'Spacing (s)', keyboardType: const TextInputType.numberWithOptions(decimal: true)),
+                const SizedBox(width: 8),
+                _runtimeField('timeout', 'Timeout (s)', keyboardType: const TextInputType.numberWithOptions(decimal: true)),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                _runtimeField('retries', 'Retries', keyboardType: TextInputType.number),
+                const SizedBox(width: 8),
+                _runtimeField('concurrency', 'Works per job', keyboardType: TextInputType.number),
+                const SizedBox(width: 8),
+                _runtimeField('job_workers', 'Job workers', keyboardType: TextInputType.number),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                _runtimeField('bulk_limit', 'Bulk default', keyboardType: TextInputType.number),
+                const SizedBox(width: 8),
+                _runtimeField('bulk_max', 'Chunk size', keyboardType: TextInputType.number),
+                const SizedBox(width: 8),
+                _runtimeField('bulk_collect_max', 'Collect max', keyboardType: TextInputType.number),
+              ],
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _runtimeControllers['user_agent'],
+              enabled: !_runtimeBusy,
+              decoration: const InputDecoration(labelText: 'User-Agent', isDense: true),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Applied immediately to server requests and jobs. Listen address, port, and data directory remain environment-only.',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                FilledButton.icon(
+                  onPressed: _runtimeBusy ? null : _saveRuntime,
+                  icon: _runtimeBusy
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.save_outlined, size: 18),
+                  label: const Text('Save runtime settings'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _runtimeBusy ? null : _resetRuntime,
+                  icon: const Icon(Icons.restore, size: 18),
+                  label: const Text('Reset to env defaults'),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
   }
 
   void _reloadCacheSummary() {
@@ -83,6 +458,7 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     if (confirmed != true) return;
     await ref.read(cacheStoreProvider).clear();
     await ref.read(fileCacheProvider).clear();
+    await ref.read(notificationServiceProvider).clearSnapshots();
     if (mounted) {
       _reloadCacheSummary();
       ScaffoldMessenger.of(context).showSnackBar(
@@ -208,6 +584,18 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     icon: const Icon(Icons.swap_horiz),
                     label: const Text('Change server'),
                   ),
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      await ref.read(notificationServiceProvider).requestPermission();
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Notification permission requested.')),
+                        );
+                      }
+                    },
+                    icon: const Icon(Icons.notifications_active_outlined),
+                    label: const Text('Enable notifications'),
+                  ),
                 ],
               ),
               const SizedBox(height: 6),
@@ -222,6 +610,10 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ],
           ),
         ),
+        const SizedBox(height: 14),
+        _accountCard(),
+        const SizedBox(height: 14),
+        _runtimeCard(),
         const SizedBox(height: 14),
         _SectionCard(
           icon: Icons.palette_outlined,
