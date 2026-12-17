@@ -33,10 +33,16 @@ final class JobsRepository {
     }
   }
 
-  Future<QueueJob> getJob(int jobId) async {
-    final key = _cacheKey('GET', '/api/jobs/$jobId');
+  Future<QueueJob> getJob(int jobId, {int? offset, int? limit}) async {
+    final query = <String, dynamic>{};
+    if (limit != null) query['item_limit'] = limit;
+    if (offset != null && offset > 0) query['item_offset'] = offset;
+    final key = _cacheKey('GET', '/api/jobs/$jobId', query.isEmpty ? null : query);
     try {
-      final json = await _client.getJson('/api/jobs/$jobId');
+      final json = await _client.getJson(
+        '/api/jobs/$jobId',
+        query: query.isEmpty ? null : query,
+      );
       await _cache.putResponse(key, json);
       return QueueJob.fromJson(json);
     } on ApiException catch (error) {

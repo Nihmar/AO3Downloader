@@ -208,6 +208,8 @@ Format adapters under one native reader shell:
 - [x] HTML reader payload prefetch + image cache + offline progress queue; EPUB/PDF files cached locally with version revalidation and bounded LRU eviction
 - [x] HTML conversion isolated off the UI isolate; local per-format progress for EPUB/PDF
 - [ ] Windowed/block-sliver reader renderer (current renderer lays out a whole chapter at a time; large single-chapter works may need optimization)
+- [x] Job detail work lists paginated (100 items/page) and lazily rendered; queue detail polling throttled for large jobs
+- [x] App launcher icon (legacy mipmaps + adaptive icon)
 
 ### Settings & account
 - [x] Runtime settings get/update/reset

@@ -108,6 +108,26 @@ void main() {
     expect(cached.items!.single.workId, 1001);
   });
 
+  test('requests job detail item pages with item_limit and item_offset', () async {
+    adapter.handler = (options) {
+      expect(options.path, '/api/jobs/5');
+      expect(options.queryParameters['item_limit'], 100);
+      expect(options.queryParameters['item_offset'], 100);
+      return _json({
+        'id': 5,
+        'kind': 'convert',
+        'status': 'running',
+        'items_total': 250,
+        'items': [
+          {'id': 101, 'job_id': 5, 'work_id': 1101, 'status': 'queued'},
+        ],
+      });
+    };
+    final page = await repository.getJob(5, offset: 100, limit: 100);
+    expect(page.itemsTotal, 250);
+    expect(page.items!.single.workId, 1101);
+  });
+
   test('sends queue control requests to the expected endpoints', () async {
     final requests = <String>[];
     adapter.handler = (options) {

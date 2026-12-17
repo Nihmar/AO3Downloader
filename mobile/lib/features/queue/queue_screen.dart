@@ -98,25 +98,43 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
     for (final id in _expanded.toList()) {
       final job = next.jobs.where((item) => item.id == id).firstOrNull;
       if (job == null || job.kind == 'bulk') continue;
+      final detail = _details[id];
       final needsDetail =
-          !_details.containsKey(id) ||
-          job.isPending ||
-          _details[id]?.status != job.status;
+          detail == null ||
+          detail.status != job.status ||
+          (!job.isPending && detail.completed != job.completed) ||
+          detail.total != job.total;
       if (needsDetail) unawaited(_loadDetail(id, silent: true));
     }
   }
 
-  Future<void> _loadDetail(int jobId, {bool silent = false}) async {
+  static const int _detailPageSize = 100;
+
+  Future<void> _loadDetail(
+    int jobId, {
+    bool silent = false,
+    bool loadMore = false,
+  }) async {
     if (_loadingDetails.contains(jobId)) return;
+    final existing = _details[jobId];
+    final offset = loadMore ? (existing?.items?.length ?? 0) : 0;
     setState(() {
       _loadingDetails.add(jobId);
-      if (!silent) _detailErrors.remove(jobId);
+      if (!silent && !loadMore) _detailErrors.remove(jobId);
     });
     try {
-      final detail = await ref.read(jobsRepositoryProvider).getJob(jobId);
+      final detail = await ref
+          .read(jobsRepositoryProvider)
+          .getJob(jobId, offset: offset, limit: _detailPageSize);
       if (!mounted) return;
+      final nextItems = loadMore && existing?.items != null
+          ? [...existing!.items!, ...(detail.items ?? const <JobItem>[])]
+          : detail.items;
       setState(() {
-        _details[jobId] = detail;
+        _details[jobId] = detail.copyWithItems(
+          nextItems ?? const <JobItem>[],
+          itemsTotal: detail.itemsTotal ?? existing?.itemsTotal,
+        );
         _detailErrors.remove(jobId);
         _loadingDetails.remove(jobId);
       });
@@ -613,7 +631,7 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
                   icon: Icon(isExpanded ? Icons.expand_less : Icons.expand_more, size: 18),
                   label: Text(
                     items != null
-                        ? '${items.length} work${items.length == 1 ? '' : 's'}'
+                        ? '${items.length}${(detail?.itemsTotal ?? job.total) > items.length ? ' of ${detail?.itemsTotal ?? job.total}' : ''} work${(detail?.itemsTotal ?? job.total) == 1 ? '' : 's'}'
                         : '${job.total} work${job.total == 1 ? '' : 's'}',
                   ),
                 ),
@@ -673,14 +691,65 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
         ),
       );
     }
+    final totalItems = detail?.itemsTotal ?? items.length;
+    final hasMore = items.length < totalItems;
+    final height = (items.length * 82.0).clamp(0.0, 420.0);
+    final loading = _loadingDetails.contains(job.id);
     return Container(
       margin: const EdgeInsets.only(top: 4),
       decoration: BoxDecoration(
         border: Border(top: BorderSide(color: scheme.outlineVariant)),
       ),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          for (var i = 0; i < items.length; i++) _JobItemRow(item: items[i], last: i == items.length - 1),
+          SizedBox(
+            height: height,
+            child: ListView.separated(
+              primary: false,
+              itemCount: items.length,
+              separatorBuilder: (context, index) => Divider(
+                height: 1,
+                color: scheme.outlineVariant.withValues(alpha: 0.6),
+              ),
+              itemBuilder: (context, index) => _JobItemRow(
+                item: items[index],
+                last: index == items.length - 1,
+              ),
+            ),
+          ),
+          if (hasMore || _detailErrors[job.id] != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (_detailErrors[job.id] != null)
+                    Text(
+                      _detailErrors[job.id]!,
+                      style: TextStyle(color: scheme.error),
+                    ),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: loading ? null : () => _loadDetail(job.id, loadMore: true),
+                      icon: loading
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.expand_more, size: 18),
+                      label: Text(
+                        hasMore
+                            ? 'Load more (${totalItems - items.length} remaining)'
+                            : 'Retry',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
         ],
       ),
     );

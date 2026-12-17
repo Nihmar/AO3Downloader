@@ -56,6 +56,7 @@ final class QueueJob {
     required this.createdAt,
     required this.updatedAt,
     this.items,
+    this.itemsTotal,
   });
 
   factory QueueJob.fromJson(Map<String, dynamic> json) {
@@ -88,6 +89,8 @@ final class QueueJob {
                 )
                 .toList(growable: false)
           : null,
+      itemsTotal: _asInt(json['items_total']) ??
+          (rawItems is List ? rawItems.length : null),
     );
   }
 
@@ -106,6 +109,28 @@ final class QueueJob {
   final String createdAt;
   final String updatedAt;
   final List<JobItem>? items;
+  final int? itemsTotal;
+
+  QueueJob copyWithItems(List<JobItem> items, {int? itemsTotal}) {
+    return QueueJob(
+      id: id,
+      kind: kind,
+      status: status,
+      total: total,
+      completed: completed,
+      failed: failed,
+      message: message,
+      error: error,
+      payload: payload,
+      cancelRequested: cancelRequested,
+      pauseRequested: pauseRequested,
+      sortOrder: sortOrder,
+      createdAt: createdAt,
+      updatedAt: updatedAt,
+      items: items,
+      itemsTotal: itemsTotal ?? this.itemsTotal,
+    );
+  }
 
   bool get isPending => status == 'queued' || status == 'running' || status == 'paused';
   bool get isActive => status == 'queued' || status == 'running';

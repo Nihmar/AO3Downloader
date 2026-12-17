@@ -476,6 +476,22 @@ def test_update_skipped_changed_and_forced(env):
     assert work["ao3_updated_at"] == 1700009999
 
 
+def test_job_detail_items_pagination(env):
+    api, _app, _fake, _settings = env
+    response = api.post(
+        "/api/downloads",
+        json={"work_ids": [1001, 1002], "formats": ["html"]},
+    )
+    job = wait_job(api, response.json()["id"])
+    all_items = api.get(f"/api/jobs/{job['id']}").json()
+    assert all_items["items_total"] == 2
+    assert [item["work_id"] for item in all_items["items"]] == [1001, 1002]
+    page = api.get(f"/api/jobs/{job['id']}", params={"item_limit": 1, "item_offset": 1}).json()
+    assert page["items_total"] == 2
+    assert [item["work_id"] for item in page["items"]] == [1002]
+    assert api.get(f"/api/jobs/{job['id']}", params={"item_limit": 0}).status_code == 422
+
+
 def test_jobs_cancel_and_clear(env):
     api, _app, _fake, _settings = env
     response = api.post("/api/downloads", json={"work_ids": [1001]})

@@ -33,6 +33,8 @@ Flutter client for the local AO3 Downloader FastAPI server.
   - theme-aware native Markdown rendering with images and external/internal
     link handling
 
+- App launcher icon (red/open-book branding, adaptive + legacy PNGs)
+- Paginated/lazy-rendered job detail work lists for very large jobs
 - Runtime settings editor and AO3 account login/cookie/verify/logout in Settings
 - Reader image proxy/cache through the server, local reader image cache, offline
   HTML reader prefetch, anchor/endnote navigation improvements

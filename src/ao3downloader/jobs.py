@@ -37,18 +37,35 @@ def _job_to_dict(row, items: list[dict] | None = None) -> dict:
     return job
 
 
-def get_job(db_path: Path, job_id: int, include_items: bool = True) -> dict | None:
+def get_job(
+    db_path: Path,
+    job_id: int,
+    include_items: bool = True,
+    item_limit: int | None = None,
+    item_offset: int = 0,
+) -> dict | None:
     with db.connect(db_path) as conn:
         row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         if row is None:
             return None
         items = None
+        items_total = None
         if include_items:
-            item_rows = conn.execute(
-                "SELECT * FROM job_items WHERE job_id = ? ORDER BY id", (job_id,)
-            ).fetchall()
+            sql = "SELECT * FROM job_items WHERE job_id = ? ORDER BY id"
+            params: list[object] = [job_id]
+            if item_limit is not None:
+                sql += " LIMIT ? OFFSET ?"
+                params.extend((max(1, int(item_limit)), max(0, int(item_offset))))
+            item_rows = conn.execute(sql, params).fetchall()
             items = [_item_to_dict(item) for item in item_rows]
-        return _job_to_dict(row, items)
+            count_row = conn.execute(
+                "SELECT COUNT(*) AS c FROM job_items WHERE job_id = ?", (job_id,)
+            ).fetchone()
+            items_total = int(count_row["c"]) if count_row else 0
+        job = _job_to_dict(row, items)
+        if items_total is not None:
+            job["items_total"] = items_total
+        return job
 
 
 def list_jobs(db_path: Path, limit: int = 20, include_items: bool = False) -> list[dict]:

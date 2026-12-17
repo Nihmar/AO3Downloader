@@ -432,8 +432,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"paused": manager.resume_all()}
 
     @app.get("/api/jobs/{job_id}")
-    def jobs_get(job_id: int):
-        job = get_job(settings.db_path, job_id)
+    def jobs_get(
+        job_id: int,
+        item_limit: int | None = Query(default=None, ge=1, le=500),
+        item_offset: int = Query(default=0, ge=0),
+    ):
+        job = get_job(
+            settings.db_path,
+            job_id,
+            item_limit=item_limit,
+            item_offset=item_offset,
+        )
         if job is None:
             raise HTTPException(status_code=404, detail="Job not found.")
         return job
