@@ -146,13 +146,13 @@ jobs:
           NOTES_EOF
           )
           NOTES="${NOTES//@VERSION@/$VERSION}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" \
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
               --title "AO3Downloader Mobile ${VERSION}" \
               --notes "$NOTES"
-            gh release upload "$TAG" release-assets/* --clobber
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" release-assets/* --clobber
           else
-            gh release create "$TAG" release-assets/* \
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" release-assets/* \
               --title "AO3Downloader Mobile ${VERSION}" \
               --verify-tag \
               --notes "$NOTES"
