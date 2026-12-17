@@ -94,28 +94,93 @@ The UI is responsive (desktop and mobile) with dark and light themes.
 - **Android client:** Android 13+ (prebuilt APK)
 - Internet access to `archiveofourown.org`
 
-## Downloads (GitHub Releases)
+## Using the GitHub Releases
 
-Releases are built and published automatically by GitHub Actions:
+Prebuilt releases are published on the
+[GitHub Releases page](https://github.com/Nihmar/AO3Downloader/releases).
+There are two independent release lines:
 
-- **Server** (`server-v*` tags, also available from the Actions tab):
-  - Linux x64: `ao3downloader-server-<version>-linux-x64.tar.gz`
-  - Windows x64: `ao3downloader-server-<version>-windows-x64.zip`
-  - Standalone executables bundled with Python and all dependencies. Extract the
-    archive and run `ao3downloader` (Linux) or `ao3downloader.exe` (Windows).
-    Data still lives in your local `AO3_DATA_DIR`; the same `AO3_*` environment
-    variables apply. On Windows, override the data directory with
-    `AO3_DATA_DIR` if you do not want `%LOCALAPPDATA%\ao3downloader`.
-  - Each release includes `SHA256SUMS.txt`. The binaries are unsigned; verify
-    checksums before running.
-- **Android app** (`mobile-v*` tags):
-  - `ao3downloader-mobile-<version>-arm64-v8a.apk` (recommended, smaller)
-  - `ao3downloader-mobile-<version>-universal.apk` (all ABIs)
-  - Signed release APK for Android 13+, with matching `SHA256SUMS.txt`.
-  - Install the APK, then enter your server's LAN or Tailscale URL in the app.
-- Releases are **not** automatically published from `main`; the maintainer
-  pushes a version tag (see Development below). Continuous integration runs
-  tests for both the server and mobile app on every push/PR to `main`.
+- `server-v*` — the AO3Downloader server for **Linux x64** and **Windows x64**.
+- `mobile-v*` — the **Android** client APK (Android 13+).
+
+Releases are **not** built automatically from `main`. The maintainer bumps the
+version and pushes a matching tag; the GitHub Actions workflows run tests,
+build/test the artifacts, and publish the release. Continuous integration runs
+tests for both the server and mobile app on every push/PR to `main`.
+
+### Server release (Linux and Windows)
+
+The server archives are standalone executables: Python and all dependencies are
+bundled, so you do **not** need Python or `uv` on the machine running the
+release.
+
+1. Open the latest **Server** release on the Releases page and download the
+   archive for your OS (and optionally `SHA256SUMS.txt`):
+   - Linux: `ao3downloader-server-<version>-linux-x64.tar.gz`
+   - Windows: `ao3downloader-server-<version>-windows-x64.zip`
+2. Optionally verify the download:
+   - Linux:
+     ```bash
+     grep 'linux-x64' SHA256SUMS.txt | sha256sum -c -
+     ```
+   - Windows PowerShell (compare the printed hash with the matching line in
+     `SHA256SUMS.txt`):
+     ```powershell
+     Get-ChildItem .\ao3downloader-server-*-windows-x64.zip | Get-FileHash -Algorithm SHA256
+     ```
+3. Extract and start the server:
+   - **Linux:**
+     ```bash
+     tar -xzf ao3downloader-server-<version>-linux-x64.tar.gz
+     cd ao3downloader-server-<version>
+     ./ao3downloader
+     ```
+     If the executable bit was lost while downloading, run
+     `chmod +x ao3downloader` first.
+   - **Windows:** extract the zip, open the extracted folder, and double-click
+     `ao3downloader.exe` (or run `.\ao3downloader.exe` from PowerShell). If
+     SmartScreen appears, choose **More info → Run anyway** — the binaries are
+     unsigned, so verify the checksum first if you prefer.
+4. Open the printed URL in your browser, usually
+   `http://127.0.0.1:8000`. Keep the server terminal window open while using
+   the app. At startup it also prints LAN and Tailscale URLs for your phone.
+5. To connect the Android app, keep the server running and make sure the phone
+   is on the same Wi-Fi/LAN or connected to the same Tailscale network. On
+   Windows, allow the server through the firewall for **private networks** if
+   prompted (or if the phone cannot connect). Enter the printed LAN/Tailscale
+   URL in the app. Do not expose the server to the public internet.
+6. Server data (SQLite database and downloads) is stored outside the extracted
+   folder: `~/.local/share/ao3downloader` on Linux/macOS and
+   `%LOCALAPPDATA%\ao3downloader` on Windows. Override it with `AO3_DATA_DIR`
+   if desired. To upgrade, stop the server (`Ctrl+C`), download/extract the
+   new release, and start it again; your library and queue are preserved in the
+   data directory.
+7. Environment overrides work the same way as running from source, for example:
+   - Linux: `AO3_HOST=127.0.0.1 AO3_PORT=8000 ./ao3downloader`
+   - Windows PowerShell: `$env:AO3_PORT=8000; .\ao3downloader.exe`
+
+### Android app release
+
+1. On an Android 13+ phone, open the latest **Mobile** release on the Releases
+   page and download:
+   - `ao3downloader-mobile-<version>-arm64-v8a.apk` — recommended for almost
+     all modern phones (smaller download).
+   - `ao3downloader-mobile-<version>-universal.apk` — works on any supported
+     ABI if you are unsure.
+   - Optionally verify the APK with the SHA-256 hash in `SHA256SUMS.txt`
+     (`sha256sum` on Linux, `Get-FileHash` in PowerShell, or any Android
+     checksum app).
+2. Open the downloaded APK. Android will ask you to allow installing from that
+   source/app; enable it for your browser or file manager, then confirm
+   installation. The APK is signed with the project release key.
+3. Start your AO3Downloader server first (see above), then open the app. Enter
+   your server URL — the **LAN** URL if the phone is on the same Wi-Fi, or the
+   **Tailscale** URL if using Tailscale — and use **Test connection** / save.
+   The app never contacts AO3 directly.
+4. To update the app, install a newer APK over the existing installation; app
+   settings and signed-in server state are preserved. The server must be
+   running for new searches/downloads; files already saved offline in the app
+   remain readable without the server.
 
 ## Run from source
 
@@ -152,7 +217,7 @@ Set environment variables before running (all optional):
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `AO3_DATA_DIR` | `~/.local/share/ao3downloader` (or `$XDG_DATA_HOME/ao3downloader`) | SQLite DB and downloads live here |
+| `AO3_DATA_DIR` | Linux/macOS: `~/.local/share/ao3downloader` (or `$XDG_DATA_HOME/ao3downloader`); Windows: `%LOCALAPPDATA%\ao3downloader` | SQLite DB and downloads live here |
 | `AO3_HOST` | `0.0.0.0` | Listen address (set `127.0.0.1` for localhost only) |
 | `AO3_PORT` | `8000` | Listen port |
 | `AO3_MIN_INTERVAL` | `5.0` | Minimum seconds between AO3 requests (global; minimum 1.0) |

@@ -76,13 +76,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          VERSION="${TAG#server-}"
+          VERSION="${TAG#server-v}"
           NOTES=$(cat <<'NOTES_EOF'
           Standalone AO3Downloader server builds for Linux and Windows.
 
           ## Downloads
-          - **Linux x64**: `ao3downloader-server-@VERSION@-linux-x64.tar.gz` — extract, then run `./ao3downloader-server-@VERSION@/ao3downloader`.
-          - **Windows x64**: `ao3downloader-server-@VERSION@-windows-x64.zip` — extract, then run `ao3downloader-server-@VERSION@\ao3downloader.exe`.
+          - **Linux x64**: `ao3downloader-server-@VERSION@-linux-x64.tar.gz` — extract and run `./ao3downloader-server-@VERSION@/ao3downloader`.
+          - **Windows x64**: `ao3downloader-server-@VERSION@-windows-x64.zip` — extract and run `ao3downloader-server-@VERSION@\ao3downloader.exe`.
           - `SHA256SUMS.txt` contains checksums for all archives.
 
           ## Notes
