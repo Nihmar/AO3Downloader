@@ -101,7 +101,14 @@ def main() -> None:
                 print(output[-4000:], file=sys.stderr)
                 raise
             finally:
-                process.terminate()
+                if sys.platform == "win32":
+                    subprocess.run(
+                        ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                        capture_output=True,
+                        check=False,
+                    )
+                else:
+                    process.terminate()
                 try:
                     process.wait(timeout=10)
                 except subprocess.TimeoutExpired:
