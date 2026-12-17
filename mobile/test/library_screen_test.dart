@@ -154,6 +154,7 @@ void main() {
     expect(find.text('Library'), findsOneWidget);
     expect(find.text('The First Work'), findsOneWidget);
     expect(find.text('Details'), findsOneWidget);
+    expect(find.text('Read'), findsOneWidget);
 
     await tester.tap(find.text('Details'));
     await tester.pumpAndSettle();

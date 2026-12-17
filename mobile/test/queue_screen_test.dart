@@ -2,7 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:ao3downloader_mobile/app/providers.dart';
 import 'package:ao3downloader_mobile/core/api_client.dart';
+import 'package:ao3downloader_mobile/core/notifications.dart';
+import 'package:ao3downloader_mobile/core/preferences/app_preferences.dart';
 import 'package:ao3downloader_mobile/data/cache/app_database.dart';
 import 'package:ao3downloader_mobile/data/cache/cache_store.dart';
 import 'package:ao3downloader_mobile/data/repositories/jobs_repository.dart';
@@ -13,6 +16,7 @@ import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 final class _FakeAdapter implements HttpClientAdapter {
   _FakeAdapter(this.handler);
@@ -116,9 +120,17 @@ void main() {
       ApiClient(baseUrl: 'http://test:8000', dio: dio),
       CacheStore(db),
     );
+    SharedPreferences.setMockInitialValues({'server_url': 'http://test:8000'});
+    final prefs = await SharedPreferences.getInstance();
     await tester.pumpWidget(
       ProviderScope(
-        overrides: [jobsRepositoryProvider.overrideWithValue(repository)],
+        overrides: [
+          jobsRepositoryProvider.overrideWithValue(repository),
+          preferencesProvider.overrideWithValue(AppPreferences(prefs)),
+          notificationServiceProvider.overrideWithValue(
+            JobNotificationService(prefs),
+          ),
+        ],
         child: const MaterialApp(home: Scaffold(body: QueueScreen())),
       ),
     );

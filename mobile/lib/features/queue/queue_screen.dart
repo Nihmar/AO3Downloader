@@ -7,6 +7,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../app/providers.dart';
+
 import '../../core/api_exception.dart';
 import '../../data/models/queue_job.dart';
 import 'queue_providers.dart';
@@ -47,7 +49,6 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
   bool _refreshing = false;
   bool _refreshQueued = false;
   bool _fromCache = false;
-  bool _firstLoaded = false;
   String? _error;
   Timer? _pollTimer;
   final Map<int, QueueJob> _details = {};
@@ -120,15 +121,10 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
       final data = await ref.read(jobsRepositoryProvider).listJobs(limit: 100);
       if (!mounted) return;
       final oldStatuses = _lastStatuses;
-      final transitions = <QueueJob>[];
-      if (_firstLoaded) {
-        for (final job in data.jobs) {
-          final old = oldStatuses[job.id];
-          final wasPending = old == 'queued' || old == 'running' || old == 'paused';
-          if (wasPending && _finishedStatuses.contains(job.status)) transitions.add(job);
-        }
-      }
-      _firstLoaded = true;
+      final serverUrl = ref.read(serverUrlProvider) ?? '';
+      final notificationService = ref.read(notificationServiceProvider);
+      final transitions = await notificationService.recordAndFindFinished(serverUrl, data.jobs);
+      if (!mounted) return;
       _lastStatuses = {for (final job in data.jobs) job.id: job.status};
       final ids = data.jobs.map((job) => job.id).toSet();
       final removedDetails = _details.keys.where((id) => !ids.contains(id)).toList();
@@ -151,6 +147,9 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
       });
       for (final job in transitions) {
         _showMessage(_finishedMessage(job));
+      }
+      if (transitions.isNotEmpty) {
+        unawaited(notificationService.notifyFinished(transitions));
       }
       for (final id in _expanded.toList()) {
         final job = data.jobs.where((item) => item.id == id).firstOrNull;

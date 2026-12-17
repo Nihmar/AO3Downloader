@@ -187,7 +187,7 @@ Format adapters under one native reader shell:
 - [x] Per-job pause / resume / cancel / reorder up-down
 - [x] Lazy expandable per-work details
 - [x] Status/progress UI and finished-job notifications in-app
-- [ ] Local notifications + WorkManager background checks (next small step)
+- [x] Local notifications + WorkManager background checks (15-minute periodic, shared status snapshot)
 
 ### Library
 - [x] Library search with full AO3-style filters and facets
@@ -198,35 +198,36 @@ Format adapters under one native reader shell:
 - [x] Cached library search/work/facets fallback when offline
 - [x] Cache summary includes offline files; clear cache removes them
 
-### Native Reader (planned)
-- [ ] Port Niman EPUB/HTML→Markdown reader subset (MIT attribution)
-- [ ] HTML reader adapter + progress sync/offline queue
-- [ ] EPUB reader adapter + local picture cache/mapping progress
-- [ ] PDF adapter via `pdfrx`
-- [ ] Reader look settings (theme, font, text size), contents, links
-- [ ] Backend reader image proxy/cache endpoint
-- [ ] Reader offline cache
+### Native Reader
+- [x] Port Niman EPUB/HTML→Markdown reader subset (MIT attribution)
+- [x] HTML reader adapter + progress sync/offline queue
+- [x] EPUB reader adapter + local picture cache/mapping progress
+- [x] PDF adapter via `pdfrx`
+- [x] Reader look settings (theme, font size), contents, links
+- [ ] Backend reader image proxy/cache endpoint (remote HTML images currently load natively; proxy remains for strict server-only image access/offline caching)
+- [x] HTML reader payload cache + offline progress queue; EPUB/PDF files cached locally
 
-### Settings & account (planned)
+### Settings & account (planned / next)
 - [ ] Runtime settings get/update/reset
 - [ ] AO3 login, cookie import, verify, logout
-- [ ] Full cache management UI
+- [ ] Full cache management UI (reader/epub cache details)
 
-### Polish & release (planned)
-- [ ] Connectivity/offline banners and pending progress sync
-- [ ] Widget/unit/integration tests for all features
+### Polish & release
+- [x] Pending reading-progress sync queue
+- [x] Widget/unit tests for existing features
+- [x] Debug and release APK build verification
 - [ ] Android 13+ device QA over LAN/Tailscale
-- [ ] Debug and release APK build verification
+- [ ] Remote HTML reader image proxy/cache
 
 ## Implementation phases
 
 1. **Scaffold + setup** — Done.
 2. **Search + presets + download dialogs** — Done.
-3. **Queue** — Core done; notifications/WorkManager checks pending.
-4. **Library + offline file cache** — Done (reader hooks pending Phase 5).
-5. **Native reader (Niman port + HTML/EPUB/PDF + image proxy)** — Next.
-6. **Offline polish, pending progress sync, notifications/WorkManager** — Planned.
-7. **Full test pass, device QA, APK builds** — Planned.
+3. **Queue** — Done (including local notifications + WorkManager 15-minute checks).
+4. **Library + offline file cache** — Done.
+5. **Native reader (Niman port + HTML/EPUB/PDF)** — Done (remote HTML image proxy/cache remains).
+6. **Offline polish, pending progress sync, remaining settings/account parity** — In progress (pending progress sync and reader caches done; AO3 auth/runtime settings in Settings next).
+7. **Full test pass, device QA, release APK build** — Debug and release APK builds verified; device QA remains.
 
 ## Verification commands
 

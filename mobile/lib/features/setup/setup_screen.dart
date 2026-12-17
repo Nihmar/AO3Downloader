@@ -1,6 +1,8 @@
 /// First-run server address setup.
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -41,6 +43,7 @@ final class _SetupScreenState extends ConsumerState<SetupScreen> {
     try {
       final result = await ref.read(serverConnectorProvider)(_controller.text);
       await ref.read(serverUrlProvider.notifier).save(result.url);
+      unawaited(ref.read(notificationServiceProvider).requestPermission());
     } on FormatException catch (error) {
       if (mounted) setState(() => _error = error.message);
     } on ApiException catch (error) {

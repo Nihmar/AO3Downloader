@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/api_client.dart';
+import '../core/notifications.dart';
 import '../core/preferences/app_preferences.dart';
 import '../core/server_url.dart';
 import '../data/cache/app_database.dart';
@@ -21,6 +22,10 @@ final databaseProvider = Provider<AppDatabase>((ref) {
 
 final cacheStoreProvider = Provider<CacheStore>((ref) {
   return CacheStore(ref.watch(databaseProvider));
+});
+
+final notificationServiceProvider = Provider<JobNotificationService>((ref) {
+  return JobNotificationService(ref.watch(preferencesProvider).prefs);
 });
 
 final class ServerUrlNotifier extends Notifier<String?> {

@@ -11,6 +11,7 @@ final class LibraryWorkCard extends StatelessWidget {
     required this.selected,
     required this.onSelectionChanged,
     required this.onOpenDetails,
+    required this.onRead,
     required this.onUpdate,
     required this.onDelete,
     required this.onConvertEpub,
@@ -21,6 +22,7 @@ final class LibraryWorkCard extends StatelessWidget {
   final bool selected;
   final ValueChanged<bool> onSelectionChanged;
   final VoidCallback onOpenDetails;
+  final VoidCallback? onRead;
   final VoidCallback onUpdate;
   final VoidCallback onDelete;
   final VoidCallback onConvertEpub;
@@ -168,6 +170,12 @@ final class LibraryWorkCard extends StatelessWidget {
                     spacing: 8,
                     runSpacing: 6,
                     children: [
+                      if (onRead != null)
+                        FilledButton.icon(
+                          onPressed: onRead,
+                          icon: const Icon(Icons.menu_book, size: 17),
+                          label: Text(progress != null ? 'Continue reading' : 'Read'),
+                        ),
                       FilledButton.tonalIcon(
                         onPressed: onOpenDetails,
                         icon: const Icon(Icons.info_outline, size: 17),

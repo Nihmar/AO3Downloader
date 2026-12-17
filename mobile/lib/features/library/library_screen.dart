@@ -379,6 +379,13 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
     }
   }
 
+  String? _readableFormat(LibraryWork work) {
+    for (final format in const ['html', 'epub', 'pdf']) {
+      if (work.file(format) != null) return format;
+    }
+    return null;
+  }
+
   void _toggleSelectPage(List<LibraryWork> works, bool checked) {
     setState(() {
       for (final work in works) {
@@ -666,6 +673,11 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
                           });
                         },
                         onOpenDetails: () => _openDetails(work, meta),
+                        onRead: _readableFormat(work) == null
+                            ? null
+                            : () => context.push(
+                                '/read/${work.id}?format=${_readableFormat(work)}',
+                              ),
                         onUpdate: () => _updateWorks([work.id]),
                         onDelete: () => _deleteWork(work),
                         onConvertEpub: () => _convertSingle(work),

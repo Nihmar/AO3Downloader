@@ -136,6 +136,50 @@ final class CacheStore {
         .go();
   }
 
+
+  Future<void> putPendingProgress({
+    required String serverUrl,
+    required int workId,
+    required int chapterIndex,
+    required double scrollPercent,
+    required String? chapterTitle,
+  }) async {
+    await _db
+        .into(_db.pendingProgress)
+        .insertOnConflictUpdate(
+          PendingProgressCompanion(
+            serverUrl: Value(serverUrl),
+            workId: Value(workId),
+            chapterIndex: Value(chapterIndex),
+            scrollPercent: Value(scrollPercent),
+            chapterTitle: Value(chapterTitle),
+            updatedAt: Value(DateTime.now().toUtc()),
+          ),
+        );
+  }
+
+  Future<List<PendingProgressRecord>> listPendingProgress(String serverUrl) async {
+    final rows = await (_db.select(_db.pendingProgress)
+          ..where((table) => table.serverUrl.equals(serverUrl))
+          ..orderBy([(table) => OrderingTerm(expression: table.updatedAt)]))
+        .get();
+    return [
+      for (final row in rows)
+        PendingProgressRecord(
+          workId: row.workId,
+          chapterIndex: row.chapterIndex,
+          scrollPercent: row.scrollPercent,
+          chapterTitle: row.chapterTitle,
+        ),
+    ];
+  }
+
+  Future<void> deletePendingProgress(String serverUrl, int workId) async {
+    await (_db.delete(_db.pendingProgress)
+          ..where((table) => table.serverUrl.equals(serverUrl) & table.workId.equals(workId)))
+        .go();
+  }
+
   Future<CacheSummary> summary() async {
     final responses = await _db.select(_db.cachedResponses).get();
     final works = await _db.select(_db.libraryWorksCache).get();
@@ -173,6 +217,20 @@ final class OfflineFileRecord {
   final String localPath;
   final int size;
   final DateTime downloadedAt;
+}
+
+final class PendingProgressRecord {
+  const PendingProgressRecord({
+    required this.workId,
+    required this.chapterIndex,
+    required this.scrollPercent,
+    required this.chapterTitle,
+  });
+
+  final int workId;
+  final int chapterIndex;
+  final double scrollPercent;
+  final String? chapterTitle;
 }
 
 final class CacheSummary {

@@ -267,11 +267,13 @@ parsing, results, pagination, selection, single/batch/bulk downloads, cached
 fallback), Queue (adaptive polling, pause/resume all, per-job
 pause/resume/cancel/reorder, lazy work details, cached offline snapshot), and
 Library (filters/facets, work details, offline file downloads, add formats,
-update/delete, EPUB conversion, cached fallback).
+update/delete, EPUB conversion, cached fallback), queue notifications with
+WorkManager background checks, and the native reader (HTML, EPUB via the
+ported Niman MIT EPUB/Markdown stack, and PDF via pdfrx) with contents, font
+controls, progress sync, and offline progress queue.
 
-Still planned: queue notifications/background checks, the native HTML/EPUB/PDF
-readers ported from Niman's MIT reader stack, reader image proxy/cache,
-pending progress sync, and full settings/account parity. See
+Still planned: remote HTML reader image proxy/cache, runtime settings and AO3
+auth screens, full cache management UI, and device QA. See
 [`mobile/PLAN.md`](mobile/PLAN.md) for the detailed plan and status checklist.
 
 ```bash

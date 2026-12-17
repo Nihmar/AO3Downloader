@@ -66,7 +66,8 @@ mobile/              Flutter Android client (Android 13+; talks only to this API
     app/             router, shell, theme, Riverpod providers
     core/            API client, server URL, preferences
     data/            Drift cache database + models + repositories
-    features/        setup, settings, search, queue, library
+    features/        setup, settings, search, queue, library, reader
+    src/             ported Niman EPUB/Markdown reader stack (MIT)
   test/              unit + widget tests
 tests/
   fixtures/          minimal AO3 HTML fixtures

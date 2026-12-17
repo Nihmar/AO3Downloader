@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 
 import '../features/library/library_screen.dart';
 import '../features/queue/queue_screen.dart';
+import '../features/reader/reader_screen.dart';
 import '../features/search/search_screen.dart';
 import '../features/settings/settings_screen.dart';
 import '../features/shell/app_shell.dart';
@@ -17,6 +18,16 @@ final routerProvider = Provider<GoRouter>((ref) {
   return GoRouter(
     initialLocation: '/search',
     routes: [
+      GoRoute(
+        path: '/read/:workId',
+        builder: (context, state) {
+          final workId = int.tryParse(state.pathParameters['workId'] ?? '') ?? 0;
+          return ReaderScreen(
+            workId: workId,
+            initialFormat: state.uri.queryParameters['format'] ?? 'html',
+          );
+        },
+      ),
       StatefulShellRoute.indexedStack(
         builder: (context, state, navigationShell) {
           return AppShell(navigationShell: navigationShell);
