@@ -2079,6 +2079,10 @@ function openBulkDownloadModal() {
         <span class="hint" data-bulk-summary></span>
       </div>
       <p class="hint" style="margin-top:8px">The selected range is scraped <strong>once</strong> to collect the AO3 work IDs, so the batch stays stable even if search results change. Each chunk of up to ${fmtNum(chunkSize)} IDs is queued as its own download job as soon as it is collected, so downloads can start while collection is still running (up to ${fmtNum(collectMax)} results per bulk request). AO3 is rate-limited politely; large batches can be followed or cancelled in the Queue.</p>
+      <label class="check-row" for="bulk-skip-existing" style="margin-top:10px">
+        <input type="checkbox" id="bulk-skip-existing" />
+        <span>Skip works already in library with all selected formats (no AO3 work-page or file request for them)</span>
+      </label>
       <p class="field-label" style="margin-top:14px">Formats</p>
       ${formatGridHtml({ formats, selected: ['html'] })}
       <div class="modal-note error hidden" data-modal-error style="margin-top:12px"></div>`,
@@ -2090,6 +2094,7 @@ function openBulkDownloadModal() {
   const errorBox = modal.modalEl.querySelector('[data-modal-error]');
   const offsetInput = modal.modalEl.querySelector('#bulk-offset-input');
   const limitInput = modal.modalEl.querySelector('#bulk-limit-input');
+  const skipExistingInput = modal.modalEl.querySelector('#bulk-skip-existing');
   const summaryEl = modal.modalEl.querySelector('[data-bulk-summary]');
 
   const readRange = () => {
@@ -2107,10 +2112,12 @@ function openBulkDownloadModal() {
       return;
     }
     const over = count > collectMax ? ` · over the ${fmtNum(collectMax)} limit` : '';
-    summaryEl.textContent = `Results ${fmtNum(start)}–${fmtNum(start + count - 1)} · ${fmtNum(count)} work${count === 1 ? '' : 's'} · ${jobs} download job${jobs === 1 ? '' : 's'} after IDs are collected${over}`;
+    const skipNote = skipExistingInput?.checked ? ' · works already in library skipped' : '';
+    summaryEl.textContent = `Results ${fmtNum(start)}–${fmtNum(start + count - 1)} · ${fmtNum(count)} work${count === 1 ? '' : 's'} · ${jobs} download job${jobs === 1 ? '' : 's'} after IDs are collected${over}${skipNote}`;
   };
   offsetInput.addEventListener('input', updateSummary);
   limitInput.addEventListener('input', updateSummary);
+  if (skipExistingInput) skipExistingInput.addEventListener('change', updateSummary);
   const allBtn = modal.modalEl.querySelector('[data-bulk-all]');
   if (allBtn) {
     allBtn.addEventListener('click', () => {
@@ -2158,6 +2165,7 @@ function openBulkDownloadModal() {
       return;
     }
     const jobs = Math.max(1, Math.ceil(count / chunkSize));
+    const skipExisting = Boolean(skipExistingInput?.checked);
     submitBtn.disabled = true;
     errorBox.classList.add('hidden');
     try {
@@ -2168,11 +2176,13 @@ function openBulkDownloadModal() {
           formats: selected,
           limit: count,
           offset: start - 1,
+          skip_existing: skipExisting,
         },
       });
       modal.close();
       const range = `results ${fmtNum(start)}–${fmtNum(start + count - 1)}`;
-      toast(`Collecting ${fmtNum(count)} result ID${count === 1 ? '' : 's'} (${range}); ${jobs} download job${jobs === 1 ? '' : 's'} will be queued.`, 'success', {
+      const skipToast = skipExisting ? ' Works already in library with the selected formats will be skipped.' : '';
+      toast(`Collecting ${fmtNum(count)} result ID${count === 1 ? '' : 's'} (${range}); ${jobs} download job${jobs === 1 ? '' : 's'} will be queued.${skipToast}`, 'success', {
         action: { label: 'View queue', run: () => navigate('queue') },
       });
       refreshJobs(false);
@@ -3810,6 +3820,13 @@ function renderSettingsRuntime() {
         ${numField('bulk_max', 'Max works per download job', 1, 100000)}
         ${numField('bulk_collect_max', 'Max results per bulk collect', 1, 1000000)}
       </div>
+      <div class="form-row" style="margin-top:8px;align-items:center">
+        <span class="hint">Spacing presets:</span>
+        <button type="button" class="btn btn-sm" data-spacing-preset="5">5s recommended</button>
+        <button type="button" class="btn btn-sm" data-spacing-preset="2">2s balanced</button>
+        <button type="button" class="btn btn-sm" data-spacing-preset="1">1s fast</button>
+      </div>
+      <p class="hint" style="margin-top:4px">Lower spacing speeds up ID collection and downloads proportionally, but also increases the request rate to AO3. Keep 5s unless you have a reason to change it; use 2s/1s only if AO3 is not rate-limiting you. The minimum is 1s.</p>
       <div class="field" style="margin-top:10px">
         <label for="setting-user_agent">User-Agent</label>
         <input class="input" id="setting-user_agent" data-setting="user_agent" type="text" maxlength="500" value="${esc(meta.user_agent || '')}" />
@@ -3825,6 +3842,15 @@ function renderSettingsRuntime() {
   const form = card.querySelector('#runtime-settings-form');
   const errorBox = card.querySelector('[data-runtime-error]');
   const slotsEl = card.querySelector('[data-runtime-slots]');
+  card.querySelectorAll('[data-spacing-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const input = form.querySelector('[data-setting="min_interval"]');
+      if (input) {
+        input.value = btn.dataset.spacingPreset || '5';
+        input.focus();
+      }
+    });
+  });
   const updateSlots = () => {
     const jobs = Number(form.querySelector('[data-setting="job_workers"]').value) || 1;
     const works = Number(form.querySelector('[data-setting="concurrency"]').value) || 1;

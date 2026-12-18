@@ -130,7 +130,9 @@ tests/
   main limiter. Keep autocomplete failures non-blocking for users.
 - `RateLimiter.wait(priority="high"|"low")` keeps global request spacing while
   letting interactive calls (search, fetch_work, login/session) take the next
-  slot ahead of queued background download requests. `AO3Client.search()`
+  slot ahead of queued background download requests. Bulk ID collection and
+  background job work-page fetches use `priority="low"` so interactive calls
+  still preempt them and file downloads are not starved. `AO3Client.search()`
   caches identical normalized filter queries (including page) in memory for 60
   seconds (max 50 entries; cleared by `clear_session()`); responses include
   `cached: true/false`. Preserve request spacing; do not turn priority into

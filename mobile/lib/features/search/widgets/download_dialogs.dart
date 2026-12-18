@@ -423,6 +423,7 @@ final class _BulkDownloadDialogState extends ConsumerState<_BulkDownloadDialog> 
   late final TextEditingController _offsetController;
   late final TextEditingController _limitController;
   Set<String> _selected = {'html'};
+  bool _skipExisting = false;
   bool _submitting = false;
   String? _error;
 
@@ -521,6 +522,7 @@ final class _BulkDownloadDialogState extends ConsumerState<_BulkDownloadDialog> 
         formats: formats.isEmpty ? _selected.toList() : formats,
         limit: count,
         offset: start - 1,
+        skipExisting: _skipExisting,
       );
       if (mounted) Navigator.of(context).pop(job);
     } on ApiException catch (error) {
@@ -620,7 +622,21 @@ final class _BulkDownloadDialogState extends ConsumerState<_BulkDownloadDialog> 
                 ],
               ),
               Text(_summary(), style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
+              CheckboxListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                value: _skipExisting,
+                onChanged: _submitting
+                    ? null
+                    : (value) => setState(() => _skipExisting = value ?? false),
+                title: const Text('Skip works already in library'),
+                subtitle: const Text(
+                  'Skips works that already have all selected formats, without fetching their AO3 page.',
+                ),
+              ),
+              const SizedBox(height: 8),
               Text('Formats', style: theme.textTheme.labelLarge),
               FormatSelector(
                 formats: widget.meta.formats,

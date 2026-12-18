@@ -178,6 +178,8 @@ Format adapters under one native reader shell:
 - [x] Paste AO3 search URL / work URL / work ID
 - [x] Results cards, pagination, selection, expandable tags/summary
 - [x] Single/batch/bulk download dialogs with format selection
+- [x] Bulk "Skip works already in library with all selected formats" option
+- [x] Politeness-aware spacing presets in runtime settings (5s/2s/1s + warning)
 - [x] Cached search results fallback
 
 ### Queue

@@ -353,7 +353,7 @@ class AO3Client:
         return self.verify_session()
 
     # ---------------------------------------------------------------- search
-    def search(self, filters: dict | None) -> dict:
+    def search(self, filters: dict | None, *, priority: str = "high") -> dict:
         f = normalize_filters(filters)
         cache_key = json.dumps(f, sort_keys=True, ensure_ascii=False)
         now = time.time()
@@ -362,7 +362,7 @@ class AO3Client:
             if cached and now - cached[0] < 60:
                 return {**cached[1], "cached": True}
         url = build_search_url(f, base_url=self.base_url)
-        response = self._get_html(url, priority="high")
+        response = self._get_html(url, priority=priority)
         works, total = parse_search_page(response.text, base_url=self.base_url)
         pages = (total + 19) // 20 if total else 0
         result = {
@@ -452,9 +452,9 @@ class AO3Client:
         return results
 
     # ----------------------------------------------------------------- works
-    def fetch_work(self, work_id: int) -> dict:
+    def fetch_work(self, work_id: int, *, priority: str = "high") -> dict:
         url = f"{self.base_url}/works/{work_id}?view_adult=true"
-        response = self._get_html(url, priority="high")
+        response = self._get_html(url, priority=priority)
         if "/users/login" in str(response.url):
             raise LoginRequiredError("This work is restricted to logged-in AO3 users.")
         work, formats = parse_work_page(response.text, work_id, base_url=self.base_url)

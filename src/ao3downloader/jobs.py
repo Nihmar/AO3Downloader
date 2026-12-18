@@ -311,7 +311,12 @@ class DownloadManager:
         return get_job(self.db_path, job_id)
 
     def submit_bulk(
-        self, filters: dict, formats: list[str] | None, limit: int, offset: int = 0
+        self,
+        filters: dict,
+        formats: list[str] | None,
+        limit: int,
+        offset: int = 0,
+        skip_existing: bool = False,
     ) -> dict:
         requested = _normalize_formats(formats)
         limit = max(1, min(int(limit or self.settings.bulk_limit), self.settings.bulk_collect_max))
@@ -330,6 +335,7 @@ class DownloadManager:
                             "formats": requested,
                             "limit": limit,
                             "offset": offset,
+                            "skip_existing": bool(skip_existing),
                         }
                     ),
                     now,
@@ -605,10 +611,43 @@ class DownloadManager:
 
         self._finalize_job(job_id, payload)
 
+    def _ready_library_ids(self, formats: list[str]) -> set[int]:
+        """Return work IDs in the library that have all requested formats on disk."""
+        wanted = set(formats)
+        if not wanted:
+            return set()
+        placeholders = ",".join("?" for _ in wanted)
+        with db.connect(self.db_path) as conn:
+            rows = conn.execute(
+                f"SELECT work_id, format, relative_path FROM files "
+                f"WHERE format IN ({placeholders})",
+                tuple(sorted(wanted)),
+            ).fetchall()
+        by_work: dict[int, dict[str, str]] = {}
+        for row in rows:
+            by_work.setdefault(int(row["work_id"]), {})[row["format"]] = row["relative_path"]
+        ready: set[int] = set()
+        for work_id, files in by_work.items():
+            if set(files) != wanted:
+                continue
+            present = True
+            for relative in files.values():
+                try:
+                    if not safe_join(self.settings.downloads_dir, relative).is_file():
+                        present = False
+                        break
+                except ValueError:
+                    present = False
+                    break
+            if present:
+                ready.add(work_id)
+        return ready
+
     def _run_bulk_collector(self, job_id: int, payload: dict) -> None:
         """Scrape result IDs once and queue download jobs by exact IDs as chunks fill."""
         filters = normalize_filters(payload.get("filters") or {})
         formats = _normalize_formats(payload.get("formats"))
+        skip_existing = bool(payload.get("skip_existing"))
         limit = max(
             1,
             min(
@@ -637,6 +676,11 @@ class DownloadManager:
         collected = load_items("collected")
         pending = load_items("pending")
         seen = {wid for wid, _title in collected}
+        try:
+            skipped = max(0, int(saved.get("skipped") or 0))
+        except (TypeError, ValueError):
+            skipped = 0
+        ready_existing = self._ready_library_ids(formats) if skip_existing else set()
         try:
             queued_job_ids = [int(value) for value in (saved.get("queued_job_ids") or [])]
         except (TypeError, ValueError):
@@ -678,11 +722,14 @@ class DownloadManager:
                     "page": page,
                     "skip": skip,
                     "first_page": first_page,
+                    "skipped": skipped,
                 },
             }
             queued_note = (
                 f"; {len(queued_job_ids)} download job(s) queued" if queued_job_ids else ""
             )
+            if skipped:
+                queued_note += f"; {skipped} skipped (already in library)"
             now = db.utcnow()
             with db.connect(self.db_path) as conn:
                 current = conn.execute(
@@ -725,12 +772,13 @@ class DownloadManager:
                 return
             ids = [wid for wid, _title in chunk]
             titles = {str(wid): title for wid, title in chunk if title}
+            scanned_before = queued_count + skipped
             meta = {
                 "source": "bulk",
                 "collector_job_id": job_id,
                 "chunk_index": len(queued_job_ids) + 1,
-                "results_start": offset + queued_count + 1,
-                "results_end": offset + queued_count + len(chunk),
+                "results_start": offset + scanned_before + 1,
+                "results_end": offset + scanned_before + len(chunk),
             }
             created = self.submit_download(ids, formats, titles, meta=meta)
             if created and created.get("id"):
@@ -761,7 +809,7 @@ class DownloadManager:
                     return
                 page_filters = dict(filters)
                 page_filters["page"] = page
-                result = self.client.search(page_filters)
+                result = self.client.search(page_filters, priority="low")
                 cancel, paused = self._job_controls(job_id)
                 if cancel:
                     finish_cancelled()
@@ -781,6 +829,9 @@ class DownloadManager:
                     if wid in seen:
                         continue
                     seen.add(wid)
+                    if skip_existing and wid in ready_existing:
+                        skipped += 1
+                        continue
                     item = (wid, work.get("title"))
                     collected.append(item)
                     pending.append(item)
@@ -795,6 +846,7 @@ class DownloadManager:
                 queued_note = (
                     f", {len(queued_job_ids)} download job(s) queued" if queued_job_ids else ""
                 )
+                skipped_note = f", {skipped} skipped (already in library)" if skipped else ""
                 with db.connect(self.db_path) as conn:
                     conn.execute(
                         "UPDATE jobs SET total = ?, completed = ?, failed = 0, message = ?, "
@@ -803,7 +855,7 @@ class DownloadManager:
                             limit,
                             len(collected),
                             f"Collecting search result IDs ({len(collected)} / {limit}"
-                            f"{queued_note}, page {page})…",
+                            f"{queued_note}{skipped_note}, page {page})…",
                             db.utcnow(),
                             job_id,
                         ),
@@ -849,12 +901,17 @@ class DownloadManager:
             return
 
         if not collected:
+            message = (
+                f"No new works to download; {skipped} already in library."
+                if skipped
+                else "No search results found."
+            )
             with db.connect(self.db_path) as conn:
                 conn.execute(
                     "UPDATE jobs SET status = 'completed', pause_requested = 0, total = 0, "
                     "completed = 0, failed = 0, message = ?, error = NULL, updated_at = ? "
                     "WHERE id = ?",
-                    ("No search results found.", db.utcnow(), job_id),
+                    (message, db.utcnow(), job_id),
                 )
             return
 
@@ -865,6 +922,16 @@ class DownloadManager:
         if pending:
             flush_chunk(pending)
 
+        if skipped:
+            completion = (
+                f"Collected {len(collected)} work ID(s); queued {len(queued_job_ids)} "
+                f"download job(s). Skipped {skipped} already in library."
+            )
+        else:
+            completion = (
+                f"Collected {len(collected)} work ID(s); queued {len(queued_job_ids)} "
+                f"download job(s)."
+            )
         with db.connect(self.db_path) as conn:
             conn.execute(
                 "UPDATE jobs SET status = 'completed', pause_requested = 0, total = ?, "
@@ -873,8 +940,7 @@ class DownloadManager:
                 (
                     len(collected),
                     len(collected),
-                    f"Collected {len(collected)} work ID(s); queued {len(queued_job_ids)} "
-                    f"download job(s).",
+                    completion,
                     db.json_dumps(
                         {
                             **base_payload,
@@ -882,6 +948,7 @@ class DownloadManager:
                             "formats": formats,
                             "limit": limit,
                             "offset": offset,
+                            "skip_existing": skip_existing,
                             "queued_job_ids": queued_job_ids,
                         }
                     ),
@@ -1037,7 +1104,7 @@ class DownloadManager:
         self, work_id: int, formats: list[str] | None, prefetched: dict | None = None
     ) -> dict:
         requested = _normalize_formats(formats)
-        fetch = prefetched or self.client.fetch_work(work_id)
+        fetch = prefetched or self.client.fetch_work(work_id, priority="low")
         work_meta = fetch["work"]
         available_urls: dict[str, str] = fetch.get("format_urls") or {}
         work_id = int(work_id)
@@ -1126,7 +1193,7 @@ class DownloadManager:
     def _update_one(self, item: dict, payload: dict) -> dict:
         work_id = int(item["work_id"])
         force = bool(payload.get("force"))
-        fetch = self.client.fetch_work(work_id)
+        fetch = self.client.fetch_work(work_id, priority="low")
         work_meta = fetch["work"]
         with db.connect(self.db_path) as conn:
             existing = store.get_work(conn, work_id)

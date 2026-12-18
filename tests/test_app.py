@@ -62,9 +62,12 @@ class FakeAO3:
         self.search_ids = [1001, 1002]
         self.calls: list[tuple] = []
         self.search_calls: list[dict] = []
+        self.search_priorities: list[str] = []
+        self.fetch_priorities: list[str] = []
 
     def install(self, client) -> None:
-        def fetch_work(work_id):
+        def fetch_work(work_id, *, priority="high"):
+            self.fetch_priorities.append(priority)
             work = copy.deepcopy(self.works[int(work_id)])
             work["ao3_updated_at"] = self.ts[int(work_id)]
             fmts = self.formats[int(work_id)]
@@ -91,7 +94,8 @@ class FakeAO3:
             self.calls.append(("fallback", "html", str(destination)))
             return len(payload)
 
-        def search(filters):
+        def search(filters, *, priority="high"):
+            self.search_priorities.append(priority)
             self.search_calls.append(dict(filters))
             page = int(filters.get("page") or 1)
             per_page = 20
@@ -292,6 +296,8 @@ def test_bulk_collects_ids_then_queues_downloads(env):
     assert child["payload"]["results_end"] == 2
     # Only the collector searched AO3; download jobs used work IDs directly.
     assert len(fake.search_calls) == 1
+    assert fake.search_priorities == ["low"]
+    assert fake.fetch_priorities == ["low", "low"]
 
     # Second bulk request with limit 1 only collects one ID.
     response = api.post(
@@ -304,6 +310,57 @@ def test_bulk_collects_ids_then_queues_downloads(env):
     assert len(children2) == 1
     assert [item["work_id"] for item in children2[0]["items"]] == [1001]
     assert len(fake.search_calls) == 2
+    assert fake.search_priorities == ["low", "low"]
+
+
+def test_bulk_skip_existing_skips_ready_works(env):
+    api, _app, fake, _settings = env
+    initial = api.post("/api/downloads", json={"work_ids": [1001], "formats": ["html"]})
+    assert wait_job(api, initial.json()["id"])["status"] == "completed"
+
+    response = api.post(
+        "/api/downloads/bulk",
+        json={"filters": {}, "formats": ["html"], "limit": 10, "skip_existing": True},
+    )
+    collector = wait_job(api, response.json()["id"])
+    assert collector["status"] == "completed"
+    assert collector["total"] == 1 and collector["completed"] == 1
+    assert collector["payload"]["skip_existing"] is True
+    assert "Skipped 1 already in library." in collector["message"]
+    children = wait_bulk_children(api, collector)
+    assert len(children) == 1
+    assert [item["work_id"] for item in children[0]["items"]] == [1002]
+    assert children[0]["payload"]["results_start"] == 2
+    assert children[0]["payload"]["results_end"] == 2
+
+    response = api.post(
+        "/api/downloads/bulk",
+        json={"filters": {}, "formats": ["html"], "limit": 10, "skip_existing": True},
+    )
+    all_skipped = wait_job(api, response.json()["id"])
+    assert all_skipped["status"] == "completed"
+    assert all_skipped["total"] == 0 and all_skipped["completed"] == 0
+    assert all_skipped["message"] == "No new works to download; 2 already in library."
+    assert wait_bulk_children(api, all_skipped) == []
+
+    # A work missing one of the requested formats is not skipped.
+    response = api.post(
+        "/api/downloads/bulk",
+        json={
+            "filters": {},
+            "formats": ["html", "epub"],
+            "limit": 10,
+            "skip_existing": True,
+        },
+    )
+    partial = wait_job(api, response.json()["id"])
+    assert partial["status"] == "completed"
+    assert partial["total"] == 2
+    children = wait_bulk_children(api, partial)
+    assert len(children) == 1
+    assert sorted(item["work_id"] for item in children[0]["items"]) == [1001, 1002]
+    assert len(fake.fetch_priorities) >= 1
+    assert all(priority == "low" for priority in fake.fetch_priorities)
 
 
 def test_bulk_collector_splits_download_jobs_by_ids(env):
@@ -401,7 +458,8 @@ def test_bulk_collection_overlaps_downloads(env):
 
     app.state.client.download_to_path = download_to_path
 
-    def fake_search(filters):
+    def fake_search(filters, *, priority="high"):
+        assert priority == "low"
         page = int(filters.get("page") or 1)
         if page == 1:
             works = [copy.deepcopy(fake.works[1001])]
@@ -633,7 +691,8 @@ def test_bulk_collector_can_pause_and_resume_without_duplicates(env):
     release_page2 = threading.Event()
     blocked_once = {"value": False}
 
-    def search(filters):
+    def search(filters, *, priority="high"):
+        assert priority == "low"
         page = int(filters.get("page") or 1)
         if page == 1:
             works = [copy.deepcopy(fake.works[1001])]

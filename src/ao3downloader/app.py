@@ -76,6 +76,7 @@ class BulkDownloadRequest(BaseModel):
     formats: list[str] = Field(default_factory=lambda: ["html"])
     limit: int | None = None
     offset: int = 0
+    skip_existing: bool = False
 
 
 class UpdateRequest(BaseModel):
@@ -402,6 +403,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             payload.formats,
             min(limit, settings.bulk_collect_max),
             offset=payload.offset,
+            skip_existing=payload.skip_existing,
         )
 
     @app.post("/api/library/update", status_code=202)

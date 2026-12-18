@@ -320,7 +320,8 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   Widget _runtimeCard() {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final runtime = _runtime;
     return _SectionCard(
       icon: Icons.tune_outlined,
@@ -346,6 +347,29 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 const SizedBox(width: 8),
                 _runtimeField('timeout', 'Timeout (s)', keyboardType: const TextInputType.numberWithOptions(decimal: true)),
               ],
+            ),
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                for (final preset in const [
+                  ('5', '5s recommended'),
+                  ('2', '2s balanced'),
+                  ('1', '1s fast'),
+                ])
+                  ActionChip(
+                    label: Text(preset.$2),
+                    onPressed: _runtimeBusy
+                        ? null
+                        : () => setState(() => _runtimeControllers['min_interval']!.text = preset.$1),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Lower spacing speeds up ID collection and downloads proportionally, but increases the request rate to AO3. Keep 5s unless you have a reason to change it; use 2s/1s only if AO3 is not rate-limiting you (minimum 1s).',
+              style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
             ),
             const SizedBox(height: 8),
             Row(

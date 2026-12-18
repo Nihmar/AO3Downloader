@@ -36,6 +36,9 @@ The UI is responsive (desktop and mobile) with dark and light themes.
     AO3 work IDs, then queue download jobs **by those exact IDs** in chunks of
     `AO3_BULK_MAX` (default 200 works), so the batch stays stable even if search
     results change while it runs
+  - Optional **Skip works already in library** for bulk collection: works that
+    already have all selected formats on disk are skipped during ID collection,
+    without fetching their AO3 work page or files
   - Each ID chunk is queued as soon as it is collected, and the default two
     job workers let ID collection and download jobs run concurrently
   - Background queue with progress, per-work status, pause/resume all or
@@ -76,9 +79,9 @@ The UI is responsive (desktop and mobile) with dark and light themes.
     allowed
 - **Saved filter presets** shared between AO3 search and the library filters
 - **Editable settings in the web app** (Settings → Download & AO3 settings):
-  request spacing, workers, concurrency, timeout, retries, bulk limits, and
-  User-Agent apply immediately and persist locally; one click resets them to
-  environment defaults
+  request spacing (with 5s/2s/1s presets and rate-limit warning), workers,
+  concurrency, timeout, retries, bulk limits, and User-Agent apply immediately
+  and persist locally; one click resets them to environment defaults
 - **AO3 account support**
   - Log in with username/email + password (form) for restricted works
   - Or paste a browser `Cookie` header from a logged-in AO3 session
@@ -318,9 +321,22 @@ File and folder names are sanitized. Multi-author works appear as
   Use the result range to resume or split larger collections manually.
 - **ID collection and downloads overlap:** when `AO3_JOB_WORKERS` is at least 2
   (the default), the collector posts download jobs as chunks fill and another
-  worker starts downloading while collection continues. A collector occupies
-  one job worker until it finishes; set `AO3_JOB_WORKERS=1` if you want strictly
+  worker starts downloading while collection continues. Background ID
+  collection and background work-page fetches use the low-priority limiter lane
+  so interactive searches/login/autocomplete (high priority) still jump ahead
+  and file downloads aren't starved by collection. A collector occupies one job
+  worker until it finishes; set `AO3_JOB_WORKERS=1` if you want strictly
   sequential jobs.
+- **Skipping already-downloaded works:** enable **Skip works already in
+  library** in the bulk download dialog to avoid re-fetching AO3 work pages and
+  files for works that already have every selected format on disk. Works
+  missing a selected format are still queued. Leave it off if you want to
+  re-download/refresh existing works in the range.
+- **Spacing quickly:** Settings → Download & AO3 settings shows safe presets for
+  AO3 request spacing. Lower spacing speeds up both ID collection and downloads
+  proportionally (all AO3 requests still share the global limiter), but raises
+  the request rate to AO3; keep the default 5s unless you have a reason and
+  lower it only if AO3 is not rate-limiting you (minimum 1s).
 - **Increasing parallelism:** effective simultaneous work slots are roughly
   `AO3_JOB_WORKERS × AO3_CONCURRENCY` (default `2 × 2 = 4`), plus the collector
   in its own worker. You can raise both in Settings (or with

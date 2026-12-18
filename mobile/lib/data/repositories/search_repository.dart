@@ -127,6 +127,7 @@ final class SearchRepository {
     required List<String> formats,
     required int limit,
     required int offset,
+    bool skipExisting = false,
   }) async {
     final json = await _client.postJson(
       '/api/downloads/bulk',
@@ -135,6 +136,7 @@ final class SearchRepository {
         'formats': formats,
         'limit': limit,
         'offset': offset,
+        'skip_existing': skipExisting,
       },
     );
     return SubmittedJob.fromJson(json);

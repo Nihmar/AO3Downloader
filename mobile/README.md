@@ -15,7 +15,8 @@ Flutter client for the local AO3 Downloader FastAPI server.
 - Search: full AO3 filter sheet (include/exclude/more/advanced), autocomplete
   token inputs, presets load/save/delete, paste AO3 URL/search URL/work ID,
   results with expandable cards, pagination, selection, single/batch/bulk
-  download dialogs, offline cached search fallback
+  download dialogs (bulk includes **Skip works already in library**), offline
+  cached search fallback
 - Queue: adaptive polling, cached offline snapshot, pause/resume all, per-job
   pause/resume/cancel/reorder, lazy expandable per-work details
 - Library: full AO3-style filters/facets, pagination, selection, work details,
@@ -37,7 +38,8 @@ Flutter client for the local AO3 Downloader FastAPI server.
 
 - App launcher icon (red/open-book branding, adaptive + legacy PNGs)
 - Paginated/lazy-rendered job detail work lists for very large jobs
-- Runtime settings editor and AO3 account login/cookie/verify/logout in Settings
+- Runtime settings editor (with polite 5s/2s/1s request-spacing presets and
+  rate-limit warning) and AO3 account login/cookie/verify/logout in Settings
 - Reader image proxy/cache through the server, local reader image cache, offline
   HTML reader prefetch, anchor/endnote navigation improvements
 - Bounded/versioned offline file cache with LRU eviction, bounded response

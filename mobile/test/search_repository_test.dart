@@ -171,6 +171,7 @@ void main() {
       formats: ['html'],
       limit: 50,
       offset: 19,
+      skipExisting: true,
     );
     expect(bulk.id, 12);
     expect(bulk.kind, 'bulk');
@@ -181,6 +182,7 @@ void main() {
     final bulkBody = requests[1]['body'] as Map;
     expect(bulkBody['limit'], 50);
     expect(bulkBody['offset'], 19);
+    expect(bulkBody['skip_existing'], isTrue);
     expect((bulkBody['filters'] as Map)['query'], 'test');
   });
 
