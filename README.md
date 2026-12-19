@@ -425,6 +425,10 @@ To cut a release, bump the matching version (`pyproject.toml` or
 `mobile-vX.Y.Z`); the workflow validates tag versions and creates the GitHub
 Release.
 
+See [`FFN_PLAN.md`](FFN_PLAN.md) for the proposed multi-source refactor and
+FanFiction.Net integration plan (per-site limiters, concurrent worker pools,
+database/API/mobile migration, phased rollout).
+
 Tests cover filter URL building/parsing, HTML parsers (search results, work
 pages, restricted works), SQLite library filtering, background jobs/downloads
 with a fake AO3 client, the HTTP client (search, fetch, login, downloads,
