@@ -1,6 +1,9 @@
 # Multi-Source Plan: FanFiction.Net + AO3 Refactor
 
-Status: **Draft / proposed** — planning only, no implementation yet.
+Status: **Implemented** — multi-source backend + web UI + Android parity are in
+place. FanFiction.Net remains opt-in (`FFN_ENABLED=true`, disabled by default)
+until you confirm compliance/accessibility for your use. Optional release tags
+remain a maintainer step.
 
 Goal: add **FanFiction.Net (FF.net)** as a second download/search source alongside
 Archive of Our Own (AO3), with **independent per-site rate limiters and worker
@@ -51,6 +54,33 @@ probe:
 This spike is a **go/no-go gate**. Do not build a bypass if FF.net blocks the
 client; document the limitation instead.
 
+### Phase 0 findings (recorded for this implementation)
+
+- A manual, single-request probe with `curl_cffi` (browser HTTP/2 profile plus
+  identifying User-Agent) reached public FF.net search, category, story, and
+  chapter pages without a Cloudflare challenge on the tested network. Public
+  works were readable without login; mature/login-gated works remain unsupported
+  and are never bypassed.
+- Confirmed URL shapes: story/chapter `/s/<story-id>/<chapter>/<slug>`,
+  search `/search/?ready=1&keywords=...&categoryid=...&type=story&...`
+  (50 results/page via `ppage`), category browse
+  `/<section>/<slug>/?&srt=...&p=N` (25 results/page via `p`).
+- Search filter parameters observed/confirmed: `keywords`, `categoryid`,
+  `match` (any/title/summary), `genreid1`/`genreid2`, `languageid`, `censorid`
+  (K/K+/T/M), `statusid` (1 in-progress, 2 complete), `words` buckets,
+  `sort`, `characterid1..4`, `formatid`, `ppage`.
+- No official combined download endpoint was found; each public chapter page
+  must be fetched separately (`N` requests for `N` chapters). Chapter pages
+  include stories text in `#storytext`; images/links are resolved to absolute
+  URLs and sanitized.
+- Metadata is available in search/category listings and the story `#profile_top`
+  block (title, author, fandom breadcrumb, summary, rating, language, genres,
+  chapter/word counts, stats, published/updated unix timestamps). Search pages
+  omit total chapter counts for in-progress works (stored as unknown/None).
+- FF.net ToS/robots review and the compliance decision (opt-in, 5-second default
+  spacing, public pages only, stop on blocks/challenges, no account login) are
+  documented in `ACCEPTABLE_USE.md`.
+
 ---
 
 ## 2. Target architecture
@@ -81,9 +111,9 @@ server should depend on normalized results, not source-specific HTML.
 
 ```python
 class SourceClient(Protocol):
-    source: str                      # "ao3" | "ffn"
-    capabilities: SourceCapabilities # search, bulk, autocomplete, auth, formats...
-    limiter: RateLimiter             # independent per source
+    source: str  # "ao3" | "ffn"
+    capabilities: SourceCapabilities  # search, bulk, autocomplete, auth, formats...
+    limiter: RateLimiter  # independent per source
     autocomplete_limiter: RateLimiter
 
     def search(self, filters: dict, *, priority: str = "high") -> dict: ...
@@ -100,7 +130,7 @@ Normalized work shape (extends what AO3 already returns):
 ```python
 {
     "source": "ao3" | "ffn",
-    "id": 1001,                    # source-native numeric ID
+    "id": 1001,  # source-native numeric ID
     "title": "...",
     "authors": [...],
     "fandoms": [...],
@@ -115,7 +145,7 @@ Normalized work shape (extends what AO3 already returns):
     "published_at": "...",
     "updated_at": "...",
     "source_updated_at": 1700000000,  # AO3 updated_at token / FFN equivalent
-    "source_meta": {...},             # source-specific stats/tags/warnings
+    "source_meta": {...},  # source-specific stats/tags/warnings
     "url": "...",
     "available_formats": ["html", ...],
 }
@@ -456,80 +486,80 @@ HTML assumptions isolated there.
 
 ### Phase 0 — Compliance + accessibility spike (gate)
 
-- [ ] Review FF.net ToS/robots/acceptable-use and document in `ACCEPTABLE_USE.md`.
-- [ ] Manual throttled probe from user's network: search/story/chapter pages
+- [x] Review FF.net ToS/robots/acceptable-use and document in `ACCEPTABLE_USE.md`.
+- [x] Manual throttled probe from user's network: search/story/chapter pages
       via `curl_cffi`; record response/Cloudflare/login/mature behaviour.
-- [ ] Confirm URL patterns, search filters/page size, official download links
+- [x] Confirm URL patterns, search filters/page size, official download links
       (if any), chapter fetch cost, image URLs.
-- [ ] Decide supported FF.net scope (public works, filters, formats, auth) and
+- [x] Decide supported FF.net scope (public works, filters, formats, auth) and
       go/no-go for scraping.
 - **Exit:** written findings and scope; stop if FF.net blocks normal polite
   access or ToS does not allow it.
 
 ### Phase 1 — Multi-source backend refactor (AO3 behaviour unchanged)
 
-- [ ] Versioned DB migration: `source` + composite keys + `source_meta`,
+- [x] Versioned DB migration: `source` + composite keys + `source_meta`,
       rebuild tables, preserve AO3 rows/files/jobs/progress/settings.
-- [ ] Source-aware `library/store.py`, paths, locks, job payloads/items.
-- [ ] Source registry/adapter interface; existing AO3 client wrapped as
+- [x] Source-aware `library/store.py`, paths, locks, job payloads/items.
+- [x] Source registry/adapter interface; existing AO3 client wrapped as
       `SourceClient` with unchanged AO3 search/fetch/download behaviour.
-- [ ] API source fields and new source-aware routes; keep AO3 legacy aliases.
-- [ ] `GET /api/meta` `sources` capability metadata.
+- [x] API source fields and new source-aware routes; keep AO3 legacy aliases.
+- [x] `GET /api/meta` `sources` capability metadata.
 - **Exit:** all existing Python/Flutter/API tests pass; migration test passes;
       existing AO3 web and mobile flows unchanged; FF.net still disabled.
 
 ### Phase 2 — Per-source rate limiters + concurrent worker pools
 
-- [ ] Separate per-source `RateLimiter` instances/settings; per-source priority
+- [x] Separate per-source `RateLimiter` instances/settings; per-source priority
       lanes; no cross-site global bottleneck.
-- [ ] Per-source worker pools (AO3 workers + FF.net workers), source-aware job
+- [x] Per-source worker pools (AO3 workers + FF.net workers), source-aware job
       claiming/recovery/pause/resume/cancel/order; local conversion pool.
-- [ ] Per-source runtime settings/env validation/reset; settings persisted.
-- [ ] Concurrency tests: blocked/slow AO3 limiter does not block FF.net jobs;
+- [x] Per-source runtime settings/env validation/reset; settings persisted.
+- [x] Concurrency tests: blocked/slow AO3 limiter does not block FF.net jobs;
       simultaneous writes are safe; interactive priority per source.
 - **Exit:** unit/integration test proves AO3 and FF.net jobs run concurrently;
       existing AO3 single-source performance unchanged.
 
 ### Phase 3 — FF.net client + parsers + single-story downloads
 
-- [ ] `sources/ffn/client.py`, `parsers.py`, `book.py`; fixture HTML tests
+- [x] `sources/ffn/client.py`, `parsers.py`, `book.py`; fixture HTML tests
       (hand-written fixtures, no copyrighted story content).
-- [ ] Search parsing and source-specific filter subset; URL parsing.
-- [ ] Story metadata + chapter fetching + assembled HTML file; polite limiter,
+- [x] Search parsing and source-specific filter subset; URL parsing.
+- [x] Story metadata + chapter fetching + assembled HTML file; polite limiter,
       retries/backoff, clear typed errors for blocks/login/missing work.
-- [ ] Reader/EPUB dispatch for FF.net; conversion test.
-- [ ] Mock HTTP server tests; manual smoke test against FF.net only when
+- [x] Reader/EPUB dispatch for FF.net; conversion test.
+- [x] Mock HTTP server tests; manual smoke test against FF.net only when
       explicitly opted in (never in tests).
 - **Exit:** can search (supported filters), paste a story URL/ID, queue and
       download public FF.net stories, read/convert EPUB, with source limiter.
 
 ### Phase 4 — FF.net bulk + library integration
 
-- [ ] FF.net bulk ID collector if search accessibility permits; otherwise
+- [x] FF.net bulk ID collector if search accessibility permits; otherwise
       document limited bulk support and focus on URL/ID lists.
-- [ ] `skip_existing` works per source.
-- [ ] Library source filters/facets, update/delete/convert, source-aware stats
+- [x] `skip_existing` works per source.
+- [x] Library source filters/facets, update/delete/convert, source-aware stats
       and filter UI.
-- [ ] Web UI source switcher, filters, queue badges, settings per source,
+- [x] Web UI source switcher, filters, queue badges, settings per source,
       auth/session only if approved in Phase 0.
 - **Exit:** web UI supports both sources end-to-end without regressions.
 
 ### Phase 5 — Android client parity
 
-- [ ] Models/API/Drift migration with source-scoped cache/offline keys.
-- [ ] Search/library/queue/reader/settings UI source support.
-- [ ] Offline file export filename/cache isolation; notifications/snapshots.
-- [ ] Widget/unit tests + debug/release APK build checks.
+- [x] Models/API/Drift migration with source-scoped cache/offline keys.
+- [x] Search/library/queue/reader/settings UI source support.
+- [x] Offline file export filename/cache isolation; notifications/snapshots.
+- [x] Widget/unit tests + debug/release APK build checks.
 - **Exit:** Android app works with both sources and preserves existing AO3
       offline cache/read progress.
 
 ### Phase 6 — Hardening + docs + release
 
-- [ ] README, `ACCEPTABLE_USE.md`, `mobile/README.md`, `mobile/PLAN.md`, and
+- [x] README, `ACCEPTABLE_USE.md`, `mobile/README.md`, `mobile/PLAN.md`, and
       release notes updated.
-- [ ] Migration regression tests and backup instructions.
-- [ ] Full Python/Flutter test suites, lint, Node syntax check, APK build.
-- [ ] Optional release tags (`server-v...`, `mobile-v...`) only after review.
+- [x] Migration regression tests and backup instructions.
+- [x] Full Python/Flutter test suites, lint, Node syntax check, APK build.
+- [ ] (Optional maintainer step) Release tags (`server-v...`, `mobile-v...`) after review.
 
 ---
 

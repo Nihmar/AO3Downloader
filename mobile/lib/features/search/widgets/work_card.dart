@@ -40,7 +40,7 @@ final class _WorkCardState extends State<WorkCard> {
   bool _expandedTags = false;
 
   Future<void> _openAo3() async {
-    final uri = Uri.tryParse(widget.work.ao3Href);
+    final uri = Uri.tryParse(widget.work.sourceHref);
     if (uri == null) return;
     final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
     if (!ok && mounted) {
@@ -54,6 +54,7 @@ final class _WorkCardState extends State<WorkCard> {
     final work = widget.work;
     return [
       for (final tag in work.fandoms) (text: tag, warning: false),
+      for (final tag in work.genres) (text: tag, warning: false),
       for (final tag in work.archiveWarnings) (text: tag, warning: true),
       for (final tag in work.relationships) (text: tag, warning: false),
       for (final tag in work.characters) (text: tag, warning: false),
@@ -78,6 +79,12 @@ final class _WorkCardState extends State<WorkCard> {
       if (work.wordCount != null) '${_fmtInt(work.wordCount)} words',
       if (work.chaptersCurrent != null)
         '${work.chaptersCurrent}${work.chaptersTotal == null ? '' : '/${work.chaptersTotal}'} chapters',
+      if (work.sourceMeta['favorites'] is num)
+        '${_fmtInt((work.sourceMeta['favorites'] as num).toInt())} favs',
+      if (work.sourceMeta['follows'] is num)
+        '${_fmtInt((work.sourceMeta['follows'] as num).toInt())} follows',
+      if (work.sourceMeta['reviews'] is num)
+        '${_fmtInt((work.sourceMeta['reviews'] as num).toInt())} reviews',
       if (work.kudos != null) '${_fmtInt(work.kudos)} kudos',
       if (work.hits != null) '${_fmtInt(work.hits)} hits',
       if (work.comments != null) '${_fmtInt(work.comments)} comments',
@@ -117,6 +124,13 @@ final class _WorkCardState extends State<WorkCard> {
                       Text(
                         work.title,
                         style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                      ),
+                      Chip(
+                        label: Text(work.source == 'ffn' ? 'FFN' : 'AO3'),
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        padding: EdgeInsets.zero,
+                        labelStyle: theme.textTheme.labelSmall,
                       ),
                       if (work.restricted)
                         Chip(

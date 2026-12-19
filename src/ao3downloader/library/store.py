@@ -15,8 +15,10 @@ from ..ao3.filters import (
 )
 
 _LANGUAGE_NAMES = {item["code"]: item["name"] for item in LANGUAGES}
+SOURCE_IDS = {"ao3", "ffn"}
 
 WORK_COLUMNS = [
+    "source",
     "id",
     "title",
     "authors",
@@ -42,16 +44,63 @@ WORK_COLUMNS = [
     "published_at",
     "updated_at",
     "ao3_updated_at",
+    "source_updated_at",
     "restricted",
     "url",
     "folder",
     "first_downloaded_at",
     "last_synced_at",
+    "source_meta",
 ]
 
 
-def _tag_rows(work: dict) -> list[tuple[int, str, str]]:
+def normalize_source(source: str | None) -> str:
+    value = str(source or "ao3").strip().lower()
+    if value not in SOURCE_IDS:
+        raise ValueError(f"Unknown source: {source}")
+    return value
+
+
+def _resolve_key(args: tuple, source: str | None = None, work_id: Any = None) -> tuple[str, int]:
+    """Accept both legacy ``(work_id, source=...)`` and ``(source, work_id)`` calls."""
+    items = list(args)
+    if len(items) >= 2:
+        first, second = items[0], items[1]
+        if isinstance(first, str) and not isinstance(second, str):
+            source = first
+            work_id = second
+        elif isinstance(second, str) and not isinstance(first, str):
+            work_id = first
+            source = second
+    elif len(items) == 1:
+        first = items[0]
+        if isinstance(first, str) and not isinstance(work_id, int):
+            # get_work(conn, source="ffn", work_id=...) is handled via kwargs;
+            # a lone string is treated as a source only when work_id was given.
+            if work_id is not None:
+                source = first
+            else:
+                work_id = first
+        else:
+            work_id = first
+    if work_id is None:
+        raise TypeError("work_id is required")
+    return normalize_source(source), int(work_id)
+
+
+def _keys_by_source(keys: list[tuple[str, int]]) -> dict[str, list[int]]:
+    grouped: dict[str, list[int]] = {}
+    for source, work_id in keys:
+        grouped.setdefault(source, []).append(int(work_id))
+    return grouped
+
+
+def _tag_rows(source: str, work: dict) -> list[tuple[str, int, str, str]]:
     work_id = int(work["id"])
+    source_meta = work.get("source_meta") if isinstance(work.get("source_meta"), dict) else {}
+    genres = work.get("genres")
+    if genres is None:
+        genres = source_meta.get("genres") or []
     mapping = {
         "fandom": work.get("fandoms") or [],
         "author": work.get("authors") or [],
@@ -60,8 +109,9 @@ def _tag_rows(work: dict) -> list[tuple[int, str, str]]:
         "freeform": work.get("additional_tags") or [],
         "warning": work.get("archive_warnings") or [],
         "category": work.get("categories") or [],
+        "genre": genres,
     }
-    rows: list[tuple[int, str, str]] = []
+    rows: list[tuple[str, int, str, str]] = []
     seen: set[tuple[str, str]] = set()
     for kind, names in mapping.items():
         for name in names:
@@ -69,20 +119,28 @@ def _tag_rows(work: dict) -> list[tuple[int, str, str]]:
             if not name or (kind, name) in seen:
                 continue
             seen.add((kind, name))
-            rows.append((work_id, kind, name))
+            rows.append((source, work_id, kind, name))
     rating = (work.get("rating") or "").strip()
     if rating:
-        rows.append((work_id, "rating", rating))
+        rows.append((source, work_id, "rating", rating))
     return rows
 
 
 def upsert_work(conn: sqlite3.Connection, work: dict, folder: str | None = None) -> None:
     now = db.utcnow()
+    source = normalize_source(work.get("source"))
     authors = work.get("authors") or []
     fandoms = work.get("fandoms") or []
     complete = work.get("complete")
     complete_value = None if complete is None else (1 if complete else 0)
+    source_meta = work.get("source_meta")
+    if not isinstance(source_meta, dict):
+        source_meta = {}
+    source_updated_at = work.get("source_updated_at")
+    if source_updated_at is None and source == "ao3":
+        source_updated_at = work.get("ao3_updated_at")
     params = {
+        "source": source,
         "id": int(work["id"]),
         "title": work.get("title") or f"Work {work['id']}",
         "authors": db.json_dumps(authors),
@@ -108,13 +166,17 @@ def upsert_work(conn: sqlite3.Connection, work: dict, folder: str | None = None)
         "published_at": work.get("published_at"),
         "updated_at": work.get("updated_at"),
         "ao3_updated_at": work.get("ao3_updated_at"),
+        "source_updated_at": source_updated_at,
         "restricted": 1 if work.get("restricted") else 0,
         "url": work.get("url"),
         "folder": folder,
         "first_downloaded_at": None,
         "last_synced_at": now,
+        "source_meta": db.json_dumps(source_meta),
     }
-    existing = conn.execute("SELECT id FROM works WHERE id = ?", (params["id"],)).fetchone()
+    existing = conn.execute(
+        "SELECT id FROM works WHERE source = ? AND id = ?", (source, params["id"])
+    ).fetchone()
     if existing is None:
         conn.execute(
             f"""
@@ -124,24 +186,47 @@ def upsert_work(conn: sqlite3.Connection, work: dict, folder: str | None = None)
             params,
         )
     else:
-        update_cols = [c for c in WORK_COLUMNS if c not in {"id", "folder", "first_downloaded_at"}]
+        update_cols = [
+            c for c in WORK_COLUMNS if c not in {"source", "id", "folder", "first_downloaded_at"}
+        ]
         assignments = ", ".join(f"{c} = :{c}" for c in update_cols)
         if folder:
             assignments += ", folder = :folder"
-        conn.execute(f"UPDATE works SET {assignments} WHERE id = :id", params)
-    conn.execute("DELETE FROM work_tags WHERE work_id = ?", (params["id"],))
+        conn.execute(f"UPDATE works SET {assignments} WHERE source = :source AND id = :id", params)
+    conn.execute("DELETE FROM work_tags WHERE source = ? AND work_id = ?", (source, params["id"]))
     conn.executemany(
-        "INSERT OR IGNORE INTO work_tags (work_id, kind, name) VALUES (?, ?, ?)",
-        _tag_rows(work),
+        "INSERT OR IGNORE INTO work_tags (source, work_id, kind, name) VALUES (?, ?, ?, ?)",
+        _tag_rows(source, work),
     )
 
 
-def set_work_folder(conn: sqlite3.Connection, work_id: int, folder: str) -> None:
-    conn.execute("UPDATE works SET folder = ? WHERE id = ?", (folder, work_id))
+def set_work_folder(
+    conn: sqlite3.Connection,
+    *args,
+    source: str | None = None,
+    work_id: int | None = None,
+    folder: str | None = None,
+) -> None:
+    items = list(args)
+    if items and isinstance(items[0], str) and items[0].lower() in SOURCE_IDS and len(items) >= 3:
+        source = items.pop(0)
+    if items:
+        work_id = items[0]
+    if items and len(items) > 1:
+        folder = items[1]
+    src, wid = _resolve_key((work_id,), source=source)
+    if folder is None:
+        raise TypeError("folder is required")
+    conn.execute("UPDATE works SET folder = ? WHERE source = ? AND id = ?", (folder, src, wid))
 
 
-def get_work_folder(conn: sqlite3.Connection, work_id: int) -> str | None:
-    row = conn.execute("SELECT folder FROM works WHERE id = ?", (work_id,)).fetchone()
+def get_work_folder(
+    conn: sqlite3.Connection, *args, source: str | None = None, work_id: int | None = None
+) -> str | None:
+    src, wid = _resolve_key(args, source=source, work_id=work_id)
+    row = conn.execute(
+        "SELECT folder FROM works WHERE source = ? AND id = ?", (src, wid)
+    ).fetchone()
     return row["folder"] if row else None
 
 
@@ -157,25 +242,45 @@ def _row_to_work(row: sqlite3.Row, files: list[dict] | None = None) -> dict:
         "additional_tags",
     ):
         work[key] = db.json_loads(work.get(key), [])
+    source_meta = work.get("source_meta")
+    if isinstance(source_meta, str):
+        parsed_meta = db.json_loads(source_meta, {})
+        work["source_meta"] = parsed_meta if isinstance(parsed_meta, dict) else {}
+    elif not isinstance(source_meta, dict):
+        work["source_meta"] = {}
     if work.get("complete") is not None:
         work["complete"] = bool(work["complete"])
     work["restricted"] = bool(work.get("restricted"))
+    work["source"] = work.get("source") or "ao3"
     work["files"] = files or []
     return work
 
 
-def _files_by_work(conn: sqlite3.Connection, work_ids: list[int]) -> dict[int, list[dict]]:
-    if not work_ids:
+def _file_key(row: sqlite3.Row) -> tuple[str, int]:
+    return (row["source"] or "ao3", int(row["work_id"]))
+
+
+def _files_by_work(
+    conn: sqlite3.Connection, keys: list[tuple[str, int]]
+) -> dict[tuple[str, int], list[dict]]:
+    if not keys:
         return {}
-    placeholders = ",".join("?" for _ in work_ids)
+    grouped = _keys_by_source(keys)
+    clauses: list[str] = []
+    params: list[Any] = []
+    for source, ids in grouped.items():
+        placeholders = ",".join("?" for _ in ids)
+        clauses.append(f"(source = ? AND work_id IN ({placeholders}))")
+        params.extend([source, *ids])
+    where_sql = " OR ".join(clauses)
     rows = conn.execute(
-        f"SELECT work_id, format, relative_path, size, downloaded_at, origin FROM files "
-        f"WHERE work_id IN ({placeholders}) ORDER BY format",
-        work_ids,
+        f"SELECT source, work_id, format, relative_path, size, downloaded_at, origin FROM files "
+        f"WHERE {where_sql} ORDER BY format",
+        params,
     ).fetchall()
-    result: dict[int, list[dict]] = {}
+    result: dict[tuple[str, int], list[dict]] = {}
     for row in rows:
-        result.setdefault(row["work_id"], []).append(
+        result.setdefault(_file_key(row), []).append(
             {
                 "format": row["format"],
                 "relative_path": row["relative_path"],
@@ -187,11 +292,14 @@ def _files_by_work(conn: sqlite3.Connection, work_ids: list[int]) -> dict[int, l
     return result
 
 
-def get_progress(conn: sqlite3.Connection, work_id: int) -> dict | None:
+def get_progress(
+    conn: sqlite3.Connection, *args, source: str | None = None, work_id: int | None = None
+) -> dict | None:
+    src, wid = _resolve_key(args, source=source, work_id=work_id)
     row = conn.execute(
         "SELECT chapter_index, scroll_percent, chapter_title, updated_at "
-        "FROM reading_progress WHERE work_id = ?",
-        (work_id,),
+        "FROM reading_progress WHERE source = ? AND work_id = ?",
+        (src, wid),
     ).fetchone()
     if row is None:
         return None
@@ -203,17 +311,25 @@ def get_progress(conn: sqlite3.Connection, work_id: int) -> dict | None:
     }
 
 
-def progress_for_works(conn: sqlite3.Connection, work_ids: list[int]) -> dict[int, dict]:
-    if not work_ids:
+def progress_for_works(
+    conn: sqlite3.Connection, keys: list[tuple[str, int]]
+) -> dict[tuple[str, int], dict]:
+    if not keys:
         return {}
-    placeholders = ",".join("?" for _ in work_ids)
+    grouped = _keys_by_source(keys)
+    clauses: list[str] = []
+    params: list[Any] = []
+    for source, ids in grouped.items():
+        placeholders = ",".join("?" for _ in ids)
+        clauses.append(f"(source = ? AND work_id IN ({placeholders}))")
+        params.extend([source, *ids])
     rows = conn.execute(
-        f"SELECT work_id, chapter_index, scroll_percent, chapter_title, updated_at "
-        f"FROM reading_progress WHERE work_id IN ({placeholders})",
-        work_ids,
+        f"SELECT source, work_id, chapter_index, scroll_percent, chapter_title, updated_at "
+        f"FROM reading_progress WHERE {' OR '.join(clauses)}",
+        params,
     ).fetchall()
     return {
-        int(row["work_id"]): {
+        _file_key(row): {
             "chapter_index": int(row["chapter_index"]),
             "scroll_percent": float(row["scroll_percent"]),
             "chapter_title": row["chapter_title"],
@@ -225,94 +341,192 @@ def progress_for_works(conn: sqlite3.Connection, work_ids: list[int]) -> dict[in
 
 def save_progress(
     conn: sqlite3.Connection,
-    work_id: int,
-    chapter_index: int,
-    scroll_percent: float,
+    *args,
+    source: str | None = None,
+    work_id: int | None = None,
+    chapter_index: int | None = None,
+    scroll_percent: float | None = None,
     chapter_title: str | None = None,
 ) -> dict:
+    items = list(args)
+    if items and isinstance(items[0], str) and items[0].lower() in SOURCE_IDS:
+        source = items.pop(0)
+    if items:
+        if work_id is None:
+            work_id = items.pop(0)
+        elif isinstance(work_id, int) and len(items) >= 1:
+            pass
+    # Remaining positional values: chapter_index, scroll_percent, chapter_title
+    if items:
+        if chapter_index is None:
+            chapter_index = items.pop(0)
+        else:
+            items.pop(0)
+    if items:
+        if scroll_percent is None:
+            scroll_percent = items.pop(0)
+        else:
+            items.pop(0)
+    if items:
+        if chapter_title is None:
+            chapter_title = items.pop(0)
+    src, wid = _resolve_key((work_id,), source=source)
+    chapter_index = max(0, int(chapter_index or 0))
+    scroll_percent = max(0.0, min(100.0, float(scroll_percent or 0.0)))
     now = db.utcnow()
     conn.execute(
         """
         INSERT INTO reading_progress
-            (work_id, chapter_index, scroll_percent, chapter_title, updated_at)
-        VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(work_id) DO UPDATE SET
+            (source, work_id, chapter_index, scroll_percent, chapter_title, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(source, work_id) DO UPDATE SET
             chapter_index = excluded.chapter_index,
             scroll_percent = excluded.scroll_percent,
             chapter_title = excluded.chapter_title,
             updated_at = excluded.updated_at
         """,
-        (
-            work_id,
-            max(0, int(chapter_index)),
-            max(0.0, min(100.0, float(scroll_percent))),
-            chapter_title,
-            now,
-        ),
+        (src, wid, chapter_index, scroll_percent, chapter_title, now),
     )
-    return get_progress(conn, work_id) or {}
+    return get_progress(conn, source=src, work_id=wid) or {}
 
 
-def get_work(conn: sqlite3.Connection, work_id: int) -> dict | None:
-    row = conn.execute("SELECT * FROM works WHERE id = ?", (work_id,)).fetchone()
+def get_work(
+    conn: sqlite3.Connection, *args, source: str | None = None, work_id: int | None = None
+) -> dict | None:
+    src, wid = _resolve_key(args, source=source, work_id=work_id)
+    row = conn.execute("SELECT * FROM works WHERE source = ? AND id = ?", (src, wid)).fetchone()
     if row is None:
         return None
-    files = _files_by_work(conn, [work_id]).get(work_id, [])
+    files = _files_by_work(conn, [(src, wid)]).get((src, wid), [])
     work = _row_to_work(row, files)
-    work["progress"] = get_progress(conn, work_id)
+    work["progress"] = get_progress(conn, source=src, work_id=wid)
     return work
 
 
 def record_file(
     conn: sqlite3.Connection,
-    work_id: int,
-    fmt: str,
-    relative_path: str,
-    size: int,
+    *args,
+    source: str | None = None,
+    work_id: int | None = None,
+    fmt: str | None = None,
+    relative_path: str | None = None,
+    size: int | None = None,
     downloaded_at: str | None = None,
-    origin: str = "ao3",
+    origin: str | None = None,
 ) -> None:
-    now = downloaded_at or db.utcnow()
+    items = list(args)
+    if items and isinstance(items[0], str) and items[0].lower() in SOURCE_IDS:
+        source = items.pop(0)
+    fields = ["work_id", "fmt", "relative_path", "size", "downloaded_at", "origin"]
+    values = {
+        "work_id": work_id,
+        "fmt": fmt,
+        "relative_path": relative_path,
+        "size": size,
+        "downloaded_at": downloaded_at,
+        "origin": origin,
+    }
+    for field in fields:
+        if not items:
+            break
+        if values[field] is None:
+            values[field] = items.pop(0)
+        else:
+            items.pop(0)
+    if values["work_id"] is None or values["fmt"] is None or values["relative_path"] is None:
+        raise TypeError("record_file requires work_id, fmt, and relative_path")
+    src, wid = _resolve_key((values["work_id"],), source=source)
+    now = values["downloaded_at"] or db.utcnow()
+    origin_value = values["origin"] or ("ao3" if src == "ao3" else src)
+    size_value = int(values["size"] or 0)
     conn.execute(
         """
-        INSERT INTO files (work_id, format, relative_path, size, downloaded_at, origin)
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(work_id, format) DO UPDATE SET
+        INSERT INTO files (source, work_id, format, relative_path, size, downloaded_at, origin)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(source, work_id, format) DO UPDATE SET
             relative_path = excluded.relative_path,
             size = excluded.size,
             downloaded_at = excluded.downloaded_at,
             origin = excluded.origin
         """,
-        (work_id, fmt, relative_path, size, now, origin),
+        (src, wid, values["fmt"], values["relative_path"], size_value, now, origin_value),
     )
     conn.execute(
-        "UPDATE works SET first_downloaded_at = COALESCE(first_downloaded_at, ?) WHERE id = ?",
-        (now, work_id),
+        "UPDATE works SET first_downloaded_at = COALESCE(first_downloaded_at, ?) "
+        "WHERE source = ? AND id = ?",
+        (now, src, wid),
     )
 
 
-def get_file(conn: sqlite3.Connection, work_id: int, fmt: str) -> dict | None:
+def get_file(
+    conn: sqlite3.Connection,
+    *args,
+    source: str | None = None,
+    work_id: int | None = None,
+    fmt: str | None = None,
+) -> dict | None:
+    items = list(args)
+    if items and isinstance(items[0], str) and items[0].lower() in SOURCE_IDS and len(items) >= 3:
+        source = items.pop(0)
+    if items:
+        if work_id is None:
+            work_id = items.pop(0)
+        else:
+            items.pop(0)
+    if items:
+        if fmt is None:
+            fmt = items.pop(0)
+    src, wid = _resolve_key((work_id,), source=source)
     row = conn.execute(
-        "SELECT * FROM files WHERE work_id = ? AND format = ?", (work_id, fmt)
+        "SELECT * FROM files WHERE source = ? AND work_id = ? AND format = ?", (src, wid, fmt)
     ).fetchone()
     return dict(row) if row else None
 
 
-def delete_file_record(conn: sqlite3.Connection, work_id: int, fmt: str) -> dict | None:
-    row = get_file(conn, work_id, fmt)
+def delete_file_record(
+    conn: sqlite3.Connection,
+    *args,
+    source: str | None = None,
+    work_id: int | None = None,
+    fmt: str | None = None,
+) -> dict | None:
+    row = get_file(conn, *args, source=source, work_id=work_id, fmt=fmt)
     if row:
-        conn.execute("DELETE FROM files WHERE work_id = ? AND format = ?", (work_id, fmt))
+        conn.execute(
+            "DELETE FROM files WHERE source = ? AND work_id = ? AND format = ?",
+            (row["source"], row["work_id"], row["format"]),
+        )
     return row
 
 
-def delete_work(conn: sqlite3.Connection, work_id: int) -> bool:
-    cursor = conn.execute("DELETE FROM works WHERE id = ?", (work_id,))
+def delete_work(
+    conn: sqlite3.Connection, *args, source: str | None = None, work_id: int | None = None
+) -> bool:
+    src, wid = _resolve_key(args, source=source, work_id=work_id)
+    cursor = conn.execute("DELETE FROM works WHERE source = ? AND id = ?", (src, wid))
     return cursor.rowcount > 0
 
 
 # --------------------------------------------------------------------- filters
 def _escape_like(value: str) -> str:
     return "%" + value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+def _as_names(value: Any) -> list[str]:
+    if value is None or value == "":
+        return []
+    if isinstance(value, str):
+        parts = value.split(",")
+    elif isinstance(value, (list, tuple, set)):
+        parts = value
+    else:
+        parts = [value]
+    result: list[str] = []
+    for part in parts:
+        text = str(part).strip()
+        if text and text not in result:
+            result.append(text)
+    return result
 
 
 def _parse_constraint(column: str, expression: str) -> list[tuple[str, list[Any]]]:
@@ -359,8 +573,19 @@ def _relative_cutoff(expression: str) -> str | None:
     return cutoff.isoformat()
 
 
-def _build_filters(filters: dict) -> tuple[list[str], list[Any]]:
-    f = normalize_filters(filters)
+def _build_filters(filters: dict) -> tuple[list[str], list[Any], dict]:
+    raw_filters = dict(filters or {})
+    raw_source = raw_filters.get("source")
+    f = normalize_filters(raw_filters)
+    if raw_source:
+        f["source"] = str(raw_source).strip().lower()
+    # FFN/source-specific extras are kept outside AO3's normalized filter set.
+    genre_names = _as_names(raw_filters.get("genre_names") or raw_filters.get("genres"))
+    exclude_genre_names = _as_names(raw_filters.get("exclude_genre_names"))
+    if genre_names:
+        f["genre_names"] = genre_names
+    if exclude_genre_names:
+        f["exclude_genre_names"] = exclude_genre_names
     where: list[str] = []
     params: list[Any] = []
 
@@ -372,45 +597,49 @@ def _build_filters(filters: dict) -> tuple[list[str], list[Any]]:
     def tag_exists(kind: str | None, name: str) -> None:
         if kind is None:
             add(
-                "EXISTS (SELECT 1 FROM work_tags t WHERE t.work_id = w.id "
-                "AND t.kind IN ('fandom','character','relationship','freeform') "
+                "EXISTS (SELECT 1 FROM work_tags t WHERE t.source = w.source "
+                "AND t.work_id = w.id "
+                "AND t.kind IN ('fandom','character','relationship','freeform','genre') "
                 "AND t.name COLLATE NOCASE = ?)",
                 [name],
             )
         else:
             add(
-                "EXISTS (SELECT 1 FROM work_tags t WHERE t.work_id = w.id "
-                "AND t.kind = ? AND t.name COLLATE NOCASE = ?)",
+                "EXISTS (SELECT 1 FROM work_tags t WHERE t.source = w.source "
+                "AND t.work_id = w.id AND t.kind = ? AND t.name COLLATE NOCASE = ?)",
                 [kind, name],
             )
 
     def tag_excludes(kind: str | None, name: str) -> None:
         if kind is None:
             add(
-                "NOT EXISTS (SELECT 1 FROM work_tags t WHERE t.work_id = w.id "
-                "AND t.name COLLATE NOCASE = ?)",
+                "NOT EXISTS (SELECT 1 FROM work_tags t WHERE t.source = w.source "
+                "AND t.work_id = w.id AND t.name COLLATE NOCASE = ?)",
                 [name],
             )
         else:
             add(
-                "NOT EXISTS (SELECT 1 FROM work_tags t WHERE t.work_id = w.id "
-                "AND t.kind = ? AND t.name COLLATE NOCASE = ?)",
+                "NOT EXISTS (SELECT 1 FROM work_tags t WHERE t.source = w.source "
+                "AND t.work_id = w.id AND t.kind = ? AND t.name COLLATE NOCASE = ?)",
                 [kind, name],
             )
 
+    if f.get("source"):
+        add("w.source = ?", [f["source"]])
     if f["query"]:
         like = _escape_like(f["query"])
         add(
             "(w.title LIKE ? ESCAPE '\\' OR COALESCE(w.summary, '') LIKE ? ESCAPE '\\' "
-            "OR EXISTS (SELECT 1 FROM work_tags t WHERE t.work_id = w.id "
-            "AND t.name LIKE ? ESCAPE '\\'))",
+            "OR EXISTS (SELECT 1 FROM work_tags t WHERE t.source = w.source "
+            "AND t.work_id = w.id AND t.name LIKE ? ESCAPE '\\'))",
             [like, like, like],
         )
     if f["title"]:
         add("w.title LIKE ? ESCAPE '\\'", [_escape_like(f["title"])])
     if f["creators"]:
         add(
-            "EXISTS (SELECT 1 FROM work_tags t WHERE t.work_id = w.id AND t.kind = 'author' "
+            "EXISTS (SELECT 1 FROM work_tags t WHERE t.source = w.source "
+            "AND t.work_id = w.id AND t.kind = 'author' "
             "AND t.name LIKE ? ESCAPE '\\')",
             [_escape_like(f["creators"])],
         )
@@ -425,6 +654,10 @@ def _build_filters(filters: dict) -> tuple[list[str], list[Any]]:
         tag_exists("freeform", name)
     for name in f["other_tag_names"]:
         tag_exists(None, name)
+    for name in genre_names:
+        tag_exists("genre", name)
+    for name in exclude_genre_names:
+        tag_excludes("genre", name)
 
     if f["rating_id"] and rating_name(f["rating_id"]):
         tag_exists("rating", rating_name(f["rating_id"]) or "")
@@ -484,7 +717,8 @@ def _build_filters(filters: dict) -> tuple[list[str], list[Any]]:
 
     if f["format"]:
         add(
-            "EXISTS (SELECT 1 FROM files fi WHERE fi.work_id = w.id AND fi.format = ?)",
+            "EXISTS (SELECT 1 FROM files fi WHERE fi.source = w.source "
+            "AND fi.work_id = w.id AND fi.format = ?)",
             [f["format"]],
         )
 
@@ -520,7 +754,7 @@ def _build_filters(filters: dict) -> tuple[list[str], list[Any]]:
             for clause, values in _parse_constraint(column, f[field]):
                 add(clause, values)
 
-    return where, params
+    return where, params, f
 
 
 _SORT_COLUMNS = {
@@ -544,11 +778,14 @@ def list_works(
     filters: dict | None = None,
     page: int = 1,
     per_page: int = 20,
+    source: str | None = None,
 ) -> dict:
-    f = normalize_filters(filters)
+    raw_filters = dict(filters or {})
+    if source and not raw_filters.get("source"):
+        raw_filters["source"] = source
+    where, params, f = _build_filters(raw_filters)
     page = max(1, int(page or f.get("page") or 1))
     per_page = max(1, min(100, int(per_page or 20)))
-    where, params = _build_filters(f)
     where_sql = f"WHERE {' AND '.join(where)}" if where else ""
     total = conn.execute(f"SELECT COUNT(*) AS c FROM works w {where_sql}", params).fetchone()["c"]
 
@@ -562,22 +799,24 @@ def list_works(
             "fandom",
         }:
             direction = "asc"
-        order_sql = f"{column} {direction.upper()}, w.id DESC"
+        order_sql = f"{column} {direction.upper()}, w.id DESC, w.source"
     else:
-        order_sql = f"COALESCE(w.updated_at, w.published_at) {direction.upper()}, w.id DESC"
+        order_sql = (
+            f"COALESCE(w.updated_at, w.published_at) {direction.upper()}, w.id DESC, w.source"
+        )
 
     offset = (page - 1) * per_page
     rows = conn.execute(
         f"SELECT w.* FROM works w {where_sql} ORDER BY {order_sql} LIMIT ? OFFSET ?",
         [*params, per_page, offset],
     ).fetchall()
-    work_ids = [row["id"] for row in rows]
-    files_map = _files_by_work(conn, work_ids)
-    progress_map = progress_for_works(conn, work_ids)
+    keys = [(row["source"] or "ao3", int(row["id"])) for row in rows]
+    files_map = _files_by_work(conn, keys)
+    progress_map = progress_for_works(conn, keys)
     works = []
-    for row in rows:
-        work = _row_to_work(row, files_map.get(row["id"], []))
-        work["progress"] = progress_map.get(row["id"])
+    for row, key in zip(rows, keys, strict=False):
+        work = _row_to_work(row, files_map.get(key, []))
+        work["progress"] = progress_map.get(key)
         works.append(work)
     pages = (total + per_page - 1) // per_page if total else 0
     library_filters = dict(f)
@@ -592,7 +831,15 @@ def list_works(
     }
 
 
-def facets(conn: sqlite3.Connection) -> dict:
+def facets(
+    conn: sqlite3.Connection, source: str | None = None, filters: dict | None = None
+) -> dict:
+    source_filter = source or ((filters or {}).get("source") if isinstance(filters, dict) else None)
+    if source_filter:
+        source_filter = normalize_source(source_filter)
+    where = "WHERE w.source = ?" if source_filter else ""
+    params: list[Any] = [source_filter] if source_filter else []
+    tag_where = f"{where} AND" if source_filter else "WHERE"
     result: dict[str, Any] = {}
     for kind, key in (
         ("fandom", "fandoms"),
@@ -600,59 +847,98 @@ def facets(conn: sqlite3.Connection) -> dict:
         ("character", "characters"),
         ("relationship", "relationships"),
         ("freeform", "freeform"),
+        ("genre", "genres"),
         ("warning", "warnings"),
         ("category", "categories"),
         ("rating", "ratings"),
     ):
         rows = conn.execute(
-            "SELECT name, COUNT(*) AS count FROM work_tags WHERE kind = ? "
-            "GROUP BY name ORDER BY count DESC, name COLLATE NOCASE LIMIT 300",
-            (kind,),
+            f"SELECT t.name AS name, COUNT(*) AS count FROM work_tags t "
+            f"JOIN works w ON w.source = t.source AND w.id = t.work_id "
+            f"{tag_where} t.kind = ? "
+            f"GROUP BY t.name ORDER BY count DESC, t.name COLLATE NOCASE LIMIT 300",
+            [*params, kind],
         ).fetchall()
         result[key] = [{"name": row["name"], "count": row["count"]} for row in rows]
+    language_where = (
+        f"{where} AND w.language IS NOT NULL" if where else "WHERE w.language IS NOT NULL"
+    )
     rows = conn.execute(
-        "SELECT language, language_code, COUNT(*) AS count FROM works "
-        "WHERE language IS NOT NULL GROUP BY language, language_code ORDER BY count DESC LIMIT 200"
+        f"SELECT w.language AS language, w.language_code AS language_code, COUNT(*) AS count "
+        f"FROM works w {language_where} "
+        f"GROUP BY w.language, w.language_code ORDER BY count DESC LIMIT 200",
+        params,
     ).fetchall()
     result["languages"] = [
         {"name": row["language"], "code": row["language_code"], "count": row["count"]}
         for row in rows
     ]
     rows = conn.execute(
-        "SELECT format, COUNT(*) AS count FROM files GROUP BY format ORDER BY format"
+        f"SELECT f.format AS format, COUNT(*) AS count FROM files f "
+        f"JOIN works w ON w.source = f.source AND w.id = f.work_id "
+        f"{where} GROUP BY f.format ORDER BY f.format",
+        params,
     ).fetchall()
     result["formats"] = [{"name": row["format"], "count": row["count"]} for row in rows]
-    result["total_works"] = conn.execute("SELECT COUNT(*) AS c FROM works").fetchone()["c"]
+    result["sources"] = [
+        {"name": row["source"], "count": row["count"]}
+        for row in conn.execute(
+            "SELECT source, COUNT(*) AS count FROM works GROUP BY source ORDER BY source"
+        ).fetchall()
+    ]
+    result["total_works"] = conn.execute(
+        f"SELECT COUNT(*) AS c FROM works w {where}", params
+    ).fetchone()["c"]
     return result
 
 
 # -------------------------------------------------------------------- presets
-def list_presets(conn: sqlite3.Connection) -> list[dict]:
-    rows = conn.execute(
-        "SELECT id, name, filters, created_at FROM presets ORDER BY name COLLATE NOCASE"
-    )
+def list_presets(conn: sqlite3.Connection, source: str | None = None) -> list[dict]:
+    if source:
+        source = normalize_source(source)
+        rows = conn.execute(
+            "SELECT id, source, name, filters, created_at FROM presets "
+            "WHERE source = ? ORDER BY name COLLATE NOCASE",
+            (source,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT id, source, name, filters, created_at FROM presets ORDER BY name COLLATE NOCASE"
+        ).fetchall()
     return [
         {
             "id": row["id"],
+            "source": row["source"] or "ao3",
             "name": row["name"],
             "filters": db.json_loads(row["filters"], {}),
             "created_at": row["created_at"],
         }
-        for row in rows.fetchall()
+        for row in rows
     ]
 
 
-def create_preset(conn: sqlite3.Connection, name: str, filters: dict) -> dict:
+def create_preset(conn: sqlite3.Connection, name: str, filters: dict, source: str = "ao3") -> dict:
+    source = normalize_source(source)
     name = name.strip()
     if not name:
         raise ValueError("Preset name cannot be empty.")
-    normalized = normalize_filters(filters)
+    if source == "ao3":
+        normalized = normalize_filters(filters)
+    else:
+        normalized = dict(filters or {})
+        normalized.setdefault("source", source)
     now = db.utcnow()
     cursor = conn.execute(
-        "INSERT INTO presets (name, filters, created_at) VALUES (?, ?, ?)",
-        (name, db.json_dumps(normalized), now),
+        "INSERT INTO presets (source, name, filters, created_at) VALUES (?, ?, ?, ?)",
+        (source, name, db.json_dumps(normalized), now),
     )
-    return {"id": cursor.lastrowid, "name": name, "filters": normalized, "created_at": now}
+    return {
+        "id": cursor.lastrowid,
+        "source": source,
+        "name": name,
+        "filters": normalized,
+        "created_at": now,
+    }
 
 
 def delete_preset(conn: sqlite3.Connection, preset_id: int) -> bool:

@@ -14,9 +14,10 @@ final class LibraryFile {
     required this.origin,
     required this.openUrl,
     required this.downloadUrl,
+    this.source = 'ao3',
   });
 
-  factory LibraryFile.fromJson(Map<String, dynamic> json) {
+  factory LibraryFile.fromJson(Map<String, dynamic> json, {String? source}) {
     final format = '${json['format'] ?? ''}';
     final workId = json['work_id'];
     return LibraryFile(
@@ -29,6 +30,7 @@ final class LibraryFile {
           (workId == null ? '' : '/api/library/works/$workId/files/$format'),
       downloadUrl: _asString(json['download_url']) ??
           (workId == null ? '' : '/api/library/works/$workId/files/$format?download=1'),
+      source: _source(json['source'] ?? source),
     );
   }
 
@@ -39,6 +41,7 @@ final class LibraryFile {
   final String origin;
   final String openUrl;
   final String downloadUrl;
+  final String source;
 }
 
 final class ReadingProgress {
@@ -81,10 +84,13 @@ final class LibraryWork {
         ? rawFiles
               .whereType<Map>()
               .map(
-                (item) => LibraryFile.fromJson({
-                  ...item.map((key, value) => MapEntry('$key', value)),
-                  'work_id': json['id'],
-                }),
+                (item) => LibraryFile.fromJson(
+                  {
+                    ...item.map((key, value) => MapEntry('$key', value)),
+                    'work_id': json['id'],
+                    if (item['source'] == null) 'source': json['source'] ?? 'ao3',
+                  },
+                ),
               )
               .toList(growable: false)
         : const <LibraryFile>[];
@@ -107,6 +113,9 @@ final class LibraryWork {
 
   int get id => work.id;
   String get title => work.title;
+  String get source => work.source;
+  String get key => '${work.source}:${work.id}';
+  bool get isFfn => work.isFfn;
 
   LibraryFile? file(String format) {
     for (final item in files) {
@@ -218,6 +227,8 @@ final class LibraryFacets {
     required this.warnings,
     required this.categories,
     required this.ratings,
+    this.genres = const [],
+    this.sources = const [],
     required this.languages,
     required this.formats,
     required this.totalWorks,
@@ -239,6 +250,8 @@ final class LibraryFacets {
       warnings: listOf('warnings', FacetItem.fromJson),
       categories: listOf('categories', FacetItem.fromJson),
       ratings: listOf('ratings', FacetItem.fromJson),
+      genres: listOf('genres', FacetItem.fromJson),
+      sources: listOf('sources', FacetItem.fromJson),
       languages: listOf('languages', LanguageFacet.fromJson),
       formats: listOf('formats', FacetItem.fromJson),
       totalWorks: _asInt(json['total_works']) ?? 0,
@@ -253,6 +266,8 @@ final class LibraryFacets {
   final List<FacetItem> warnings;
   final List<FacetItem> categories;
   final List<FacetItem> ratings;
+  final List<FacetItem> genres;
+  final List<FacetItem> sources;
   final List<LanguageFacet> languages;
   final List<FacetItem> formats;
   final int totalWorks;
@@ -264,11 +279,13 @@ final class LibraryFacets {
       'character' => characters,
       'relationship' => relationships,
       'freeform' => freeform,
+      'genre' => genres,
       _ => [
         ...fandoms,
         ...characters,
         ...relationships,
         ...freeform,
+        ...genres,
         ...warnings,
         ...categories,
       ],
@@ -317,4 +334,10 @@ String? _asString(Object? value) {
   if (value == null) return null;
   final text = '$value';
   return text.isEmpty ? null : text;
+}
+
+
+String _source(Object? value) {
+  final text = '${value ?? ''}'.trim().toLowerCase();
+  return text.isEmpty ? 'ao3' : text;
 }

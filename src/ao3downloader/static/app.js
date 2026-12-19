@@ -17,6 +17,7 @@ const LIST_FILTER_FIELDS = [
   'exclude_archive_warning_ids', 'category_ids', 'exclude_category_ids', 'exclude_rating_ids',
   'fandom_ids', 'character_ids', 'relationship_ids', 'freeform_ids', 'exclude_fandom_ids',
   'exclude_character_ids', 'exclude_relationship_ids', 'exclude_freeform_ids',
+  'genre_names', 'exclude_genre_names',
 ];
 
 const FORMAT_DESCRIPTIONS = {
@@ -115,6 +116,7 @@ function emptyFilters() {
   const f = {};
   for (const key of SCALAR_FILTER_FIELDS) f[key] = '';
   f.single_chapter = false;
+  f.source = '';
   f.page = 1;
   for (const key of LIST_FILTER_FIELDS) f[key] = [];
   return f;
@@ -123,6 +125,7 @@ function emptyFilters() {
 function normalizeFilters(raw) {
   const f = emptyFilters();
   if (!raw || typeof raw !== 'object') return f;
+  if (raw.source) f.source = String(raw.source).trim().toLowerCase();
   for (const key of SCALAR_FILTER_FIELDS) {
     const value = raw[key];
     if (value !== null && value !== undefined && value !== '') f[key] = String(value).trim();
@@ -160,12 +163,158 @@ function countActiveFilters(filters) {
   return count;
 }
 
+function emptyFFNFilters() {
+  return {
+    source: 'ffn',
+    query: '',
+    category_id: '',
+    category_path: '',
+    fandom_names: [],
+    match: 'any',
+    genres: [],
+    exclude_genres: [],
+    language_id: '',
+    rating: '',
+    status: '',
+    words: '',
+    sort: '',
+    character_ids: [],
+    format_filter: 'any',
+    page: 1,
+  };
+}
+
+function normalizeFFNFilters(raw) {
+  const f = emptyFFNFilters();
+  if (!raw || typeof raw !== 'object') return f;
+  for (const key of ['query', 'category_id', 'category_path', 'match', 'language_id', 'rating', 'status', 'words', 'sort', 'format_filter']) {
+    if (raw[key] !== null && raw[key] !== undefined && raw[key] !== '') f[key] = String(raw[key]).trim();
+  }
+  if (!['any', 'title', 'summary'].includes(f.match)) f.match = 'any';
+  if (!['any', 'crossovers', 'no_crossovers'].includes(f.format_filter)) f.format_filter = 'any';
+  for (const key of ['fandom_names', 'genres', 'exclude_genres', 'character_ids']) {
+    let value = raw[key];
+    if (value === null || value === undefined || value === '') continue;
+    if (typeof value === 'string') value = value.split(',');
+    if (!Array.isArray(value)) value = [value];
+    const items = [];
+    for (const item of value) {
+      const text = String(item ?? '').trim();
+      if (text && !items.includes(text)) items.push(text);
+    }
+    f[key] = items;
+  }
+  const page = Number(raw.page);
+  f.page = Number.isFinite(page) && page >= 1 ? Math.floor(page) : 1;
+  return f;
+}
+
+function countFFNFilters(filters) {
+  const f = normalizeFFNFilters(filters);
+  let count = 0;
+  if (f.query) count += 1;
+  if (f.category_id) count += 1;
+  if (f.category_path) count += 1;
+  if (f.match && f.match !== 'any') count += 1;
+  if (f.language_id) count += 1;
+  if (f.rating) count += 1;
+  if (f.status) count += 1;
+  if (f.words) count += 1;
+  if (f.sort) count += 1;
+  if (f.format_filter && f.format_filter !== 'any') count += 1;
+  for (const key of ['genres', 'exclude_genres', 'character_ids']) if (f[key].length) count += 1;
+  return count;
+}
+
 function isActiveJob(job) {
   return job.status === 'queued' || job.status === 'running';
 }
 
 function isPendingJob(job) {
   return job.status === 'queued' || job.status === 'running' || job.status === 'paused';
+}
+
+function sourceList() {
+  const sources = (state.meta && state.meta.sources) || [];
+  if (sources.length) return sources;
+  return [{
+    id: 'ao3',
+    name: 'Archive of Our Own',
+    enabled: true,
+    formats: (state.meta && state.meta.formats) || ['html', 'epub', 'pdf', 'mobi', 'azw3'],
+  }];
+}
+
+function sourceInfo(source) {
+  const id = String(source || 'ao3').toLowerCase();
+  return sourceList().find((entry) => entry.id === id) || null;
+}
+
+function enabledSources() {
+  return sourceList().filter((entry) => entry.enabled !== false);
+}
+
+function sourceLabel(source) {
+  const id = String(source || 'ao3').toLowerCase();
+  const info = sourceInfo(id);
+  if (id === 'ffn') return 'FanFiction.Net';
+  if (id === 'local') return 'Local';
+  return (info && info.name) || 'AO3';
+}
+
+function sourceBadge(source) {
+  const id = String(source || 'ao3').toLowerCase();
+  if (id === 'ffn') return '<span class="badge badge-outline source-badge" title="FanFiction.Net">FFN</span>';
+  if (id === 'ao3') return '<span class="badge badge-outline source-badge" title="Archive of Our Own">AO3</span>';
+  return '';
+}
+
+function sourceFormats(source) {
+  const id = String(source || 'ao3').toLowerCase();
+  const info = sourceInfo(id);
+  if (info && Array.isArray(info.formats) && info.formats.length) return info.formats;
+  return id === 'ffn' ? ['html'] : ((state.meta && state.meta.formats) || ['html', 'epub', 'pdf', 'mobi', 'azw3']);
+}
+
+function sourceDefaults(source) {
+  const id = String(source || 'ao3').toLowerCase();
+  const info = sourceInfo(id);
+  return {
+    formats: sourceFormats(id),
+    bulkLimit: info?.bulk_limit ?? state.meta?.bulk_limit ?? 50,
+    bulkMax: info?.bulk_max ?? state.meta?.bulk_max ?? 200,
+    bulkCollectMax: info?.bulk_collect_max ?? state.meta?.bulk_collect_max ?? 10000,
+    minInterval: info?.min_interval ?? state.meta?.min_interval ?? 5,
+  };
+}
+
+function readerHref(workOrId, source = null) {
+  let id = workOrId;
+  let src = source;
+  if (workOrId && typeof workOrId === 'object') {
+    id = workOrId.id;
+    src = workOrId.source || src || 'ao3';
+  }
+  src = String(src || 'ao3').toLowerCase();
+  return src === 'ao3' ? `#/read/${id}` : `#/read/${src}/${id}`;
+}
+
+function libraryWorkApi(source, id, suffix = '') {
+  const src = String(source || 'ao3').toLowerCase();
+  return src === 'ao3'
+    ? `/api/library/works/${id}${suffix}`
+    : `/api/library/works/${src}/${id}${suffix}`;
+}
+
+function libraryWorkKey(work) {
+  return `${String(work.source || 'ao3').toLowerCase()}:${work.id}`;
+}
+
+function parseLibraryWorkKey(key) {
+  const text = String(key || '');
+  const idx = text.indexOf(':');
+  if (idx < 0) return { source: 'ao3', id: Number(text) };
+  return { source: text.slice(0, idx), id: Number(text.slice(idx + 1)) };
 }
 
 /* ------------------------------------------------------------------------- *
@@ -342,6 +491,7 @@ const state = {
   queueRenderKey: null,
   autocompleteCache: new Map(),
   search: {
+    source: 'ao3',
     filters: emptyFilters(),
     results: null,
     total: 0,
@@ -377,6 +527,7 @@ const state = {
   },
   reader: {
     workId: null,
+    source: 'ao3',
     data: null,
     loading: false,
     error: null,
@@ -469,18 +620,24 @@ function updateChrome() {
 function parseRoute() {
   const hash = (window.location.hash || '#/search').replace(/^#\/?/, '');
   const parts = hash.split(/[/?]/);
-  if (parts[0] === 'read' && parts[1] && /^\d+$/.test(parts[1])) {
-    return { view: 'read', workId: Number(parts[1]) };
+  if (parts[0] === 'read') {
+    if (parts[1] && /^\d+$/.test(parts[1])) {
+      return { view: 'read', workId: Number(parts[1]), source: 'ao3' };
+    }
+    if (parts[1] && /^[a-z0-9_-]+$/i.test(parts[1]) && parts[2] && /^\d+$/.test(parts[2])) {
+      return { view: 'read', workId: Number(parts[2]), source: parts[1].toLowerCase() };
+    }
   }
   const view = ['search', 'library', 'queue', 'settings'].includes(parts[0]) ? parts[0] : 'search';
-  return { view, workId: null };
+  return { view, workId: null, source: null };
 }
 
 function handleRoute() {
   const route = parseRoute();
   const previousView = state.view;
   const previousWorkId = state.reader.workId;
-  if (previousView === 'read' && (route.view !== 'read' || route.workId !== previousWorkId)) {
+  const previousSource = state.reader.source;
+  if (previousView === 'read' && (route.view !== 'read' || route.workId !== previousWorkId || route.source !== previousSource)) {
     persistReaderProgress({ keepalive: true });
   }
   if (route.view !== 'read') {
@@ -497,6 +654,7 @@ function handleRoute() {
   }
   state.view = route.view;
   state.readerRouteWorkId = route.workId;
+  state.readerRouteSource = route.source || 'ao3';
   closeDrawer();
   renderCurrentView();
 }
@@ -515,9 +673,12 @@ function renderCurrentView() {
   else if (state.view === 'library') renderLibraryView(root);
   else if (state.view === 'queue') renderQueueView(root);
   else if (state.view === 'settings') renderSettingsView(root);
-  else if (state.view === 'read') renderReaderView(root, state.readerRouteWorkId);
+  else if (state.view === 'read') {
+    renderReaderView(root, state.readerRouteWorkId, state.readerRouteSource || 'ao3');
+  }
   document.title = `${({
-    search: 'Search AO3', library: 'Library', queue: 'Queue', settings: 'Settings', read: 'Reader',
+    search: state.search.source === 'ffn' ? 'Search FanFiction.Net' : 'Search AO3',
+    library: 'Library', queue: 'Queue', settings: 'Settings', read: 'Reader',
   })[state.view]} · AO3 Downloader`;
   updateChrome();
 }
@@ -533,10 +694,11 @@ function libraryFacetsFor(kind) {
   if (kind === 'character') return facets.characters || [];
   if (kind === 'relationship') return facets.relationships || [];
   if (kind === 'freeform') return facets.freeform || [];
+  if (kind === 'genre') return facets.genres || [];
   if (kind === 'tag') {
     const all = [];
     const seen = new Set();
-    for (const key of ['fandoms', 'characters', 'relationships', 'freeform', 'warnings', 'categories']) {
+    for (const key of ['fandoms', 'characters', 'relationships', 'freeform', 'genres', 'warnings', 'categories']) {
       for (const item of facets[key] || []) {
         if (!seen.has(item.name)) {
           seen.add(item.name);
@@ -563,11 +725,11 @@ function suggestionsFor(kind, source, query) {
   }
   const q = query.trim();
   if (!q) return Promise.resolve([]);
-  const cacheKey = `${kind}:${q.toLowerCase()}`;
+  const cacheKey = `${source}:${kind}:${q.toLowerCase()}`;
   if (state.autocompleteCache.has(cacheKey)) {
     return Promise.resolve(state.autocompleteCache.get(cacheKey));
   }
-  return api('/api/autocomplete', { params: { type: kind, q } })
+  return api('/api/autocomplete', { params: { type: kind, q, source } })
     .then((data) => {
       const results = (data.results || []).map((name) => ({ name }));
       state.autocompleteCache.set(cacheKey, results);
@@ -798,6 +960,8 @@ function tokenPlaceholderMap(mode) {
     exclude_character_names: 'Characters to exclude…',
     exclude_relationship_names: 'Relationships to exclude…',
     exclude_freeform_names: 'Additional tags to exclude…',
+    genre_names: 'Add genre from library…',
+    exclude_genre_names: 'Genres to exclude…',
   };
 }
 
@@ -850,6 +1014,11 @@ class FilterPanel {
     return this.mode === 'library' ? 'library' : 'ao3';
   }
 
+  presetSource() {
+    if (this.mode !== 'library') return 'ao3';
+    return String(this.filters.source || 'ao3').toLowerCase();
+  }
+
   tokenHtml(field, kind) {
     return `
       <div class="field">
@@ -868,7 +1037,10 @@ class FilterPanel {
     const f = this.filters;
     const meta = state.meta;
     const mode = this.mode;
-    const presetOptions = state.presets.map((preset) => (
+    const panelPresets = state.presets.filter((preset) => (
+      String(preset.source || 'ao3') === this.presetSource()
+    ));
+    const presetOptions = panelPresets.map((preset) => (
       `<option value="${preset.id}" ${String(preset.id) === String(this.selectedPresetId) ? 'selected' : ''}>${esc(preset.name)}</option>`
     )).join('');
     const sortColumns = mode === 'library' ? LIBRARY_SORT_COLUMNS : meta.sort_columns;
@@ -930,7 +1102,7 @@ class FilterPanel {
 
       <div class="filter-presets">
         <select class="select" data-preset-select aria-label="Load preset">
-          <option value="">${state.presets.length ? 'Presets…' : 'No saved presets'}</option>
+          <option value="">${panelPresets.length ? 'Presets…' : 'No saved presets'}</option>
           ${presetOptions}
         </select>
         <button type="button" class="icon-btn" data-preset-save title="Save current filters as preset" aria-label="Save preset">${ICONS.book}</button>
@@ -963,6 +1135,7 @@ class FilterPanel {
             placeholder="${mode === 'library' ? 'Title, author, summary, tags…' : 'Words or tags…'}" />
         </div>
         ${this.tokenHtml('fandom_names', 'fandom')}
+        ${mode === 'library' ? this.tokenHtml('genre_names', 'genre') : ''}
       </div>
 
       <div class="filter-section filter-section-stack">
@@ -1003,6 +1176,7 @@ class FilterPanel {
             ${this.tokenHtml('exclude_character_names', 'character')}
             ${this.tokenHtml('exclude_relationship_names', 'relationship')}
             ${this.tokenHtml('exclude_freeform_names', 'freeform')}
+            ${mode === 'library' ? this.tokenHtml('exclude_genre_names', 'genre') : ''}
           </div>
         </details>
       </div>
@@ -1148,7 +1322,9 @@ class FilterPanel {
       if (!this.selectedPresetId) return;
       const preset = state.presets.find((p) => String(p.id) === String(this.selectedPresetId));
       if (!preset) return;
-      const loaded = normalizeFilters({ ...preset.filters, page: 1 });
+      const loaded = this.mode === 'library'
+        ? normalizeFilters({ ...preset.filters, source: preset.source || 'ao3', page: 1 })
+        : normalizeFilters({ ...preset.filters, page: 1 });
       this.filters = loaded;
       this.page = 1;
       this.render();
@@ -1232,7 +1408,282 @@ class FilterPanel {
       submitBtn.disabled = true;
       errorBox.classList.add('hidden');
       try {
-        const preset = await api('/api/presets', { method: 'POST', body: { name, filters } });
+        const preset = await api('/api/presets', { method: 'POST', body: { name, filters, source: this.presetSource() } });
+        state.presets.push(preset);
+        state.presets.sort((a, b) => a.name.localeCompare(b.name));
+        this.selectedPresetId = preset.id;
+        this.filters = filters;
+        this.page = 1;
+        this.render();
+        closeModal();
+        toast(`Preset "${preset.name}" saved.`, 'success');
+      } catch (err) {
+        errorBox.textContent = err.message;
+        errorBox.classList.remove('hidden');
+        submitBtn.disabled = false;
+      }
+    };
+    submitBtn.addEventListener('click', submit);
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') { event.preventDefault(); submit(); }
+    });
+  }
+
+  async deleteSelectedPreset() {
+    if (!this.selectedPresetId) {
+      toast('Select a preset from the dropdown first.', 'info');
+      return;
+    }
+    const preset = state.presets.find((p) => String(p.id) === String(this.selectedPresetId));
+    if (!preset) return;
+    const ok = await confirmDialog({
+      title: 'Delete preset?',
+      message: `Delete the saved preset "${preset.name}"? This does not affect downloads.`,
+      confirmLabel: 'Delete preset',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api(`/api/presets/${preset.id}`, { method: 'DELETE' });
+      state.presets = state.presets.filter((p) => p.id !== preset.id);
+      this.selectedPresetId = null;
+      this.filters = this.values();
+      this.page = this.filters.page || 1;
+      this.render();
+      toast(`Preset "${preset.name}" deleted.`, 'success');
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  }
+}
+
+class FFNFiltersPanel {
+  constructor(initialFilters, { onApply, onReset }) {
+    this.onApply = onApply;
+    this.onReset = onReset;
+    this.filters = normalizeFFNFilters(initialFilters);
+    this.page = this.filters.page || 1;
+    this.selectedPresetId = null;
+    this.el = document.createElement('aside');
+    this.el.className = 'filters-panel';
+    this.el.id = 'ffn-filters-panel';
+    this.el.setAttribute('aria-label', 'FanFiction.Net filters');
+    this.render();
+  }
+
+  setFilters(filters) {
+    this.filters = normalizeFFNFilters(filters);
+    this.page = this.filters.page || 1;
+    this.render();
+  }
+
+  render() {
+    const f = this.filters;
+    const ffMeta = (sourceInfo('ffn') && sourceInfo('ffn').filter_options) || {};
+    const ratings = ffMeta.ratings || [{ id: 'K', name: 'K' }, { id: 'K+', name: 'K+' }, { id: 'T', name: 'T' }, { id: 'M', name: 'M' }];
+    const statuses = ffMeta.statuses || [{ id: 'in_progress', name: 'In-Progress' }, { id: 'complete', name: 'Complete' }];
+    const wordFilters = ffMeta.word_filters || [];
+    const sortColumns = ffMeta.sort_columns || [{ value: '', label: 'Relevance' }, { value: 'dateupdate', label: 'Updated' }, { value: 'datesubmit', label: 'Published' }];
+    const languages = ffMeta.languages || [{ id: '1', code: 'en', name: 'English' }];
+    const genres = ffMeta.genres || [];
+    const matches = ffMeta.match || [{ value: 'any', label: 'Any' }, { value: 'title', label: 'Title' }, { value: 'summary', label: 'Summary' }];
+    const panelPresets = state.presets.filter((preset) => String(preset.source || 'ao3') === 'ffn');
+    const presetOptions = panelPresets.map((preset) => (
+      `<option value="${preset.id}" ${String(preset.id) === String(this.selectedPresetId) ? 'selected' : ''}>${esc(preset.name)}</option>`
+    )).join('');
+    const genreHtml = genres.map((genre) => `
+      <label class="check-row">
+        <input type="checkbox" data-ffn-genre value="${esc(genre.name)}" ${f.genres.includes(genre.name) ? 'checked' : ''} />
+        <span>${esc(genre.name)}</span>
+      </label>`).join('');
+
+    this.el.innerHTML = `
+      <div class="filters-mobile-head">
+        <span class="panel-title">FanFiction.Net filters</span>
+        <button type="button" class="icon-btn" data-filter-close aria-label="Close filters">×</button>
+      </div>
+      <div class="filter-presets">
+        <select class="select" data-preset-select aria-label="Load preset">
+          <option value="">${panelPresets.length ? 'Presets…' : 'No saved presets'}</option>
+          ${presetOptions}
+        </select>
+        <button type="button" class="icon-btn" data-preset-save title="Save current filters as preset" aria-label="Save preset">${ICONS.book}</button>
+        <button type="button" class="icon-btn" data-preset-delete title="Delete selected preset" aria-label="Delete preset">${ICONS.trash}</button>
+      </div>
+      <div class="filter-section filter-section-stack">
+        <div class="field">
+          <label for="ffn-query">Keywords</label>
+          <input class="input" id="ffn-query" type="text" data-ffn-filter="query" value="${esc(f.query)}" placeholder="Title, summary, or keywords…" />
+        </div>
+        <div class="field">
+          <label for="ffn-match">Match</label>
+          <select class="select" id="ffn-match" data-ffn-filter="match">
+            ${matches.map((item) => `<option value="${esc(item.value)}" ${f.match === item.value ? 'selected' : ''}>${esc(item.label)}</option>`).join('')}
+          </select>
+        </div>
+        <p class="hint">FanFiction.Net search needs keywords or a category URL path below (for example <span class="mono">/book/Harry-Potter/</span>). You can also paste a category URL in the URL bar above.</p>
+      </div>
+      <div class="filter-section filter-section-stack">
+        <div class="field">
+          <label for="ffn-category-id">Category ID (optional)</label>
+          <input class="input" id="ffn-category-id" type="text" inputmode="numeric" data-ffn-filter="category_id" value="${esc(f.category_id)}" placeholder="e.g. 224" />
+        </div>
+        <div class="field">
+          <label for="ffn-category-path">Category URL path (optional)</label>
+          <input class="input" id="ffn-category-path" type="text" data-ffn-filter="category_path" value="${esc(f.category_path)}" placeholder="/book/Harry-Potter/" />
+        </div>
+      </div>
+      <div class="filter-section filter-section-stack">
+        <div class="field">
+          <label for="ffn-rating">Rating</label>
+          <select class="select" id="ffn-rating" data-ffn-filter="rating">
+            <option value="">Any rating</option>
+            ${ratings.map((r) => `<option value="${esc(r.id)}" ${f.rating === r.id ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="field">
+          <label for="ffn-status">Status</label>
+          <select class="select" id="ffn-status" data-ffn-filter="status">
+            <option value="">Any status</option>
+            ${statuses.map((s) => `<option value="${esc(s.id)}" ${f.status === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="field">
+          <label for="ffn-language">Language</label>
+          <select class="select" id="ffn-language" data-ffn-filter="language_id">
+            <option value="">Any language</option>
+            ${languages.map((lang) => `<option value="${esc(lang.id)}" ${String(f.language_id) === String(lang.id) ? 'selected' : ''}>${esc(lang.name)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="field">
+          <label for="ffn-words">Length</label>
+          <select class="select" id="ffn-words" data-ffn-filter="words">
+            <option value="">Any length</option>
+            ${wordFilters.map((w) => `<option value="${esc(w.id)}" ${f.words === w.id ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="field">
+          <label for="ffn-sort">Sort by</label>
+          <select class="select" id="ffn-sort" data-ffn-filter="sort">
+            ${sortColumns.map((col) => `<option value="${esc(col.value)}" ${f.sort === col.value ? 'selected' : ''}>${esc(col.label)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="field">
+          <label for="ffn-format-filter">Crossovers</label>
+          <select class="select" id="ffn-format-filter" data-ffn-filter="format_filter">
+            <option value="any" ${f.format_filter === 'any' ? 'selected' : ''}>Include crossovers</option>
+            <option value="no_crossovers" ${f.format_filter === 'no_crossovers' ? 'selected' : ''}>Exclude crossovers</option>
+            <option value="crossovers" ${f.format_filter === 'crossovers' ? 'selected' : ''}>Only crossovers</option>
+          </select>
+        </div>
+      </div>
+      <div class="filter-section filter-section-stack">
+        <div class="field">
+          <span class="field-label">Genres (choose up to two)</span>
+          <div class="check-grid">${genreHtml}</div>
+        </div>
+        <div class="field">
+          <label for="ffn-character-ids">Character IDs (comma-separated, optional)</label>
+          <input class="input" id="ffn-character-ids" type="text" data-ffn-filter="character_ids" value="${esc((f.character_ids || []).join(', '))}" placeholder="e.g. 1, 3" />
+        </div>
+      </div>
+      <div class="filter-actions">
+        <button type="button" class="btn btn-primary" data-filter-apply>Apply filters</button>
+        <button type="button" class="btn btn-secondary" data-filter-reset>Reset</button>
+      </div>`;
+
+    this.el.querySelector('[data-filter-apply]').addEventListener('click', () => this.apply());
+    this.el.querySelector('[data-filter-reset]').addEventListener('click', () => this.reset());
+    this.el.querySelectorAll('[data-filter-close]').forEach((btn) => btn.addEventListener('click', closeDrawer));
+    this.el.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && event.target.matches('input[data-ffn-filter]')) {
+        event.preventDefault();
+        this.apply();
+      }
+    });
+    const presetSelect = this.el.querySelector('[data-preset-select]');
+    presetSelect.addEventListener('change', () => {
+      this.selectedPresetId = presetSelect.value || null;
+      if (!this.selectedPresetId) return;
+      const preset = state.presets.find((p) => String(p.id) === String(this.selectedPresetId));
+      if (!preset) return;
+      const loaded = normalizeFFNFilters({ ...preset.filters, page: 1 });
+      this.filters = loaded;
+      this.page = 1;
+      this.render();
+      this.onApply(loaded);
+    });
+    this.el.querySelector('[data-preset-save]').addEventListener('click', () => this.savePresetDialog());
+    this.el.querySelector('[data-preset-delete]').addEventListener('click', () => this.deleteSelectedPreset());
+  }
+
+  values() {
+    const f = emptyFFNFilters();
+    this.el.querySelectorAll('[data-ffn-filter]').forEach((el) => {
+      const field = el.dataset.ffnFilter;
+      if (field === 'character_ids') {
+        f.character_ids = String(el.value || '').split(',').map((v) => v.trim()).filter(Boolean);
+      } else {
+        f[field] = String(el.value || '').trim();
+      }
+    });
+    f.genres = [...this.el.querySelectorAll('[data-ffn-genre]:checked')].map((el) => el.value);
+    f.page = this.page || 1;
+    return normalizeFFNFilters(f);
+  }
+
+  apply() {
+    const f = this.values();
+    f.page = 1;
+    this.filters = f;
+    this.page = 1;
+    closeDrawer();
+    this.onApply(f);
+  }
+
+  reset() {
+    const empty = emptyFFNFilters();
+    this.filters = empty;
+    this.page = 1;
+    this.selectedPresetId = null;
+    this.render();
+    closeDrawer();
+    this.onReset(empty);
+  }
+
+  savePresetDialog() {
+    const filters = this.values();
+    filters.page = 1;
+    const modal = openModal({
+      title: 'Save FanFiction.Net filter preset',
+      subtitle: 'Save these filters for reuse on FanFiction.Net searches.',
+      bodyHtml: `
+        <div class="field">
+          <label for="preset-name-input">Preset name</label>
+          <input class="input" id="preset-name-input" type="text" maxlength="80" placeholder="e.g. Long complete fics" />
+        </div>
+        <div class="modal-note error hidden" data-preset-error style="margin-top:12px"></div>`,
+      footHtml: `<button type="button" class="btn" data-close>Cancel</button>
+        <button type="button" class="btn btn-primary" data-preset-submit>Save preset</button>`,
+    });
+    const input = modal.modalEl.querySelector('#preset-name-input');
+    const errorBox = modal.modalEl.querySelector('[data-preset-error]');
+    const submitBtn = modal.modalEl.querySelector('[data-preset-submit]');
+    const submit = async () => {
+      const name = input.value.trim();
+      if (!name) {
+        errorBox.textContent = 'Enter a name for the preset.';
+        errorBox.classList.remove('hidden');
+        input.focus();
+        return;
+      }
+      submitBtn.disabled = true;
+      errorBox.classList.add('hidden');
+      try {
+        const preset = await api('/api/presets', {
+          method: 'POST',
+          body: { name, filters, source: 'ffn' },
+        });
         state.presets.push(preset);
         state.presets.sort((a, b) => a.name.localeCompare(b.name));
         this.selectedPresetId = preset.id;
@@ -1318,13 +1769,20 @@ function summaryBlock(summary) {
     ${long ? '<button type="button" class="summary-toggle" data-action="toggle-summary">More</button>' : ''}`;
 }
 
+function workSourceMeta(work) {
+  return (work && typeof work.source_meta === 'object' && work.source_meta) ? work.source_meta : {};
+}
+
 function searchWorkCard(work) {
+  const source = String(work.source || state.search.source || 'ao3').toLowerCase();
   const authors = work.authors || [];
   const authorHtml = authors.length
     ? authors.map((a) => `<span>${esc(a)}</span>`).join(', ')
     : '<em>Anonymous</em>';
-  const url = work.url || `https://archiveofourown.org/works/${work.id}`;
+  const url = work.url || (source === 'ffn' ? `https://www.fanfiction.net/s/${work.id}/1/` : `https://archiveofourown.org/works/${work.id}`);
   const selected = state.search.selected.has(work.id);
+  const meta = workSourceMeta(work);
+  const genres = work.genres || meta.genres || [];
   const stats = [];
   if (work.word_count !== null && work.word_count !== undefined) stats.push(`<span class="stat-item"><strong>${fmtNum(work.word_count)}</strong> words</span>`);
   if (work.chapters_current !== null && work.chapters_current !== undefined) stats.push(`<span class="stat-item"><strong>${esc(fmtChapters(work))}</strong> chapters</span>`);
@@ -1332,19 +1790,23 @@ function searchWorkCard(work) {
   if (work.hits !== null && work.hits !== undefined) stats.push(`<span class="stat-item"><strong>${fmtNum(work.hits)}</strong> hits</span>`);
   if (work.comments !== null && work.comments !== undefined) stats.push(`<span class="stat-item"><strong>${fmtNum(work.comments)}</strong> comments</span>`);
   if (work.bookmarks !== null && work.bookmarks !== undefined) stats.push(`<span class="stat-item"><strong>${fmtNum(work.bookmarks)}</strong> bookmarks</span>`);
+  if (meta.favorites !== null && meta.favorites !== undefined) stats.push(`<span class="stat-item"><strong>${fmtNum(meta.favorites)}</strong> favs</span>`);
+  if (meta.follows !== null && meta.follows !== undefined) stats.push(`<span class="stat-item"><strong>${fmtNum(meta.follows)}</strong> follows</span>`);
+  if (meta.reviews !== null && meta.reviews !== undefined) stats.push(`<span class="stat-item"><strong>${fmtNum(meta.reviews)}</strong> reviews</span>`);
   if (work.updated_at) stats.push(`<span class="stat-item">Updated <strong>${fmtDate(work.updated_at)}</strong></span>`);
   if (work.language) stats.push(`<span class="stat-item">${esc(work.language)}</span>`);
 
   return `
-    <article class="work-card${selected ? ' selected' : ''}" data-work-id="${work.id}">
+    <article class="work-card${selected ? ' selected' : ''}" data-work-id="${work.id}" data-work-source="${esc(source)}">
       <div class="work-select">
-        <input type="checkbox" class="result-select" data-work-id="${work.id}" aria-label="Select ${esc(work.title)}" ${selected ? 'checked' : ''} />
+        <input type="checkbox" class="result-select" data-work-id="${work.id}" data-work-source="${esc(source)}" aria-label="Select ${esc(work.title)}" ${selected ? 'checked' : ''} />
       </div>
       <div class="work-body">
         <div class="work-head">
           <div style="min-width:0">
             <div class="work-title-line">
               <a class="work-title" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(work.title)}</a>
+              ${sourceBadge(source)}
               ${work.restricted ? '<span class="badge badge-outline" title="Restricted to logged-in AO3 users">Restricted</span>' : ''}
             </div>
             <div class="work-authors">by ${authorHtml}</div>
@@ -1355,6 +1817,7 @@ function searchWorkCard(work) {
           ${completeBadge(work.complete)}
         </div>
         ${tagListHtml('Fandoms', work.fandoms, { max: 5, className: 'tag-fandom' })}
+        ${tagListHtml('Genres', genres, { max: 4 })}
         ${tagListHtml('Warnings', work.archive_warnings, { max: 4, className: 'tag-warning' })}
         ${tagListHtml('Relationships', work.relationships, { max: 5 })}
         ${tagListHtml('Characters', work.characters, { max: 6 })}
@@ -1363,8 +1826,8 @@ function searchWorkCard(work) {
         <div class="work-stats">${stats.join('')}</div>
         <div class="work-foot">
           <div class="work-actions">
-            <button type="button" class="btn btn-primary btn-sm" data-action="download-work" data-work-id="${work.id}" data-title="${esc(work.title)}">${ICONS.download} Download</button>
-            <a class="btn btn-ghost btn-sm" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${ICONS.external} AO3</a>
+            <button type="button" class="btn btn-primary btn-sm" data-action="download-work" data-work-id="${work.id}" data-work-source="${esc(source)}" data-title="${esc(work.title)}">${ICONS.download} Download</button>
+            <a class="btn btn-ghost btn-sm" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${ICONS.external} ${esc(source === 'ffn' ? 'FanFiction.Net' : 'AO3')}</a>
           </div>
         </div>
       </div>
@@ -1379,11 +1842,15 @@ function formatOrder(fmt) {
 
 function libraryWorkCard(work) {
   const lib = state.library;
-  const selected = lib.selected.has(work.id);
+  const source = String(work.source || 'ao3').toLowerCase();
+  const workKey = libraryWorkKey(work);
+  const selected = lib.selected.has(workKey);
   const authors = work.authors || [];
   const authorHtml = authors.length
     ? authors.map((a) => `<span>${esc(a)}</span>`).join(', ')
     : '<em>Anonymous</em>';
+  const meta = workSourceMeta(work);
+  const genres = work.genres || meta.genres || [];
   const stats = [];
   if (work.word_count !== null && work.word_count !== undefined) stats.push(`<span class="stat-item"><strong>${fmtNum(work.word_count)}</strong> words</span>`);
   if (work.chapters_current !== null && work.chapters_current !== undefined) stats.push(`<span class="stat-item"><strong>${esc(fmtChapters(work))}</strong> chapters</span>`);
@@ -1391,6 +1858,9 @@ function libraryWorkCard(work) {
   if (work.hits !== null && work.hits !== undefined) stats.push(`<span class="stat-item"><strong>${fmtNum(work.hits)}</strong> hits</span>`);
   if (work.comments !== null && work.comments !== undefined) stats.push(`<span class="stat-item"><strong>${fmtNum(work.comments)}</strong> comments</span>`);
   if (work.bookmarks !== null && work.bookmarks !== undefined) stats.push(`<span class="stat-item"><strong>${fmtNum(work.bookmarks)}</strong> bookmarks</span>`);
+  if (meta.favorites !== null && meta.favorites !== undefined) stats.push(`<span class="stat-item"><strong>${fmtNum(meta.favorites)}</strong> favs</span>`);
+  if (meta.follows !== null && meta.follows !== undefined) stats.push(`<span class="stat-item"><strong>${fmtNum(meta.follows)}</strong> follows</span>`);
+  if (meta.reviews !== null && meta.reviews !== undefined) stats.push(`<span class="stat-item"><strong>${fmtNum(meta.reviews)}</strong> reviews</span>`);
   if (work.updated_at) stats.push(`<span class="stat-item">Updated <strong>${fmtDate(work.updated_at)}</strong></span>`);
   if (work.first_downloaded_at) stats.push(`<span class="stat-item">Downloaded <strong>${fmtDate(work.first_downloaded_at)}</strong></span>`);
   if (work.language) stats.push(`<span class="stat-item">${esc(work.language)}</span>`);
@@ -1417,22 +1887,23 @@ function libraryWorkCard(work) {
   }
 
   const readAction = htmlFile
-    ? `<a class="btn btn-sm ${progress ? 'btn-primary' : ''}" href="#/read/${work.id}">${progress ? 'Continue reading' : 'Read'}</a>`
+    ? `<a class="btn btn-sm ${progress ? 'btn-primary' : ''}" href="${readerHref(work)}">${progress ? 'Continue reading' : 'Read'}</a>`
     : '';
   const convertAction = htmlFile && !epubFile
-    ? `<button type="button" class="btn btn-sm" data-action="convert-epub" data-work-id="${work.id}">Convert EPUB</button>`
+    ? `<button type="button" class="btn btn-sm" data-action="convert-epub" data-work-id="${work.id}" data-work-source="${esc(source)}">Convert EPUB</button>`
     : '';
 
   return `
-    <article class="work-card${selected ? ' selected' : ''}" data-work-id="${work.id}">
+    <article class="work-card${selected ? ' selected' : ''}" data-work-id="${work.id}" data-work-source="${esc(source)}">
       <div class="work-select">
-        <input type="checkbox" class="library-select" data-work-id="${work.id}" aria-label="Select ${esc(work.title)}" ${selected ? 'checked' : ''} />
+        <input type="checkbox" class="library-select" data-work-id="${work.id}" data-work-source="${esc(source)}" aria-label="Select ${esc(work.title)}" ${selected ? 'checked' : ''} />
       </div>
       <div class="work-body">
         <div class="work-head">
           <div style="min-width:0">
             <div class="work-title-line">
-              <button type="button" class="work-title link-btn" data-action="open-library-work" data-work-id="${work.id}">${esc(work.title)}</button>
+              <button type="button" class="work-title link-btn" data-action="open-library-work" data-work-id="${work.id}" data-work-source="${esc(source)}">${esc(work.title)}</button>
+              ${sourceBadge(source)}
               ${work.restricted ? '<span class="badge badge-outline" title="Restricted AO3 work">Restricted</span>' : ''}
             </div>
             <div class="work-authors">by ${authorHtml}</div>
@@ -1444,6 +1915,7 @@ function libraryWorkCard(work) {
           ${files.map((file) => `<span class="badge badge-neutral">${esc(file.format.toUpperCase())}</span>`).join('')}
         </div>
         ${tagListHtml('Fandoms', work.fandoms, { max: 5, className: 'tag-fandom' })}
+        ${tagListHtml('Genres', genres, { max: 4 })}
         ${tagListHtml('Warnings', work.archive_warnings, { max: 4, className: 'tag-warning' })}
         ${tagListHtml('Relationships', work.relationships, { max: 5 })}
         ${tagListHtml('Characters', work.characters, { max: 6 })}
@@ -1457,10 +1929,10 @@ function libraryWorkCard(work) {
           <div class="work-actions">
             ${readAction}
             ${convertAction}
-            <button type="button" class="btn btn-sm" data-action="open-library-work" data-work-id="${work.id}">Details</button>
-            <button type="button" class="btn btn-sm" data-action="more-formats" data-work-id="${work.id}">Add format</button>
-            <button type="button" class="btn btn-sm" data-action="update-work" data-work-id="${work.id}">${ICONS.refresh} Update</button>
-            <button type="button" class="btn btn-sm btn-danger" data-action="delete-work" data-work-id="${work.id}" title="Delete work" aria-label="Delete ${esc(work.title)}">${ICONS.trash}</button>
+            <button type="button" class="btn btn-sm" data-action="open-library-work" data-work-id="${work.id}" data-work-source="${esc(source)}">Details</button>
+            <button type="button" class="btn btn-sm" data-action="more-formats" data-work-id="${work.id}" data-work-source="${esc(source)}">Add format</button>
+            <button type="button" class="btn btn-sm" data-action="update-work" data-work-id="${work.id}" data-work-source="${esc(source)}">${ICONS.refresh} Update</button>
+            <button type="button" class="btn btn-sm btn-danger" data-action="delete-work" data-work-id="${work.id}" data-work-source="${esc(source)}" title="Delete work" aria-label="Delete ${esc(work.title)}">${ICONS.trash}</button>
           </div>
         </div>
       </div>
@@ -1471,21 +1943,67 @@ function libraryWorkCard(work) {
  *  Search view
  * ------------------------------------------------------------------------- */
 
+function setSearchSource(source) {
+  const id = String(source || 'ao3').toLowerCase();
+  const info = sourceInfo(id);
+  if (!info || info.enabled === false) {
+    toast(`${sourceLabel(id)} is not enabled on this server.`, 'error');
+    return;
+  }
+  const s = state.search;
+  if (s.source === id) return;
+  s.source = id;
+  try { localStorage.setItem('ao3-search-source', id); } catch (err) { /* ignore */ }
+  s.filters = id === 'ffn' ? emptyFFNFilters() : emptyFilters();
+  s.results = null;
+  s.total = 0;
+  s.page = 1;
+  s.pages = 0;
+  s.error = null;
+  s.search_url = null;
+  s.selected.clear();
+  s.selectedTitles.clear();
+  s.panel = null;
+  s.ensurePanel = null;
+  renderCurrentView();
+}
+
 function renderSearchView(root) {
   const s = state.search;
+  const enabled = enabledSources();
+  if (!enabled.some((entry) => entry.id === s.source)) {
+    s.source = (enabled[0] && enabled[0].id) || 'ao3';
+  }
+  const source = s.source;
+  const info = sourceInfo(source);
+  const label = sourceLabel(source);
+  const isFFN = source === 'ffn';
+  if (isFFN && !(s.filters && s.filters.source === 'ffn')) s.filters = normalizeFFNFilters(s.filters);
+  if (!isFFN && s.filters && s.filters.source === 'ffn') s.filters = emptyFilters();
+  const sourceButtons = enabled.length > 1
+    ? `<div class="source-switch" role="group" aria-label="Search source">
+        ${enabled.map((entry) => `<button type="button" class="btn btn-sm ${entry.id === source ? 'btn-primary' : ''}" data-source-switch="${esc(entry.id)}">${esc(entry.id === 'ffn' ? 'FanFiction.Net' : 'AO3')}</button>`).join('')}
+      </div>`
+    : '';
   const wrap = document.createElement('div');
   wrap.className = 'view-inner';
   wrap.innerHTML = `
     <div class="page-header">
       <div>
-        <h1 class="page-title">Search AO3</h1>
-        <p class="page-subtitle">Find works on Archive of Our Own, filter them like on AO3, and download in any available format.</p>
+        <h1 class="page-title">${isFFN ? 'Search FanFiction.Net' : 'Search AO3'}</h1>
+        <p class="page-subtitle">${isFFN
+          ? 'Find public stories on FanFiction.Net, filter by category/genre/status, and download them as assembled HTML.'
+          : 'Find works on Archive of Our Own, filter them like on AO3, and download in any available format.'}</p>
       </div>
+      ${sourceButtons ? `<div class="page-actions">${sourceButtons}</div>` : ''}
     </div>
     <form class="card url-bar" id="search-url-form" autocomplete="off">
       <span class="url-bar-icon" aria-hidden="true">${ICONS.link}</span>
       <input class="input input-lg" id="search-url-input" type="text"
-        placeholder="Paste an AO3 work link, search URL, or work ID…" aria-label="AO3 URL or work ID" />
+        placeholder="${isFFN
+          ? 'Paste a FanFiction.Net story, category, or search link, or story ID…'
+          : 'Paste an AO3 work link, search URL, or work ID…'}"
+        aria-label="${esc(label)} URL or work ID" />
       <button type="submit" class="btn btn-primary btn-lg">Open URL</button>
     </form>
     <div class="workspace">
@@ -1494,25 +2012,51 @@ function renderSearchView(root) {
     </div>`;
   root.appendChild(wrap);
 
+  wrap.querySelectorAll('[data-source-switch]').forEach((btn) => {
+    btn.addEventListener('click', () => setSearchSource(btn.dataset.sourceSwitch));
+  });
+
   const buildPanel = () => {
-    const panel = new FilterPanel('ao3', s.filters, {
-      onApply: (filters) => {
-        s.filters = normalizeFilters({ ...filters, page: 1 });
-        s.page = 1;
-        runSearch({ resetPage: false, clearSelection: true });
-      },
-      onReset: (empty) => {
-        s.filters = empty;
-        s.page = 1;
-        s.results = null;
-        s.error = null;
-        s.total = 0;
-        s.pages = 0;
-        s.selected.clear();
-        s.selectedTitles.clear();
-        renderSearchResults();
-      },
-    });
+    let panel;
+    if (isFFN) {
+      panel = new FFNFiltersPanel(s.filters, {
+        onApply: (filters) => {
+          s.filters = normalizeFFNFilters({ ...filters, page: 1 });
+          s.page = 1;
+          runSearch({ resetPage: false, clearSelection: true });
+        },
+        onReset: (empty) => {
+          s.filters = normalizeFFNFilters(empty);
+          s.page = 1;
+          s.results = null;
+          s.error = null;
+          s.total = 0;
+          s.pages = 0;
+          s.selected.clear();
+          s.selectedTitles.clear();
+          renderSearchResults();
+        },
+      });
+    } else {
+      panel = new FilterPanel('ao3', s.filters, {
+        onApply: (filters) => {
+          s.filters = normalizeFilters({ ...filters, page: 1 });
+          s.page = 1;
+          runSearch({ resetPage: false, clearSelection: true });
+        },
+        onReset: (empty) => {
+          s.filters = emptyFilters();
+          s.page = 1;
+          s.results = null;
+          s.error = null;
+          s.total = 0;
+          s.pages = 0;
+          s.selected.clear();
+          s.selectedTitles.clear();
+          renderSearchResults();
+        },
+      });
+    }
     s.panel = panel;
     const slot = wrap.querySelector('#ao3-filter-slot');
     if (slot) slot.replaceWith(panel.el);
@@ -1528,12 +2072,12 @@ function renderSearchView(root) {
     event.preventDefault();
     const raw = urlInput.value.trim();
     if (!raw) {
-      toast('Paste an AO3 URL or work ID first.', 'info');
+      toast(`Paste a ${label} URL or work ID first.`, 'info');
       return;
     }
     if (/^\d+$/.test(raw)) {
       urlInput.value = '';
-      openDownloadModal(Number(raw), `Work ${raw}`);
+      openDownloadModal(source, Number(raw), `Work ${raw}`);
       return;
     }
     const submitBtn = urlForm.querySelector('button[type=submit]');
@@ -1541,16 +2085,39 @@ function renderSearchView(root) {
     try {
       const parsed = await api('/api/search/parse-url', { method: 'POST', body: { url: raw } });
       if (parsed.kind === 'work') {
+        const workSource = parsed.source || (String(raw).toLowerCase().includes('fanfiction.net') ? 'ffn' : 'ao3');
         urlInput.value = '';
-        openDownloadModal(parsed.work_id, `Work ${parsed.work_id}`);
+        openDownloadModal(workSource, parsed.work_id, `Work ${parsed.work_id}`);
         return;
       }
+      const targetSource = parsed.source || 'ao3';
       delete parsed.kind;
-      const filters = normalizeFilters(parsed);
+      delete parsed.source;
+      const targetInfo = sourceInfo(targetSource);
+      if (!targetInfo || targetInfo.enabled === false) {
+        toast(`${sourceLabel(targetSource)} is not enabled on this server. Set FFN_ENABLED=true for FanFiction.Net.`, 'error');
+        return;
+      }
+      const filters = targetSource === 'ffn'
+        ? normalizeFFNFilters(parsed)
+        : normalizeFilters(parsed);
+      urlInput.value = '';
+      if (targetSource !== s.source) {
+        s.source = targetSource;
+        try { localStorage.setItem('ao3-search-source', targetSource); } catch (err) { /* ignore */ }
+        s.filters = filters;
+        s.page = filters.page || 1;
+        s.results = null;
+        s.error = null;
+        s.selected.clear();
+        s.selectedTitles.clear();
+        s.pendingRun = true;
+        renderCurrentView();
+        return;
+      }
       s.filters = filters;
       s.page = filters.page || 1;
       if (s.panel) s.panel.setFilters(filters);
-      urlInput.value = '';
       toast('Loaded filters from URL.', 'success');
       runSearch({ resetPage: false, clearSelection: true });
     } catch (err) {
@@ -1593,7 +2160,7 @@ function renderSearchResults() {
       <div class="results-toolbar">
         <div class="results-meta">
           <button type="button" class="btn btn-sm btn-secondary mobile-filter-btn" data-action="open-filters">${ICONS.filter} Filters</button>
-          <span class="search-loading-label"><span class="spinner"></span> Searching AO3…</span>
+          <span class="search-loading-label"><span class="spinner"></span> Searching ${esc(sourceLabel(s.source))}…</span>
         </div>
         <div class="results-actions">
           <button type="button" class="btn btn-sm btn-danger" data-action="stop-search">Stop search</button>
@@ -1628,7 +2195,9 @@ function renderSearchResults() {
       <div class="empty-state">
         <div class="empty-icon">${ICONS.search}</div>
         <div class="empty-title">Find your next read</div>
-        <div class="empty-text">Pick a fandom or fill in any filters, then press <strong>Apply filters</strong>. You can also paste an AO3 search URL or work link above.</div>
+        <div class="empty-text">${s.source === 'ffn'
+          ? 'Enter keywords or a category URL path, then press <strong>Apply filters</strong>. You can also paste a FanFiction.Net story, category, or search link above.'
+          : 'Pick a fandom or fill in any filters, then press <strong>Apply filters</strong>. You can also paste an AO3 search URL or work link above.'}</div>
       </div>`;
     return;
   }
@@ -1648,7 +2217,7 @@ function renderSearchResults() {
         </label>
         <span><strong>${fmtNum(s.total)}</strong> result${s.total === 1 ? '' : 's'}</span>
         ${pageInfo ? `<span class="muted">· ${pageInfo}</span>` : ''}
-        ${s.search_url ? `<a class="btn btn-ghost btn-sm" href="${esc(s.search_url)}" target="_blank" rel="noopener noreferrer">${ICONS.external} Open on AO3</a>` : ''}
+        ${s.search_url ? `<a class="btn btn-ghost btn-sm" href="${esc(s.search_url)}" target="_blank" rel="noopener noreferrer">${ICONS.external} Open on ${esc(sourceLabel(s.source))}</a>` : ''}
       </div>
       <div class="results-actions">
         <button type="button" class="btn btn-sm" data-action="download-selected" ${selectedCount ? '' : 'disabled'}>${ICONS.download} Download selected${selectedCount ? ` (${selectedCount})` : ''}</button>
@@ -1661,7 +2230,7 @@ function renderSearchResults() {
       <div class="empty-state">
         <div class="empty-icon">${ICONS.search}</div>
         <div class="empty-title">No works found</div>
-        <div class="empty-text">No AO3 works match these filters. Try removing a tag, widening the word count or date range, or changing the rating.</div>
+        <div class="empty-text">No ${esc(sourceLabel(s.source))} works match these filters. Try removing a filter or broadening the search.</div>
       </div>`;
   } else {
     html += `<div class="results-list">${works.map(searchWorkCard).join('')}</div>`;
@@ -1728,16 +2297,21 @@ async function runSearch({ resetPage = true, clearSelection = true } = {}) {
   try {
     const data = await api('/api/search', {
       method: 'POST',
-      body: s.filters,
+      body: { source: s.source, filters: s.filters },
       signal: controller ? controller.signal : undefined,
     });
     if (requestId !== s.requestId) return;
-    s.results = data.works || [];
+    s.results = (data.works || []).map((work) => ({
+      ...work,
+      source: work.source || data.source || s.source,
+    }));
     s.total = data.total || 0;
     s.page = data.page || 1;
     s.pages = data.pages || 0;
     s.search_url = data.search_url || null;
-    if (data.filters) s.filters = normalizeFilters(data.filters);
+    if (data.filters) {
+      s.filters = s.source === 'ffn' ? normalizeFFNFilters(data.filters) : normalizeFilters(data.filters);
+    }
     s.error = null;
   } catch (err) {
     if (requestId !== s.requestId) return;
@@ -1782,19 +2356,7 @@ function onSearchResultsClick(event) {
   }
   if (action === 'download-work') {
     event.preventDefault();
-    openDownloadModal(Number(target.dataset.workId), target.dataset.title || '');
-    return;
-  }
-  if (action === 'convert-selected') {
-    queueLibraryConversion([...lib.selected]);
-    return;
-  }
-  if (action === 'convert-all') {
-    queueWholeLibraryConversion();
-    return;
-  }
-  if (action === 'convert-epub') {
-    convertSingleWorkEpub(Number(target.dataset.workId), target);
+    openDownloadModal(target.dataset.workSource || s.source, Number(target.dataset.workId), target.dataset.title || '');
     return;
   }
   if (action === 'toggle-summary') {
@@ -1816,7 +2378,7 @@ function onSearchResultsClick(event) {
     const ids = [...s.selected];
     if (!ids.length) return;
     const titles = Object.fromEntries(s.selectedTitles);
-    openBatchDownloadModal(ids, titles);
+    openBatchDownloadModal(ids, titles, s.source);
     return;
   }
   if (action === 'download-all') {
@@ -1901,24 +2463,34 @@ function bindModalCloseButtons(modal) {
   modal.modalEl.querySelectorAll('[data-close]').forEach((btn) => btn.addEventListener('click', modal.close));
 }
 
-function openDownloadModal(workId, title) {
+function openDownloadModal(source, workId, title) {
+  const workSource = String(source || 'ao3').toLowerCase();
+  const label = sourceLabel(workSource);
   const modal = openModal({
     title: title || `Work ${workId}`,
     subtitle: 'Choose download formats',
-    bodyHtml: `<div class="modal-spinner"><span class="spinner"></span> Checking available formats on AO3…</div>`,
+    bodyHtml: `<div class="modal-spinner"><span class="spinner"></span> Checking available formats on ${esc(label)}…</div>`,
     footHtml: `<button type="button" class="btn" data-close>Close</button>`,
   });
   bindModalCloseButtons(modal);
-  api(`/api/ao3/work/${workId}`).then((data) => {
+  const workUrl = workSource === 'ao3'
+    ? `/api/ao3/work/${workId}`
+    : `/api/sources/${encodeURIComponent(workSource)}/work/${workId}`;
+  api(workUrl).then((data) => {
     if (!modal.isOpen()) return;
     const work = data.work || {};
     const available = data.formats || [];
-    const formats = state.meta.formats.filter((fmt) => fmt === 'html' || available.includes(fmt));
+    const allowedFormats = sourceFormats(workSource);
+    const formats = allowedFormats.filter((fmt) => fmt === 'html' || available.includes(fmt));
     const descriptions = {};
     if (formats.includes('html')) {
-      descriptions.html = available.includes('html')
-        ? 'Official AO3 HTML download'
-        : 'HTML saved from the full work page (official HTML not listed)';
+      if (workSource === 'ffn') {
+        descriptions.html = 'Assembled chapter-by-chapter HTML (no official download; one request per chapter)';
+      } else {
+        descriptions.html = available.includes('html')
+          ? 'Official AO3 HTML download'
+          : 'HTML saved from the full work page (official HTML not listed)';
+      }
     }
     const authors = (work.authors || []).join(', ') || 'Anonymous';
     const fandoms = (work.fandoms || []).join(', ');
@@ -1928,10 +2500,11 @@ function openDownloadModal(workId, title) {
     if (subtitleEl) subtitleEl.textContent = authors;
     modal.body.innerHTML = `
       <div class="modal-note success">
+        ${sourceBadge(workSource)}
         <strong>${esc(work.title || title || `Work ${workId}`)}</strong><br />
         ${esc(authors)}${fandoms ? ` · ${esc(fandoms)}` : ''}
       </div>
-      <p class="hint">HTML is selected by default. Pick one or more formats to download all of them in a single job.</p>
+      <p class="hint">HTML is selected by default.${workSource === 'ao3' ? ' Pick one or more formats to download all of them in a single job.' : ' FanFiction.Net stories are assembled chapter by chapter with polite request spacing.'}</p>
       ${formatGridHtml({ formats, selected: ['html'], descriptions })}
       <div class="modal-note error hidden" data-modal-error style="margin-top:12px"></div>`;
     modal.foot.innerHTML = `<button type="button" class="btn" data-close>Cancel</button>
@@ -1952,6 +2525,7 @@ function openDownloadModal(workId, title) {
         const job = await api('/api/downloads', {
           method: 'POST',
           body: {
+            source: workSource,
             work_ids: [workId],
             formats: selected,
             titles: { [String(workId)]: work.title || title || `Work ${workId}` },
@@ -1971,17 +2545,17 @@ function openDownloadModal(workId, title) {
     });
   }).catch((err) => {
     if (!modal.isOpen()) return;
-    const loginHint = err.status === 401
+    const loginHint = err.status === 401 && workSource === 'ao3'
       ? '<br />Log in to AO3 in <strong>Settings</strong> to access restricted works.'
       : '';
     modal.body.innerHTML = `<div class="modal-note error">${esc(err.message)}${loginHint}</div>`;
     modal.foot.innerHTML = `<button type="button" class="btn" data-close>Close</button>
-      ${err.status === 401 ? '<button type="button" class="btn btn-primary" data-open-settings>Open settings</button>' : ''}
+      ${err.status === 401 && workSource === 'ao3' ? '<button type="button" class="btn btn-primary" data-open-settings>Open settings</button>' : ''}
       <button type="button" class="btn btn-primary" data-retry>Retry</button>`;
     bindModalCloseButtons(modal);
     modal.modalEl.querySelector('[data-retry]').addEventListener('click', () => {
       modal.close();
-      openDownloadModal(workId, title);
+      openDownloadModal(workSource, workId, title);
     });
     const settingsBtn = modal.modalEl.querySelector('[data-open-settings]');
     if (settingsBtn) {
@@ -1993,13 +2567,16 @@ function openDownloadModal(workId, title) {
   });
 }
 
-function openBatchDownloadModal(workIds, titles) {
-  const formats = state.meta.formats;
+function openBatchDownloadModal(workIds, titles, source = 'ao3') {
+  const workSource = String(source || 'ao3').toLowerCase();
+  const formats = sourceFormats(workSource);
   const modal = openModal({
-    title: `Download ${workIds.length} selected work${workIds.length === 1 ? '' : 's'}`,
+    title: `Download ${workIds.length} selected ${sourceLabel(workSource)} work${workIds.length === 1 ? '' : 's'}`,
     subtitle: 'Choose formats',
     bodyHtml: `
-      <div class="modal-note">Select the formats to request. For each work AO3 will provide whichever of these formats it offers; HTML falls back to the full work page when needed.</div>
+      <div class="modal-note">Select the formats to request. ${workSource === 'ffn'
+        ? 'FanFiction.Net stories are downloaded as assembled HTML chapter by chapter.'
+        : 'For each work AO3 will provide whichever of these formats it offers; HTML falls back to the full work page when needed.'}</div>
       ${formatGridHtml({ formats, selected: ['html'] })}
       <div class="modal-note error hidden" data-modal-error style="margin-top:12px"></div>`,
     footHtml: `<button type="button" class="btn" data-close>Cancel</button>
@@ -2020,7 +2597,7 @@ function openBatchDownloadModal(workIds, titles) {
     try {
       await api('/api/downloads', {
         method: 'POST',
-        body: { work_ids: workIds, formats: selected, titles },
+        body: { source: workSource, work_ids: workIds, formats: selected, titles },
       });
       modal.close();
       toast(`Queued ${workIds.length} work${workIds.length === 1 ? '' : 's'} for download.`, 'success', {
@@ -2037,21 +2614,26 @@ function openBatchDownloadModal(workIds, titles) {
 
 function openBulkDownloadModal() {
   const s = state.search;
-  const filters = normalizeFilters({ ...s.filters, page: 1 });
-  const activeCount = countActiveFilters(filters);
-  const formats = state.meta.formats;
+  const workSource = String(s.source || 'ao3').toLowerCase();
+  const label = sourceLabel(workSource);
+  const filters = workSource === 'ffn'
+    ? normalizeFFNFilters({ ...s.filters, page: 1 })
+    : normalizeFilters({ ...s.filters, page: 1 });
+  const activeCount = workSource === 'ffn' ? countFFNFilters(filters) : countActiveFilters(filters);
+  const formats = sourceFormats(workSource);
+  const defaults = sourceDefaults(workSource);
   const total = Number.isFinite(s.total) && s.total > 0 ? s.total : 0;
-  const chunkSize = Math.max(1, state.meta.bulk_max || 200);
-  const collectMax = Math.max(chunkSize, state.meta.bulk_collect_max || 10000);
+  const chunkSize = Math.max(1, defaults.bulkMax || 200);
+  const collectMax = Math.max(chunkSize, defaults.bulkCollectMax || 10000);
   const defaultStart = 1;
   const defaultCount = Math.max(1, Math.min(
-    total ? total : (state.meta.bulk_limit || 50),
-    state.meta.bulk_limit || 50,
+    total ? total : (defaults.bulkLimit || 50),
+    defaults.bulkLimit || 50,
     collectMax,
   ));
   const filterNote = activeCount
-    ? `<div class="modal-note success">Using the current search filters (${activeCount} active filter${activeCount === 1 ? '' : 's'}). Results are fetched from AO3 in their current sort order.</div>`
-    : `<div class="modal-note warning">No search filters are applied. This will pull works from across all of AO3 — consider adding a fandom or other filter first.</div>`;
+    ? `<div class="modal-note success">Using the current search filters (${activeCount} active filter${activeCount === 1 ? '' : 's'}). Results are fetched from ${esc(label)} in their current sort order.</div>`
+    : `<div class="modal-note warning">No search filters are applied. This will pull works from across all of ${esc(label)} — consider adding keywords or a category first.</div>`;
   const totalNote = total
     ? `The current search has <strong>${fmtNum(total)}</strong> result${total === 1 ? '' : 's'}.`
     : '';
@@ -2078,10 +2660,10 @@ function openBulkDownloadModal() {
         ${total ? `<button type="button" class="btn btn-sm" data-bulk-all>${esc(allLabel)}</button>` : ''}
         <span class="hint" data-bulk-summary></span>
       </div>
-      <p class="hint" style="margin-top:8px">The selected range is scraped <strong>once</strong> to collect the AO3 work IDs, so the batch stays stable even if search results change. Each chunk of up to ${fmtNum(chunkSize)} IDs is queued as its own download job as soon as it is collected, so downloads can start while collection is still running (up to ${fmtNum(collectMax)} results per bulk request). AO3 is rate-limited politely; large batches can be followed or cancelled in the Queue.</p>
+      <p class="hint" style="margin-top:8px">The selected range is scraped <strong>once</strong> to collect ${workSource === 'ffn' ? 'FanFiction.Net story' : 'AO3 work'} IDs, so the batch stays stable even if search results change. Each chunk of up to ${fmtNum(chunkSize)} IDs is queued as its own download job as soon as it is collected, so downloads can start while collection is still running (up to ${fmtNum(collectMax)} results per bulk request). ${esc(label)} is rate-limited politely; large batches can be followed or cancelled in the Queue.${workSource === 'ffn' ? ' FF.net stories download chapter by chapter, so multi-chapter works take many spaced requests.' : ''}</p>
       <label class="check-row" for="bulk-skip-existing" style="margin-top:10px">
         <input type="checkbox" id="bulk-skip-existing" />
-        <span>Skip works already in library with all selected formats (no AO3 work-page or file request for them)</span>
+        <span>Skip works already in library with all selected formats (no ${esc(label)} work-page or file request for them)</span>
       </label>
       <p class="field-label" style="margin-top:14px">Formats</p>
       ${formatGridHtml({ formats, selected: ['html'] })}
@@ -2172,6 +2754,7 @@ function openBulkDownloadModal() {
       await api('/api/downloads/bulk', {
         method: 'POST',
         body: {
+          source: workSource,
           filters,
           formats: selected,
           limit: count,
@@ -2206,7 +2789,7 @@ function renderLibraryView(root) {
     <div class="page-header">
       <div>
         <h1 class="page-title">Library</h1>
-        <p class="page-subtitle">Your downloaded AO3 works. Filter them just like on AO3, open files, or update from AO3.</p>
+        <p class="page-subtitle">Your downloaded AO3 and FanFiction.Net works. Filter them like on AO3, open files, or update from the source.</p>
       </div>
     </div>
     <div class="workspace">
@@ -2260,7 +2843,8 @@ function renderLibraryView(root) {
 
 async function loadLibraryFacets() {
   try {
-    const facets = await api('/api/library/facets');
+    const source = (state.library.filters && state.library.filters.source) || '';
+    const facets = await api('/api/library/facets', { params: source ? { source } : {} });
     state.library.facets = facets;
     return facets;
   } catch (err) {
@@ -2321,12 +2905,23 @@ function renderLibraryResults() {
   const works = lib.results || [];
   const pageInfo = lib.pages > 0 ? `· Page ${lib.page} of ${lib.pages}` : '';
   const selectedCount = lib.selected.size;
-  const selectAllChecked = works.length > 0 && works.every((work) => lib.selected.has(work.id));
-  const someSelected = works.some((work) => lib.selected.has(work.id));
+  const selectAllChecked = works.length > 0 && works.every((work) => lib.selected.has(libraryWorkKey(work)));
+  const someSelected = works.some((work) => lib.selected.has(libraryWorkKey(work)));
+  const sourceFilter = lib.filters.source || '';
+  const sourceOptions = sourceList().map((entry) => (
+    `<option value="${esc(entry.id)}" ${sourceFilter === entry.id ? 'selected' : ''}>${esc(entry.id === 'ao3' ? 'AO3' : (entry.id === 'ffn' ? 'FanFiction.Net' : entry.name))}</option>`
+  )).join('');
   let html = `
     <div class="results-toolbar">
       <div class="results-meta">
         <button type="button" class="btn btn-sm btn-secondary mobile-filter-btn" data-action="open-filters">${ICONS.filter} Filters</button>
+        <label class="source-filter">
+          <span class="muted">Source</span>
+          <select class="select" id="library-source-filter" aria-label="Filter library by source">
+            <option value="" ${sourceFilter === '' ? 'selected' : ''}>All sources</option>
+            ${sourceOptions}
+          </select>
+        </label>
         <label class="check-row" style="align-items:center">
           <input type="checkbox" id="library-select-all" ${selectAllChecked ? 'checked' : ''} ${works.length ? '' : 'disabled'} />
           <span>Select page</span>
@@ -2346,14 +2941,14 @@ function renderLibraryResults() {
         <div class="empty-title">Loading library…</div>
       </div>`;
   } else if (!works.length) {
-    const isFiltered = countActiveFilters(lib.filters) > 0;
+    const isFiltered = countActiveFilters(lib.filters) > 0 || Boolean(lib.filters.source);
     html += `<div class="empty-state">
         <div class="empty-icon">${ICONS.book}</div>
         <div class="empty-title">${isFiltered ? 'No matching works' : 'Your library is empty'}</div>
         <div class="empty-text">${isFiltered
           ? 'No downloaded works match these filters. Try loosening the filters or clearing them.'
-          : 'Search AO3 for a work and download it — it will appear here with all of its formats and metadata.'}</div>
-        ${isFiltered ? '<button type="button" class="btn btn-secondary" data-action="clear-library-filters">Clear filters</button>' : '<button type="button" class="btn btn-primary" data-action="go-search">Search AO3</button>'}
+          : 'Search AO3 or FanFiction.Net for a work and download it — it will appear here with all of its formats and metadata.'}</div>
+        ${isFiltered ? '<button type="button" class="btn btn-secondary" data-action="clear-library-filters">Clear filters</button>' : '<button type="button" class="btn btn-primary" data-action="go-search">Search works</button>'}
       </div>`;
   } else {
     html += `<div class="results-list">${works.map(libraryWorkCard).join('')}</div>`;
@@ -2398,7 +2993,9 @@ async function runLibrarySearch({ resetPage = true, silent = false } = {}) {
     lib.total = data.total || 0;
     lib.page = data.page || 1;
     lib.pages = data.pages || 0;
+    const keepSource = lib.filters.source || '';
     if (data.filters) lib.filters = normalizeFilters(data.filters);
+    if (keepSource) lib.filters.source = keepSource;
     lib.error = null;
     lib.dirty = false;
   } catch (err) {
@@ -2414,9 +3011,12 @@ async function runLibrarySearch({ resetPage = true, silent = false } = {}) {
   }
 }
 
-function libraryWorkById(id) {
+function libraryWorkById(id, source = null) {
   const works = (state.library.results || []);
-  return works.find((w) => w.id === Number(id)) || null;
+  const wantedSource = source ? String(source).toLowerCase() : null;
+  return works.find((w) => (
+    w.id === Number(id) && (!wantedSource || String(w.source || 'ao3').toLowerCase() === wantedSource)
+  )) || null;
 }
 
 function updateLibrarySelectionUi() {
@@ -2425,7 +3025,9 @@ function updateLibrarySelectionUi() {
   if (!container) return;
   container.querySelectorAll('.library-select').forEach((checkbox) => {
     const id = Number(checkbox.dataset.workId);
-    const checked = lib.selected.has(id);
+    const source = checkbox.dataset.workSource || 'ao3';
+    const key = `${source}:${id}`;
+    const checked = lib.selected.has(key);
     checkbox.checked = checked;
     const card = checkbox.closest('.work-card');
     if (card) card.classList.toggle('selected', checked);
@@ -2447,18 +3049,32 @@ function updateLibrarySelectionUi() {
 function onLibraryResultsChange(event) {
   const target = event.target;
   const lib = state.library;
+  if (target.id === 'library-source-filter') {
+    lib.filters.source = target.value || '';
+    lib.page = 1;
+    lib.selected.clear();
+    if (lib.panel) lib.panel.setFilters(lib.filters);
+    runLibrarySearch({ resetPage: false });
+    loadLibraryFacets().then(() => {
+      if (state.view === 'library' && lib.panel) lib.panel.setFilters(lib.filters);
+    });
+    return;
+  }
   if (target.matches('.library-select')) {
     const id = Number(target.dataset.workId);
-    if (target.checked) lib.selected.add(id);
-    else lib.selected.delete(id);
+    const source = target.dataset.workSource || 'ao3';
+    const key = `${source}:${id}`;
+    if (target.checked) lib.selected.add(key);
+    else lib.selected.delete(key);
     updateLibrarySelectionUi();
     return;
   }
   if (target.id === 'library-select-all') {
     const works = lib.results || [];
     for (const work of works) {
-      if (target.checked) lib.selected.add(work.id);
-      else lib.selected.delete(work.id);
+      const key = libraryWorkKey(work);
+      if (target.checked) lib.selected.add(key);
+      else lib.selected.delete(key);
     }
     updateLibrarySelectionUi();
   }
@@ -2467,18 +3083,21 @@ function onLibraryResultsChange(event) {
 function updateLibraryWorkInState(updated) {
   const lib = state.library;
   if (!lib.results || !updated) return;
-  const index = lib.results.findIndex((work) => work.id === updated.id);
+  const source = String(updated.source || 'ao3').toLowerCase();
+  const index = lib.results.findIndex((work) => (
+    work.id === updated.id && String(work.source || 'ao3').toLowerCase() === source
+  ));
   if (index >= 0) lib.results[index] = updated;
 }
 
-async function convertSingleWorkEpub(workId, button = null) {
+async function convertSingleWorkEpub(workId, button = null, source = 'ao3') {
   const original = button ? button.textContent : '';
   if (button) {
     button.disabled = true;
     button.textContent = 'Converting…';
   }
   try {
-    const data = await api(`/api/library/works/${workId}/convert-epub`, { method: 'POST' });
+    const data = await api(libraryWorkApi(source, workId, '/convert-epub'), { method: 'POST' });
     updateLibraryWorkInState(data.work);
     if (state.view === 'library') renderLibraryResults();
     toast('EPUB created.', 'success');
@@ -2493,17 +3112,37 @@ async function convertSingleWorkEpub(workId, button = null) {
   }
 }
 
-async function queueLibraryConversion(workIds) {
-  const ids = [...new Set(workIds.map(Number).filter((id) => Number.isFinite(id)))];
-  if (!ids.length) return;
+async function queueLibraryConversion(workKeys) {
+  const items = [];
+  const seen = new Set();
+  for (const raw of workKeys) {
+    let source;
+    let id;
+    const text = String(raw);
+    if (text.includes(':')) {
+      const parsed = parseLibraryWorkKey(text);
+      source = parsed.source;
+      id = parsed.id;
+    } else {
+      id = Number(raw);
+      const work = Number.isFinite(id) ? libraryWorkById(id) : null;
+      source = work ? (work.source || 'ao3') : 'ao3';
+    }
+    if (!Number.isFinite(id)) continue;
+    const key = `${source}:${id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    items.push({ source, id });
+  }
+  if (!items.length) return;
   try {
     await api('/api/library/convert-epub', {
       method: 'POST',
-      body: { work_ids: ids },
+      body: { items },
     });
     state.library.selected.clear();
     if (state.view === 'library') updateLibrarySelectionUi();
-    toast(`Queued EPUB conversion for ${ids.length} work${ids.length === 1 ? '' : 's'}.`, 'success', {
+    toast(`Queued EPUB conversion for ${items.length} work${items.length === 1 ? '' : 's'}.`, 'success', {
       action: { label: 'View queue', run: () => navigate('queue') },
     });
     refreshJobs(false);
@@ -2556,9 +3195,12 @@ async function onLibraryResultsClick(event) {
     return;
   }
   if (action === 'clear-library-filters') {
+    const keepSource = lib.filters.source || '';
     lib.filters = emptyFilters();
+    lib.filters.source = keepSource;
     lib.page = 1;
     if (lib.panel) lib.panel.setFilters(lib.filters);
+    loadLibraryFacets();
     runLibrarySearch({ resetPage: false });
     return;
   }
@@ -2579,7 +3221,7 @@ async function onLibraryResultsClick(event) {
     return;
   }
   if (action === 'convert-epub') {
-    convertSingleWorkEpub(Number(target.dataset.workId), target);
+    convertSingleWorkEpub(Number(target.dataset.workId), target, target.dataset.workSource || 'ao3');
     return;
   }
   if (action === 'toggle-summary') {
@@ -2598,21 +3240,22 @@ async function onLibraryResultsClick(event) {
     return;
   }
   const workId = Number(target.dataset.workId);
+  const workSource = target.dataset.workSource || 'ao3';
   if (action === 'open-library-work') {
-    openLibraryDetails(workId);
+    openLibraryDetails(workId, workSource);
     return;
   }
   if (action === 'more-formats') {
-    const work = libraryWorkById(workId);
+    const work = libraryWorkById(workId, workSource);
     if (work) openMoreFormatsModal(work);
     return;
   }
   if (action === 'update-work') {
-    triggerUpdate([workId]);
+    triggerUpdate([{ source: workSource, id: workId }]);
     return;
   }
   if (action === 'delete-work') {
-    const work = libraryWorkById(workId);
+    const work = libraryWorkById(workId, workSource);
     if (!work) return;
     deleteWorkWithConfirm(work);
   }
@@ -2620,7 +3263,10 @@ async function onLibraryResultsClick(event) {
 
 function publicMetaTagsHtml(work) {
   const rows = [];
+  const meta = workSourceMeta(work);
+  const genres = work.genres || meta.genres || [];
   if (work.fandoms && work.fandoms.length) rows.push(tagListHtml('Fandoms', work.fandoms, { max: 30, className: 'tag-fandom' }));
+  if (genres.length) rows.push(tagListHtml('Genres', genres, { max: 30 }));
   if (work.archive_warnings && work.archive_warnings.length) rows.push(tagListHtml('Warnings', work.archive_warnings, { max: 30, className: 'tag-warning' }));
   if (work.categories && work.categories.length) rows.push(tagListHtml('Categories', work.categories, { max: 30 }));
   if (work.relationships && work.relationships.length) rows.push(tagListHtml('Relationships', work.relationships, { max: 30 }));
@@ -2630,16 +3276,24 @@ function publicMetaTagsHtml(work) {
 }
 
 function detailStatsHtml(work) {
+  const meta = workSourceMeta(work);
+  const source = String(work.source || 'ao3').toLowerCase();
   const stats = [
     ['Words', work.word_count !== null && work.word_count !== undefined ? fmtNum(work.word_count) : '—'],
     ['Chapters', fmtChapters(work)],
-    ['Kudos', fmtNum(work.kudos)],
-    ['Hits', fmtNum(work.hits)],
-    ['Bookmarks', fmtNum(work.bookmarks)],
-    ['Comments', fmtNum(work.comments)],
-    ['Published', fmtDate(work.published_at)],
-    ['Updated', fmtDate(work.updated_at)],
   ];
+  if (source === 'ffn') {
+    if (meta.favorites !== null && meta.favorites !== undefined) stats.push(['Favorites', fmtNum(meta.favorites)]);
+    if (meta.follows !== null && meta.follows !== undefined) stats.push(['Follows', fmtNum(meta.follows)]);
+    if (meta.reviews !== null && meta.reviews !== undefined) stats.push(['Reviews', fmtNum(meta.reviews)]);
+  } else {
+    stats.push(['Kudos', fmtNum(work.kudos)]);
+    stats.push(['Hits', fmtNum(work.hits)]);
+    stats.push(['Bookmarks', fmtNum(work.bookmarks)]);
+    stats.push(['Comments', fmtNum(work.comments)]);
+  }
+  stats.push(['Published', fmtDate(work.published_at)]);
+  stats.push(['Updated', fmtDate(work.updated_at)]);
   if (work.language) stats.push(['Language', esc(work.language)]);
   return `<div class="detail-stats">${stats.map(([label, value]) => (
     `<div class="detail-stat"><div class="label">${esc(label)}</div><div class="value">${value}</div></div>`
@@ -2657,18 +3311,19 @@ function filesDetailHtml(work) {
       <span class="actions">
         <a class="btn btn-sm" href="${esc(file.open_url)}" target="_blank" rel="noopener">Open</a>
         <a class="btn btn-sm" href="${esc(file.download_url)}">Save</a>
-        <button type="button" class="btn btn-sm btn-danger" data-detail-delete-file="${esc(file.format)}" data-work-id="${work.id}">Delete</button>
+        <button type="button" class="btn btn-sm btn-danger" data-detail-delete-file="${esc(file.format)}" data-work-id="${work.id}" data-work-source="${esc(work.source || 'ao3')}">Delete</button>
       </span>
     </div>`).join('')}</div>`;
 }
 
-function openLibraryDetails(workId) {
-  const work = libraryWorkById(workId);
+function openLibraryDetails(workId, source = 'ao3') {
+  const work = libraryWorkById(workId, source);
   if (!work) {
     toast('That work is no longer in the current results.', 'error');
     return;
   }
-  const url = work.url || `https://archiveofourown.org/works/${work.id}`;
+  const workSource = String(work.source || source || 'ao3').toLowerCase();
+  const url = work.url || (workSource === 'ffn' ? `https://www.fanfiction.net/s/${work.id}/1/` : `https://archiveofourown.org/works/${work.id}`);
   const detailFiles = work.files || [];
   const htmlFile = detailFiles.find((file) => file.format === 'html');
   const epubFile = detailFiles.find((file) => file.format === 'epub');
@@ -2679,6 +3334,7 @@ function openLibraryDetails(workId) {
     size: 'modal-lg',
     bodyHtml: `
       <div class="detail-meta">
+        ${sourceBadge(workSource)}
         ${ratingBadge(work.rating)}
         ${completeBadge(work.complete)}
         ${work.restricted ? '<span class="badge badge-outline">Restricted</span>' : ''}
@@ -2690,11 +3346,11 @@ function openLibraryDetails(workId) {
       ${work.folder ? `<div class="detail-section"><h4>Folder</h4><div class="folder-path mono">${esc(work.folder)}</div></div>` : ''}
       <div class="modal-note error hidden" data-detail-error style="margin-top:12px"></div>`,
     footHtml: `
-      <a class="btn btn-ghost" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${ICONS.external} Open on AO3</a>
+      <a class="btn btn-ghost" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${ICONS.external} Open on ${esc(workSource === 'ffn' ? 'FanFiction.Net' : 'AO3')}</a>
       <span class="spacer"></span>
       <button type="button" class="btn btn-danger" data-detail-delete-work>${ICONS.trash} Delete work</button>
       <button type="button" class="btn" data-detail-more-formats>Add format</button>
-      ${htmlFile ? `<a class="btn btn-primary" href="#/read/${work.id}" data-close>${work.progress ? 'Continue reading' : 'Read'}</a>` : ''}
+      ${htmlFile ? `<a class="btn btn-primary" href="${readerHref(work)}" data-close>${work.progress ? 'Continue reading' : 'Read'}</a>` : ''}
       ${htmlFile && (!epubFile || convertedEpub) ? `<button type="button" class="btn" data-detail-convert-epub>${convertedEpub ? 'Rebuild EPUB' : 'Convert to EPUB'}</button>` : ''}
       <button type="button" class="btn" data-detail-update>${ICONS.refresh} Update</button>
       <button type="button" class="btn" data-close>Close</button>`,
@@ -2704,7 +3360,7 @@ function openLibraryDetails(workId) {
   if (detailConvertBtn) {
     detailConvertBtn.addEventListener('click', () => {
       modal.close();
-      convertSingleWorkEpub(work.id);
+      convertSingleWorkEpub(work.id, null, workSource);
     });
   }
   modal.modalEl.querySelector('[data-detail-more-formats]').addEventListener('click', () => {
@@ -2713,7 +3369,7 @@ function openLibraryDetails(workId) {
   });
   modal.modalEl.querySelector('[data-detail-update]').addEventListener('click', () => {
     modal.close();
-    triggerUpdate([work.id]);
+    triggerUpdate([{ source: workSource, id: work.id }]);
   });
   modal.modalEl.querySelector('[data-detail-delete-work]').addEventListener('click', () => {
     modal.close();
@@ -2730,7 +3386,7 @@ function openLibraryDetails(workId) {
       });
       if (!ok) return;
       try {
-        await api(`/api/library/works/${work.id}/files/${fmt}`, { method: 'DELETE' });
+        await api(libraryWorkApi(workSource, work.id, `/files/${fmt}`), { method: 'DELETE' });
         toast(`Deleted ${fmt.toUpperCase()} file.`, 'success');
         modal.close();
         await refreshLibraryCurrent();
@@ -2747,25 +3403,34 @@ function openLibraryDetails(workId) {
 }
 
 function openMoreFormatsModal(work) {
+  const workSource = String(work.source || 'ao3').toLowerCase();
+  const label = sourceLabel(workSource);
   const modal = openModal({
     title: work.title,
     subtitle: 'Add or re-download formats',
-    bodyHtml: `<div class="modal-spinner"><span class="spinner"></span> Checking available formats on AO3…</div>`,
+    bodyHtml: `<div class="modal-spinner"><span class="spinner"></span> Checking available formats on ${esc(label)}…</div>`,
     footHtml: `<button type="button" class="btn" data-close>Close</button>`,
   });
   bindModalCloseButtons(modal);
-  api(`/api/ao3/work/${work.id}`).then((data) => {
+  const workUrl = workSource === 'ao3'
+    ? `/api/ao3/work/${work.id}`
+    : `/api/sources/${encodeURIComponent(workSource)}/work/${work.id}`;
+  api(workUrl).then((data) => {
     if (!modal.isOpen()) return;
     const available = data.formats || [];
-    const formats = state.meta.formats.filter((fmt) => fmt === 'html' || available.includes(fmt));
+    const formats = sourceFormats(workSource).filter((fmt) => fmt === 'html' || available.includes(fmt));
     const existing = (work.files || []).map((f) => f.format);
     const missing = formats.filter((fmt) => !existing.includes(fmt));
     const selected = missing.length ? missing : [];
     const descriptions = {};
     if (formats.includes('html')) {
-      descriptions.html = available.includes('html')
-        ? 'Official AO3 HTML download'
-        : 'HTML saved from the full work page (official HTML not listed)';
+      if (workSource === 'ffn') {
+        descriptions.html = 'Assembled chapter-by-chapter HTML from FanFiction.Net';
+      } else {
+        descriptions.html = available.includes('html')
+          ? 'Official AO3 HTML download'
+          : 'HTML saved from the full work page (official HTML not listed)';
+      }
     }
     modal.body.innerHTML = `
       <div class="modal-note">Formats already in your library are marked. Select the formats you want to add or refresh.</div>
@@ -2789,6 +3454,7 @@ function openMoreFormatsModal(work) {
         await api('/api/downloads', {
           method: 'POST',
           body: {
+            source: workSource,
             work_ids: [work.id],
             formats: selectedFormats,
             titles: { [String(work.id)]: work.title },
@@ -2807,12 +3473,12 @@ function openMoreFormatsModal(work) {
     });
   }).catch((err) => {
     if (!modal.isOpen()) return;
-    const loginHint = err.status === 401
+    const loginHint = err.status === 401 && workSource === 'ao3'
       ? '<br />Log in to AO3 in <strong>Settings</strong> to access restricted works.'
       : '';
     modal.body.innerHTML = `<div class="modal-note error">${esc(err.message)}${loginHint}</div>`;
     modal.foot.innerHTML = `<button type="button" class="btn" data-close>Close</button>
-      ${err.status === 401 ? '<button type="button" class="btn btn-primary" data-open-settings>Open settings</button>' : ''}
+      ${err.status === 401 && workSource === 'ao3' ? '<button type="button" class="btn btn-primary" data-open-settings>Open settings</button>' : ''}
       <button type="button" class="btn btn-primary" data-retry>Retry</button>`;
     bindModalCloseButtons(modal);
     modal.modalEl.querySelector('[data-retry]').addEventListener('click', () => {
@@ -2829,10 +3495,15 @@ function openMoreFormatsModal(work) {
   });
 }
 
-async function triggerUpdate(workIds, force = false) {
+async function triggerUpdate(items, force = false) {
+  const normalized = (items || []).map((entry) => {
+    if (entry && typeof entry === 'object') return entry;
+    return { source: 'ao3', id: Number(entry) };
+  }).filter((entry) => Number.isFinite(Number(entry.id)));
+  if (!normalized.length) return;
   try {
-    await api('/api/library/update', { method: 'POST', body: { work_ids: workIds, force } });
-    toast(`Update queued for ${workIds.length} work${workIds.length === 1 ? '' : 's'}.`, 'success', {
+    await api('/api/library/update', { method: 'POST', body: { items: normalized, force } });
+    toast(`Update queued for ${normalized.length} work${normalized.length === 1 ? '' : 's'}.`, 'success', {
       action: { label: 'View queue', run: () => navigate('queue') },
     });
     refreshJobs(false);
@@ -2850,7 +3521,7 @@ async function deleteWorkWithConfirm(work) {
   });
   if (!ok) return;
   try {
-    await api(`/api/library/works/${work.id}`, { method: 'DELETE' });
+    await api(libraryWorkApi(work.source || 'ao3', work.id), { method: 'DELETE' });
     toast(`Deleted "${work.title}" from the library.`, 'success');
     await refreshLibraryCurrent();
   } catch (err) {
@@ -2920,7 +3591,7 @@ async function persistReaderProgress({ keepalive = false } = {}) {
   if (!payload || r.workId == null) return null;
   r.savedProgress = payload;
   state.library.dirty = true;
-  const url = `/api/library/works/${r.workId}/progress`;
+  const url = libraryWorkApi(r.source || 'ao3', r.workId, '/progress');
   try {
     if (keepalive) {
       fetch(url, {
@@ -3176,9 +3847,10 @@ function buildReaderDom(wrap, data) {
   wrap.addEventListener('click', onReaderClick);
 }
 
-function renderReaderView(root, workId) {
+function renderReaderView(root, workId, source = 'ao3') {
   const r = state.reader;
   r.workId = workId;
+  r.source = String(source || 'ao3').toLowerCase();
   r.data = null;
   r.loading = true;
   r.error = null;
@@ -3201,8 +3873,8 @@ function renderReaderView(root, workId) {
   wrap.innerHTML = `<div class="card reader-loading-card"><span class="spinner"></span> Loading work…</div>`;
   root.appendChild(wrap);
   r.el = wrap;
-  api(`/api/library/works/${workId}/reader`).then((data) => {
-    if (state.view !== 'read' || state.reader.workId !== workId || state.reader.el !== wrap) return;
+  api(libraryWorkApi(r.source, workId, '/reader')).then((data) => {
+    if (state.view !== 'read' || state.reader.workId !== workId || state.reader.source !== r.source || state.reader.el !== wrap) return;
     r.data = data;
     r.loading = false;
     const chapters = data.chapters || [];
@@ -3219,7 +3891,7 @@ function renderReaderView(root, workId) {
     buildReaderDom(wrap, data);
     renderReaderChapter({ restorePercent });
   }).catch((err) => {
-    if (state.view !== 'read' || state.reader.workId !== workId || state.reader.el !== wrap) return;
+    if (state.view !== 'read' || state.reader.workId !== workId || state.reader.source !== r.source || state.reader.el !== wrap) return;
     r.loading = false;
     r.error = err.message;
     wrap.innerHTML = `<div class="empty-state">
@@ -3390,20 +4062,26 @@ function jobProgress(job) {
 }
 
 function jobItemHtml(item) {
+  const source = String(item.source || 'ao3').toLowerCase();
   const files = (item.files_created || []).map((fmt) => (
-    `<a class="file-chip" href="/api/library/works/${item.work_id}/files/${encodeURIComponent(fmt)}" target="_blank" rel="noopener">${esc(fmt)}</a>`
+    `<a class="file-chip" href="${libraryWorkApi(source, item.work_id, `/files/${encodeURIComponent(fmt)}`)}" target="_blank" rel="noopener">${esc(fmt)}</a>`
   )).join('');
   const formats = (item.formats || []).map((f) => esc(f.toUpperCase())).join(', ');
-  const ao3Link = item.work_id ? `https://archiveofourown.org/works/${item.work_id}` : null;
+  const sourceLink = item.work_id
+    ? (source === 'ffn'
+      ? `https://www.fanfiction.net/s/${item.work_id}/1/`
+      : `https://archiveofourown.org/works/${item.work_id}`)
+    : null;
   const title = item.title || (item.work_id ? `Work ${item.work_id}` : 'Work');
   return `<div class="job-item">
     <div class="job-item-main">
-      <div class="job-item-title">${ao3Link
-        ? `<a href="${esc(ao3Link)}" target="_blank" rel="noopener noreferrer">${esc(title)}</a>`
+      <div class="job-item-title">${sourceLink
+        ? `<a href="${esc(sourceLink)}" target="_blank" rel="noopener noreferrer">${esc(title)}</a>`
         : esc(title)}
-        ${item.work_id ? `<span class="muted"> #${item.work_id}</span>` : ''}
+        ${item.work_id ? `<span class="muted"> #${item.work_id}</span>` : ''} ${sourceBadge(source)}
       </div>
       <div class="job-item-sub">Requested: ${formats || '—'}</div>
+      ${item.message ? `<div class="job-item-note" data-job-item-progress>${esc(item.message)}</div>` : ''}
       ${files ? `<div class="job-item-files">${files}</div>` : ''}
       ${item.error ? `<div class="${item.status === 'failed' ? 'job-item-error' : 'job-item-note'}">${esc(item.error)}</div>` : ''}
     </div>
@@ -3457,8 +4135,10 @@ function queueJobHtml(job) {
   );
   let moveButtons = '';
   if (job.status === 'queued' || job.status === 'paused') {
+    const jobSource = String(job.source || 'ao3').toLowerCase();
     const movable = (state.jobs || []).filter((entry) => (
-      entry.status === 'queued' || entry.status === 'paused'
+      (entry.status === 'queued' || entry.status === 'paused')
+      && String(entry.source || 'ao3').toLowerCase() === jobSource
     ));
     const index = movable.findIndex((entry) => entry.id === job.id);
     const upDisabled = index <= 0;
@@ -3470,7 +4150,7 @@ function queueJobHtml(job) {
   return `<article class="job-card" data-job-id="${job.id}">
     <div class="job-head">
       <div>
-        <div class="job-title">${esc(kindLabel)}${esc(titleSuffix)} ${jobStatusBadge(job.status)}</div>
+        <div class="job-title">${esc(kindLabel)}${esc(titleSuffix)} ${sourceBadge(job.source)} ${jobStatusBadge(job.status)}</div>
         <div class="job-meta">Job #${job.id} · created ${fmtDateTimeShort(job.created_at)} · updated ${fmtDateTimeShort(job.updated_at)}</div>
       </div>
       <div class="job-actions">
@@ -3495,7 +4175,7 @@ function queueJobHtml(job) {
 function queueRenderSignature() {
   const jobs = state.jobs || [];
   const jobSig = jobs.map((j) => [
-    j.id, j.kind, j.status, j.total, j.completed, j.failed,
+    j.id, j.source || 'ao3', j.kind, j.status, j.total, j.completed, j.failed,
     j.message || '', j.error || '', j.cancel_requested ? 1 : 0,
     j.pause_requested ? 1 : 0, j.sort_order || 0, j.updated_at,
   ].join(':')).join('|');
@@ -3508,7 +4188,9 @@ function queueRenderSignature() {
     for (const item of items) {
       if (Object.prototype.hasOwnProperty.call(counts, item.status)) counts[item.status] += 1;
     }
-    return `${id}:${items.length}:${counts.queued}:${counts.running}:${counts.done}:${counts.failed}:${counts.skipped}:${counts.cancelled}`;
+    const itemSources = [...new Set(items.map((item) => `${item.source || 'ao3'}:${item.work_id}`))].join(',');
+    const itemProgress = items.map((item) => item.message || '').join('~');
+    return `${id}:${items.length}:${counts.queued}:${counts.running}:${counts.done}:${counts.failed}:${counts.skipped}:${counts.cancelled}:${itemSources}:${itemProgress}`;
   }).join('|');
   return `${jobSig}||${detailSig}`;
 }
@@ -3707,7 +4389,7 @@ function settingsPresetsHtml() {
   }
   return `<div class="preset-list">${state.presets.map((preset) => `
     <div class="preset-item">
-      <span>${esc(preset.name)}</span>
+      <span>${esc(preset.name)} ${sourceBadge(preset.source || 'ao3')}</span>
       <span class="work-actions">
         <button type="button" class="btn btn-sm" data-settings-use-preset="${preset.id}">Use in Search</button>
         <button type="button" class="btn btn-sm btn-danger" data-settings-delete-preset="${preset.id}" aria-label="Delete preset ${esc(preset.name)}">${ICONS.trash}</button>
@@ -3722,16 +4404,17 @@ function renderSettingsView(root) {
       <div class="page-header">
         <div>
           <h1 class="page-title">Settings</h1>
-          <p class="page-subtitle">AO3 account, download settings, local storage, and app information.</p>
+          <p class="page-subtitle">Per-source download settings, AO3 account, local storage, and app information.</p>
         </div>
       </div>
       <div class="settings-grid">
         <div class="cards-stack settings-stack">
           <section class="card settings-card" id="settings-account-card"></section>
+          <section class="card settings-card" id="settings-sources-card"></section>
           <section class="card settings-card" id="settings-runtime-card"></section>
           <section class="card settings-card">
             <h2>Saved filter presets</h2>
-            <p class="hint">Presets are shared by AO3 search and the local library filters.</p>
+            <p class="hint">Presets are scoped to their source and can be reused in Search or the local library filters.</p>
             <div id="settings-presets">${settingsPresetsHtml()}</div>
           </section>
         </div>
@@ -3744,25 +4427,38 @@ function renderSettingsView(root) {
               <div class="info-row"><dt>Data directory</dt><dd class="mono">${esc(meta.data_dir)}</dd></div>
               <div class="info-row"><dt>Downloads folder</dt><dd class="mono">${esc(meta.downloads_dir)}</dd></div>
             </dl>
-            <p class="hint" style="margin-top:12px">Listen address, port, data directory, and AO3 base URL come from environment variables (<span class="mono">AO3_HOST</span>, <span class="mono">AO3_PORT</span>, <span class="mono">AO3_DATA_DIR</span>, <span class="mono">AO3_BASE_URL</span>) and need a restart to change. Download, worker, bulk, and timeout settings are editable in the card on the left and apply immediately.</p>
+            <p class="hint" style="margin-top:12px">Listen address, port, data directory, source base URLs, and <span class="mono">FFN_ENABLED</span> come from environment variables and need a restart to change. Per-source spacing, workers, concurrency, retries, bulk limits, and timeout are editable in the card on the left and apply immediately.</p>
           </section>
           <section class="card settings-card">
             <h2>Respectful use</h2>
-            <p class="hint">Requests are spaced out and downloads run in the background to avoid hammering AO3. Please download responsibly, respect authors' wishes, and follow AO3's Terms of Service.</p>
+            <p class="hint">Each source has its own request limiter and background workers; requests are spaced out and downloads run in the background to avoid hammering AO3 or FanFiction.Net. Please download responsibly, respect authors' wishes, and follow each site's Terms of Service and robots.txt. The app never bypasses logins, CAPTCHAs, or anti-bot challenges.</p>
           </section>
         </div>
       </div>
     </div>`;
 
   renderSettingsAccount();
+  renderSettingsSources();
   renderSettingsRuntime();
   root.querySelector('#settings-presets').addEventListener('click', async (event) => {
     const useBtn = event.target.closest('[data-settings-use-preset]');
     if (useBtn) {
       const preset = state.presets.find((p) => String(p.id) === String(useBtn.dataset.settingsUsePreset));
       if (!preset) return;
-      state.search.filters = normalizeFilters({ ...preset.filters, page: 1 });
+      const presetSource = String(preset.source || 'ao3').toLowerCase();
+      const info = sourceInfo(presetSource);
+      if (!info || info.enabled === false) {
+        toast(`${sourceLabel(presetSource)} is not enabled on this server.`, 'error');
+        return;
+      }
+      state.search.source = presetSource;
+      try { localStorage.setItem('ao3-search-source', presetSource); } catch (err) { /* ignore */ }
+      state.search.filters = presetSource === 'ffn'
+        ? normalizeFFNFilters({ ...preset.filters, page: 1 })
+        : normalizeFilters({ ...preset.filters, page: 1 });
       state.search.page = 1;
+      state.search.panel = null;
+      state.search.ensurePanel = null;
       state.search.pendingRun = true;
       navigate('search');
       return;
@@ -3796,6 +4492,37 @@ function renderSettingsView(root) {
 }
 
 
+function renderSettingsSources() {
+  const card = document.getElementById('settings-sources-card');
+  if (!card) return;
+  const sources = sourceList();
+  const rows = sources.map((entry) => {
+    const caps = entry.capabilities || {};
+    const features = [
+      caps.search ? 'search' : null,
+      caps.bulk ? 'bulk' : null,
+      caps.autocomplete ? 'autocomplete' : null,
+      caps.auth ? 'account login' : null,
+      caps.chapter_progress ? 'chapter-by-chapter fetch' : null,
+    ].filter(Boolean).join(', ');
+    return `
+      <div class="info-row">
+        <dt>${sourceBadge(entry.id)} ${esc(entry.name || sourceLabel(entry.id))}</dt>
+        <dd>
+          <span class="badge ${entry.enabled ? 'badge-success' : 'badge-neutral'}">${entry.enabled ? 'enabled' : 'disabled'}</span>
+          <span class="hint">${esc((entry.formats || []).map((fmt) => fmt.toUpperCase()).join(', '))}${features ? ` · ${esc(features)}` : ''}</span>
+        </dd>
+      </div>`;
+  }).join('');
+  const ffn = sourceInfo('ffn');
+  card.innerHTML = `
+    <h2>Sources</h2>
+    <p class="hint">Each enabled source has its own HTTP session, request limiter, and worker pool, so AO3 and FanFiction.Net jobs can run concurrently.</p>
+    <dl class="info-list" style="margin-top:10px">${rows}</dl>
+    ${ffn && !ffn.enabled ? '<p class="hint" style="margin-top:10px">FanFiction.Net support is disabled by default. Set <span class="mono">FFN_ENABLED=true</span> and restart the server to enable it.</p>' : ''}
+    <p class="hint" style="margin-top:10px">FanFiction.Net has no official combined download in this app: public stories are fetched one chapter page per request with polite spacing. The app does not bypass logins, age gates, CAPTCHAs, or Cloudflare challenges; blocked requests fail with a clear error.</p>`;
+}
+
 function renderSettingsRuntime() {
   const card = document.getElementById('settings-runtime-card');
   if (!card) return;
@@ -3804,15 +4531,33 @@ function renderSettingsRuntime() {
     <div class="field">
       <label for="setting-${field}">${esc(label)}</label>
       <input class="input" id="setting-${field}" data-setting="${field}" type="number"
-        min="${min}" max="${max}" step="${step}" value="${esc(meta[field])}" />
+        min="${min}" max="${max}" step="${step}" value="${esc(meta[field] ?? '')}" />
     </div>`;
-  card.innerHTML = `
-    <h2>Download &amp; AO3 settings</h2>
-    <p class="hint">Saved locally and applied immediately to new requests and jobs. Listener address, port, and data directory are environment-only and need a restart.</p>
-    <form id="runtime-settings-form" autocomplete="off" style="margin-top:12px">
+  const ffnInfo = sourceInfo('ffn');
+  const ffnFields = `
+      <div class="filter-section-title" style="margin-top:16px">FanFiction.Net${ffnInfo && !ffnInfo.enabled ? ' (disabled via FFN_ENABLED)' : ''}</div>
       <div class="form-grid">
-        ${numField('job_workers', 'Parallel background jobs', 1, 32)}
-        ${numField('concurrency', 'Parallel works per job', 1, 32)}
+        ${numField('ffn_job_workers', 'Parallel FFN background jobs', 1, 32)}
+        ${numField('ffn_concurrency', 'Parallel FFN works per job', 1, 32)}
+        ${numField('ffn_min_interval', 'FFN request spacing (seconds, min 1)', 1, 300, 0.5)}
+        ${numField('ffn_timeout', 'FFN request timeout (seconds)', 1, 600, 1)}
+        ${numField('ffn_retries', 'FFN retries on rate limit / errors', 0, 10)}
+      </div>
+      <div class="form-row" style="margin-top:8px;align-items:center">
+        <span class="hint">FFN spacing presets:</span>
+        <button type="button" class="btn btn-sm" data-ffn-spacing-preset="5">5s recommended</button>
+        <button type="button" class="btn btn-sm" data-ffn-spacing-preset="2">2s balanced</button>
+        <button type="button" class="btn btn-sm" data-ffn-spacing-preset="1">1s fast</button>
+      </div>
+      <p class="hint" style="margin-top:4px">FanFiction.Net stories download chapter by chapter, so keeping polite spacing is especially important. The minimum is 1s; 5s is recommended.</p>`;
+  card.innerHTML = `
+    <h2>Download &amp; source settings</h2>
+    <p class="hint">Saved locally and applied immediately to new requests and jobs. Listener address, port, data directory, and enabled sources are environment-only and need a restart.</p>
+    <form id="runtime-settings-form" autocomplete="off" style="margin-top:12px">
+      <div class="filter-section-title">AO3</div>
+      <div class="form-grid">
+        ${numField('job_workers', 'Parallel AO3 background jobs', 1, 32)}
+        ${numField('concurrency', 'Parallel AO3 works per job', 1, 32)}
         ${numField('min_interval', 'AO3 request spacing (seconds, min 1)', 1, 300, 0.5)}
         ${numField('timeout', 'Request timeout (seconds)', 1, 600, 1)}
         ${numField('retries', 'Retries on rate limit / errors', 0, 10)}
@@ -3821,17 +4566,18 @@ function renderSettingsRuntime() {
         ${numField('bulk_collect_max', 'Max results per bulk collect', 1, 1000000)}
       </div>
       <div class="form-row" style="margin-top:8px;align-items:center">
-        <span class="hint">Spacing presets:</span>
+        <span class="hint">AO3 spacing presets:</span>
         <button type="button" class="btn btn-sm" data-spacing-preset="5">5s recommended</button>
         <button type="button" class="btn btn-sm" data-spacing-preset="2">2s balanced</button>
         <button type="button" class="btn btn-sm" data-spacing-preset="1">1s fast</button>
       </div>
       <p class="hint" style="margin-top:4px">Lower spacing speeds up ID collection and downloads proportionally, but also increases the request rate to AO3. Keep 5s unless you have a reason to change it; use 2s/1s only if AO3 is not rate-limiting you. The minimum is 1s.</p>
+      ${ffnFields}
       <div class="field" style="margin-top:10px">
-        <label for="setting-user_agent">User-Agent</label>
+        <label for="setting-user_agent">User-Agent (shared by both sources)</label>
         <input class="input" id="setting-user_agent" data-setting="user_agent" type="text" maxlength="500" value="${esc(meta.user_agent || '')}" />
       </div>
-      <p class="hint" style="margin-top:8px">Effective parallel work slots: <strong data-runtime-slots>${esc(meta.job_workers * meta.concurrency)}</strong> (parallel jobs × works per job). All AO3 requests still share one global request-spacing limiter (minimum 1s; 5s recommended).</p>
+      <p class="hint" style="margin-top:8px">AO3 effective parallel work slots: <strong data-runtime-slots>${esc(meta.job_workers * meta.concurrency)}</strong> (parallel jobs × works per job); each source has its own independent request-spacing limiter (minimum 1s; 5s recommended).</p>
       <div class="modal-note error hidden" data-runtime-error style="margin-top:10px"></div>
       <div class="form-row" style="margin-top:12px">
         <button type="submit" class="btn btn-primary">Save settings</button>
@@ -3851,13 +4597,22 @@ function renderSettingsRuntime() {
       }
     });
   });
+  card.querySelectorAll('[data-ffn-spacing-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const input = form.querySelector('[data-setting="ffn_min_interval"]');
+      if (input) {
+        input.value = btn.dataset.ffnSpacingPreset || '5';
+        input.focus();
+      }
+    });
+  });
   const updateSlots = () => {
-    const jobs = Number(form.querySelector('[data-setting="job_workers"]').value) || 1;
-    const works = Number(form.querySelector('[data-setting="concurrency"]').value) || 1;
+    const jobs = Number(form.querySelector('[data-setting="job_workers"]')?.value) || 1;
+    const works = Number(form.querySelector('[data-setting="concurrency"]')?.value) || 1;
     if (slotsEl) slotsEl.textContent = String(Math.max(1, Math.floor(jobs)) * Math.max(1, Math.floor(works)));
   };
-  form.querySelector('[data-setting="job_workers"]').addEventListener('input', updateSlots);
-  form.querySelector('[data-setting="concurrency"]').addEventListener('input', updateSlots);
+  form.querySelector('[data-setting="job_workers"]')?.addEventListener('input', updateSlots);
+  form.querySelector('[data-setting="concurrency"]')?.addEventListener('input', updateSlots);
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -3885,7 +4640,7 @@ function renderSettingsRuntime() {
   card.querySelector('[data-runtime-reset]').addEventListener('click', async () => {
     const ok = await confirmDialog({
       title: 'Reset download settings?',
-      message: 'Reset download, worker, bulk, timeout, and User-Agent settings to the values from the environment (and built-in defaults)?',
+      message: 'Reset AO3 and FanFiction.Net download, worker, bulk, timeout, and User-Agent settings to the values from the environment (and built-in defaults)?',
       confirmLabel: 'Reset settings',
       danger: true,
     });
@@ -4102,6 +4857,11 @@ async function init() {
     state.meta = meta;
     state.auth = auth;
     state.presets = (presets && presets.presets) || [];
+    try {
+      const storedSource = localStorage.getItem('ao3-search-source');
+      const info = storedSource ? sourceInfo(storedSource) : null;
+      if (info && info.enabled !== false) state.search.source = storedSource;
+    } catch (err) { /* ignore */ }
   } catch (err) {
     const root = document.getElementById('view');
     if (root) {

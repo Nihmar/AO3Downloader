@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/api_exception.dart';
+import '../../../data/models/ao3_work.dart';
 import '../../../data/models/search_filters.dart';
 import '../../../data/models/server_meta.dart';
 import '../search_providers.dart';
@@ -220,6 +221,7 @@ final class _FilterSheetState extends ConsumerState<FilterSheet> {
       'exclude_character_names',
       'exclude_relationship_names',
       'exclude_freeform_names',
+      'exclude_genre_names',
       'exclude_rating_ids',
       'exclude_archive_warning_ids',
       'exclude_category_ids',
@@ -372,47 +374,53 @@ final class _FilterSheetState extends ConsumerState<FilterSheet> {
               ),
             ],
           ),
-          AsyncData(:final value) => Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              DropdownButtonFormField<int?>(
-                key: ValueKey(_selectedPresetId),
-                initialValue: value.any((preset) => preset.id == _selectedPresetId)
-                    ? _selectedPresetId
-                    : null,
-                isExpanded: true,
-                decoration: const InputDecoration(labelText: 'Preset', isDense: true),
-                items: [
-                  const DropdownMenuItem<int?>(value: null, child: Text('No preset')),
-                  for (final preset in value)
-                    DropdownMenuItem<int?>(value: preset.id, child: Text(preset.name)),
-                ],
-                onChanged: (id) {
-                  if (id == null) {
-                    setState(() => _selectedPresetId = null);
-                  } else {
-                    _loadPreset(id);
-                  }
-                },
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
+          AsyncData(:final value) => Builder(
+            builder: (context) {
+              final presets = value.where((preset) => preset.source == 'ao3').toList();
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  OutlinedButton.icon(
-                    onPressed: _savingPreset ? null : _savePreset,
-                    icon: const Icon(Icons.bookmark_add_outlined, size: 18),
-                    label: const Text('Save current'),
+                  DropdownButtonFormField<int?>(
+                    key: ValueKey(_selectedPresetId),
+                    initialValue: presets.any((preset) => preset.id == _selectedPresetId)
+                        ? _selectedPresetId
+                        : null,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Preset', isDense: true),
+                    items: [
+                      const DropdownMenuItem<int?>(value: null, child: Text('No preset')),
+                      for (final preset in presets)
+                        DropdownMenuItem<int?>(value: preset.id, child: Text(preset.name)),
+                    ],
+                    onChanged: (id) {
+                      if (id == null) {
+                        setState(() => _selectedPresetId = null);
+                      } else {
+                        _loadPreset(id);
+                      }
+                    },
                   ),
-                  OutlinedButton.icon(
-                    onPressed: _selectedPresetId == null || _deletingPreset ? null : _deletePreset,
-                    icon: const Icon(Icons.delete_outline, size: 18),
-                    label: const Text('Delete selected'),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: _savingPreset ? null : _savePreset,
+                        icon: const Icon(Icons.bookmark_add_outlined, size: 18),
+                        label: const Text('Save current'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed:
+                            _selectedPresetId == null || _deletingPreset ? null : _deletePreset,
+                        icon: const Icon(Icons.delete_outline, size: 18),
+                        label: const Text('Delete selected'),
+                      ),
+                    ],
                   ),
                 ],
-              ),
-            ],
+              );
+            },
           ),
         },
       ),
@@ -506,6 +514,15 @@ final class _FilterSheetState extends ConsumerState<FilterSheet> {
                     suggest: widget.suggest,
                     onChanged: (values) => _setList('fandom_names', values),
                   ),
+                  if (widget.mode == 'library')
+                    TokenInputField(
+                      label: 'Genres',
+                      kind: 'genre',
+                      values: _list('genre_names'),
+                      hint: 'Type a genre…',
+                      suggest: widget.suggest,
+                      onChanged: (values) => _setList('genre_names', values),
+                    ),
                   _dropdown(
                     key: 'rating_id',
                     label: 'Rating',
@@ -600,6 +617,15 @@ final class _FilterSheetState extends ConsumerState<FilterSheet> {
                     suggest: widget.suggest,
                     onChanged: (values) => _setList('exclude_freeform_names', values),
                   ),
+                  if (widget.mode == 'library')
+                    TokenInputField(
+                      label: 'Genres to exclude',
+                      kind: 'genre',
+                      values: _list('exclude_genre_names'),
+                      hint: 'Type a genre…',
+                      suggest: widget.suggest,
+                      onChanged: (values) => _setList('exclude_genre_names', values),
+                    ),
                 ],
               ),
               _section(
@@ -739,6 +765,465 @@ final class _FilterSheetState extends ConsumerState<FilterSheet> {
                   label: const Text('Apply filters'),
                 ),
               ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+Future<void> showFfnFilterSheet(
+  BuildContext context, {
+  required ServerMeta meta,
+  required SearchFilters initial,
+  required ValueChanged<SearchFilters> onApply,
+}) {
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (context) => FractionallySizedBox(
+      heightFactor: 0.94,
+      child: FfnFilterSheet(meta: meta, initial: initial, onApply: onApply),
+    ),
+  );
+}
+
+final class FfnFilterSheet extends ConsumerStatefulWidget {
+  const FfnFilterSheet({
+    required this.meta,
+    required this.initial,
+    required this.onApply,
+    super.key,
+  });
+
+  final ServerMeta meta;
+  final SearchFilters initial;
+  final ValueChanged<SearchFilters> onApply;
+
+  @override
+  ConsumerState<FfnFilterSheet> createState() => _FfnFilterSheetState();
+}
+
+final class _FfnFilterSheetState extends ConsumerState<FfnFilterSheet> {
+  late Map<String, dynamic> _draft;
+  late int _version;
+  int? _selectedPresetId;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _draft = widget.initial.toFfnJson();
+    _draft['page'] = 1;
+    _version = 0;
+  }
+
+  String _value(String key) => '${_draft[key] ?? ''}';
+  List<String> _list(String key) {
+    final value = _draft[key];
+    return value is List ? value.cast<String>() : const [];
+  }
+
+  void _set(String key, Object value) => setState(() => _draft[key] = value);
+
+  List<Map<String, dynamic>> _options(String key) {
+    final raw = widget.meta.sourceById('ffn')?.filterOptions[key];
+    if (raw is! List) return const [];
+    return [
+      for (final item in raw)
+        if (item is Map) item.map((k, v) => MapEntry('$k', v)),
+    ];
+  }
+
+  SearchFilters _current() {
+    return SearchFilters.fromJson({..._draft, 'source': 'ffn', 'page': 1});
+  }
+
+  void _apply() {
+    Navigator.of(context).pop();
+    widget.onApply(_current());
+  }
+
+  void _reset() {
+    Navigator.of(context).pop();
+    widget.onApply(SearchFilters.ffnEmpty());
+  }
+
+  Future<void> _loadPreset(int presetId) async {
+    final presets = ref.read(presetsProvider).value ?? const <Preset>[];
+    final preset = presets.where((item) => item.id == presetId).firstOrNull;
+    if (preset == null) return;
+    setState(() {
+      _draft = preset.filters.toFfnJson();
+      _draft['page'] = 1;
+      _selectedPresetId = preset.id;
+      _version += 1;
+    });
+  }
+
+  Future<void> _savePreset() async {
+    final controller = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Save FanFiction.Net filter preset'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          maxLength: 80,
+          decoration: const InputDecoration(labelText: 'Preset name'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(controller.text),
+            child: const Text('Save preset'),
+          ),
+        ],
+      ),
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) => controller.dispose());
+    final trimmed = (name ?? '').trim();
+    if (trimmed.isEmpty || !mounted) return;
+    try {
+      final preset = await ref
+          .read(presetsProvider.notifier)
+          .create(trimmed, _current(), source: 'ffn');
+      if (!mounted) return;
+      setState(() => _selectedPresetId = preset.id);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Preset "${preset.name}" saved.')),
+      );
+    } on ApiException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } on Object catch (error) {
+      if (mounted) setState(() => _error = 'Could not save preset: $error');
+    }
+  }
+
+  Future<void> _deletePreset() async {
+    final id = _selectedPresetId;
+    if (id == null) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete preset?'),
+        content: const Text('Delete the selected saved preset? This does not affect your library or downloads.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.of(context).pop(true), child: const Text('Delete')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await ref.read(presetsProvider.notifier).delete(id);
+      if (!mounted) return;
+      setState(() => _selectedPresetId = null);
+    } on Object catch (error) {
+      if (mounted) setState(() => _error = 'Could not delete preset: $error');
+    }
+  }
+
+  Widget _field(
+    String key,
+    String label, {
+    String? hint,
+    TextInputType? keyboardType,
+  }) {
+    return TextFormField(
+      key: ValueKey('$key-$_version'),
+      initialValue: _value(key),
+      keyboardType: keyboardType,
+      decoration: InputDecoration(labelText: label, hintText: hint, isDense: true),
+      onChanged: (value) => _draft[key] = value.trim(),
+    );
+  }
+
+  Widget _dropdown(
+    String key,
+    String label,
+    List<Map<String, dynamic>> options, {
+    String valueKey = 'value',
+    String labelKey = 'label',
+    String emptyLabel = '',
+  }) {
+    final current = _value(key);
+    final seen = <String>{};
+    final items = <DropdownMenuItem<String>>[];
+    if (emptyLabel.isNotEmpty) {
+      seen.add('');
+      items.add(DropdownMenuItem(value: '', child: Text(emptyLabel)));
+    }
+    for (final option in options) {
+      final value = '${option[valueKey] ?? ''}';
+      if (!seen.add(value)) continue;
+      items.add(
+        DropdownMenuItem(
+          value: value,
+          child: Text('${option[labelKey] ?? option[valueKey] ?? ''}'),
+        ),
+      );
+    }
+    final values = items.map((item) => item.value).toSet();
+    final selected = values.contains(current) ? current : '';
+    if (!values.contains(selected) && emptyLabel.isEmpty) {
+      // Ensure the dropdown always has a valid value when options are empty.
+      items.insert(
+        0,
+        const DropdownMenuItem(value: '', child: Text('Any')),
+      );
+    }
+    return DropdownButtonFormField<String>(
+      key: ValueKey('$key-$_version-$selected'),
+      initialValue: selected,
+      isExpanded: true,
+      decoration: InputDecoration(labelText: label, isDense: true),
+      items: items,
+      onChanged: (next) {
+        if (next != null) _set(key, next);
+      },
+    );
+  }
+
+  Widget _card(String title, List<Widget> children) {
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              title,
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 12),
+            for (var i = 0; i < children.length; i++) ...[
+              if (i > 0) const SizedBox(height: 12),
+              children[i],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _presetsSection() {
+    final presetsAsync = ref.watch(presetsProvider);
+    final scheme = Theme.of(context).colorScheme;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: switch (presetsAsync) {
+          AsyncLoading() => const Text('Loading presets…'),
+          AsyncError(:final error) => Text('Could not load presets: $error'),
+          AsyncData(:final value) => () {
+            final ffnPresets = value.where((preset) => preset.source == 'ffn').toList();
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                DropdownButtonFormField<int?>(
+                  key: ValueKey(_selectedPresetId),
+                  initialValue: ffnPresets.any((p) => p.id == _selectedPresetId)
+                      ? _selectedPresetId
+                      : null,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'FFN preset', isDense: true),
+                  items: [
+                    const DropdownMenuItem<int?>(value: null, child: Text('No preset')),
+                    for (final preset in ffnPresets)
+                      DropdownMenuItem<int?>(value: preset.id, child: Text(preset.name)),
+                  ],
+                  onChanged: (id) {
+                    if (id == null) {
+                      setState(() => _selectedPresetId = null);
+                    } else {
+                      _loadPreset(id);
+                    }
+                  },
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: _savePreset,
+                      icon: const Icon(Icons.bookmark_add_outlined, size: 18),
+                      label: const Text('Save current'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _selectedPresetId == null ? null : _deletePreset,
+                      icon: Icon(Icons.delete_outline, size: 18, color: scheme.error),
+                      label: const Text('Delete selected'),
+                    ),
+                  ],
+                ),
+              ],
+            );
+          }(),
+        },
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final ratings = _options('ratings').isNotEmpty
+        ? _options('ratings')
+        : const [
+            {'id': 'K', 'name': 'K'},
+            {'id': 'K+', 'name': 'K+'},
+            {'id': 'T', 'name': 'T'},
+            {'id': 'M', 'name': 'M'},
+          ];
+    final statuses = _options('statuses').isNotEmpty
+        ? _options('statuses')
+        : const [
+            {'id': 'in_progress', 'name': 'In-Progress'},
+            {'id': 'complete', 'name': 'Complete'},
+          ];
+    final words = _options('word_filters');
+    final languages = _options('languages');
+    final sorts = _options('sort_columns').isNotEmpty
+        ? _options('sort_columns')
+        : const [
+            {'value': '', 'label': 'Relevance'},
+            {'value': 'dateupdate', 'label': 'Updated'},
+            {'value': 'datesubmit', 'label': 'Published'},
+          ];
+    final matches = _options('match').isNotEmpty
+        ? _options('match')
+        : const [
+            {'value': 'any', 'label': 'Any'},
+            {'value': 'title', 'label': 'Title'},
+            {'value': 'summary', 'label': 'Summary'},
+          ];
+    final genres = _options('genres');
+    final selectedGenres = _list('genres');
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 8, 6),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'FanFiction.Net filters',
+                  style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+                ),
+              ),
+              IconButton(
+                onPressed: () => Navigator.of(context).pop(),
+                icon: const Icon(Icons.close),
+              ),
+            ],
+          ),
+        ),
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: scheme.errorContainer,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(_error!, style: TextStyle(color: scheme.onErrorContainer)),
+            ),
+          ),
+        Expanded(
+          child: ListView(
+            key: ValueKey(_version),
+            padding: const EdgeInsets.fromLTRB(14, 4, 14, 16),
+            children: [
+              _presetsSection(),
+              _card('Search', [
+                _field('query', 'Keywords', hint: 'Title, summary, or keywords…'),
+                _dropdown('match', 'Match', matches, emptyLabel: ''),
+                _field('category_id', 'Category ID (optional)', hint: 'e.g. 224', keyboardType: TextInputType.number),
+                _field('category_path', 'Category URL path (optional)', hint: '/book/Harry-Potter/'),
+                const Text(
+                  'FanFiction.Net needs keywords or a category URL path (you can also paste a category URL in the search bar).',
+                  style: TextStyle(fontSize: 12),
+                ),
+              ]),
+              _card('Include', [
+                _dropdown('rating', 'Rating', ratings, valueKey: 'id', labelKey: 'name', emptyLabel: 'Any rating'),
+                _dropdown('status', 'Status', statuses, valueKey: 'id', labelKey: 'name', emptyLabel: 'Any status'),
+                _dropdown('language_id', 'Language', languages, valueKey: 'id', labelKey: 'name', emptyLabel: 'Any language'),
+                _dropdown('words', 'Length', words, valueKey: 'id', labelKey: 'name', emptyLabel: 'Any length'),
+                _dropdown('sort', 'Sort by', sorts),
+                _dropdown(
+                  'format_filter',
+                  'Crossovers',
+                  const [
+                    {'value': 'any', 'label': 'Include crossovers'},
+                    {'value': 'no_crossovers', 'label': 'Exclude crossovers'},
+                    {'value': 'crossovers', 'label': 'Only crossovers'},
+                  ],
+                  emptyLabel: '',
+                ),
+                if (genres.isNotEmpty) ...[
+                  Text('Genres (choose up to two)', style: theme.textTheme.labelLarge),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final genre in genres)
+                        FilterChip(
+                          label: Text('${genre['name'] ?? ''}'),
+                          selected: selectedGenres.contains('${genre['name']}'),
+                          onSelected: (selected) {
+                            final next = [...selectedGenres];
+                            final name = '${genre['name']}';
+                            if (selected) {
+                              if (next.length < 2 && !next.contains(name)) next.add(name);
+                            } else {
+                              next.remove(name);
+                            }
+                            _set('genres', next);
+                          },
+                          visualDensity: VisualDensity.compact,
+                        ),
+                    ],
+                  ),
+                ],
+                TextFormField(
+                  key: ValueKey('character_ids-$_version'),
+                  initialValue: _list('character_ids').join(', '),
+                  decoration: const InputDecoration(
+                    labelText: 'Character IDs (comma-separated, optional)',
+                    hintText: 'e.g. 1, 3',
+                    isDense: true,
+                  ),
+                  onChanged: (value) => _draft['character_ids'] = value
+                      .split(',')
+                      .map((item) => item.trim())
+                      .where((item) => item.isNotEmpty)
+                      .toList(),
+                ),
+              ]),
+            ],
+          ),
+        ),
+        Container(
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+          decoration: BoxDecoration(
+            color: scheme.surface,
+            border: Border(top: BorderSide(color: scheme.outlineVariant)),
+          ),
+          child: Row(
+            children: [
+              TextButton(onPressed: _reset, child: const Text('Reset')),
+              const Spacer(),
+              FilledButton(onPressed: _apply, child: const Text('Apply filters')),
             ],
           ),
         ),

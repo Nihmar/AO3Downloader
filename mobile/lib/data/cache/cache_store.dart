@@ -67,12 +67,19 @@ final class CacheStore {
     return null;
   }
 
-  Future<void> putLibraryWork(String serverUrl, int workId, Map<String, dynamic> payload) async {
+  Future<void> putLibraryWork(
+    String serverUrl,
+    int workId,
+    Map<String, dynamic> payload, {
+    String? source,
+  }) async {
+    final resolvedSource = _normSource(source ?? payload['source']);
     await _db
         .into(_db.libraryWorksCache)
         .insertOnConflictUpdate(
           LibraryWorksCacheCompanion(
             serverUrl: Value(serverUrl),
+            source: Value(resolvedSource),
             workId: Value(workId),
             payloadJson: Value(jsonEncode(payload)),
             updatedAt: Value(DateTime.now().toUtc()),
@@ -80,15 +87,33 @@ final class CacheStore {
         );
   }
 
-  Future<void> deleteLibraryWork(String serverUrl, int workId) async {
+  Future<void> deleteLibraryWork(
+    String serverUrl,
+    int workId, {
+    String source = 'ao3',
+  }) async {
     await (_db.delete(_db.libraryWorksCache)
-          ..where((table) => table.serverUrl.equals(serverUrl) & table.workId.equals(workId)))
+          ..where(
+            (table) =>
+                table.serverUrl.equals(serverUrl) &
+                table.source.equals(_normSource(source)) &
+                table.workId.equals(workId),
+          ))
         .go();
   }
 
-  Future<Map<String, dynamic>?> getLibraryWork(String serverUrl, int workId) async {
+  Future<Map<String, dynamic>?> getLibraryWork(
+    String serverUrl,
+    int workId, {
+    String source = 'ao3',
+  }) async {
     final row = await (_db.select(_db.libraryWorksCache)
-          ..where((table) => table.serverUrl.equals(serverUrl) & table.workId.equals(workId)))
+          ..where(
+            (table) =>
+                table.serverUrl.equals(serverUrl) &
+                table.source.equals(_normSource(source)) &
+                table.workId.equals(workId),
+          ))
         .getSingleOrNull();
     if (row == null) return null;
     try {
@@ -109,12 +134,14 @@ final class CacheStore {
     required String localPath,
     required int size,
     String version = '',
+    String source = 'ao3',
   }) async {
     await _db
         .into(_db.offlineFiles)
         .insertOnConflictUpdate(
           OfflineFilesCompanion(
             serverUrl: Value(serverUrl),
+            source: Value(_normSource(source)),
             workId: Value(workId),
             format: Value(format),
             localPath: Value(localPath),
@@ -125,11 +152,17 @@ final class CacheStore {
         );
   }
 
-  Future<OfflineFileRecord?> getOfflineFile(String serverUrl, int workId, String format) async {
+  Future<OfflineFileRecord?> getOfflineFile(
+    String serverUrl,
+    int workId,
+    String format, {
+    String source = 'ao3',
+  }) async {
     final row = await (_db.select(_db.offlineFiles)
           ..where(
             (table) =>
                 table.serverUrl.equals(serverUrl) &
+                table.source.equals(_normSource(source)) &
                 table.workId.equals(workId) &
                 table.format.equals(format),
           ))
@@ -137,6 +170,7 @@ final class CacheStore {
     if (row == null) return null;
     return OfflineFileRecord(
       serverUrl: row.serverUrl,
+      source: row.source,
       workId: row.workId,
       format: row.format,
       localPath: row.localPath,
@@ -146,14 +180,24 @@ final class CacheStore {
     );
   }
 
-  Future<List<OfflineFileRecord>> listOfflineFiles(String serverUrl, int workId) async {
+  Future<List<OfflineFileRecord>> listOfflineFiles(
+    String serverUrl,
+    int workId, {
+    String source = 'ao3',
+  }) async {
     final rows = await (_db.select(_db.offlineFiles)
-          ..where((table) => table.serverUrl.equals(serverUrl) & table.workId.equals(workId)))
+          ..where(
+            (table) =>
+                table.serverUrl.equals(serverUrl) &
+                table.source.equals(_normSource(source)) &
+                table.workId.equals(workId),
+          ))
         .get();
     return [
       for (final row in rows)
         OfflineFileRecord(
           serverUrl: row.serverUrl,
+          source: row.source,
           workId: row.workId,
           format: row.format,
           localPath: row.localPath,
@@ -164,17 +208,22 @@ final class CacheStore {
     ];
   }
 
-  Future<void> deleteOfflineFile(String serverUrl, int workId, String format) async {
+  Future<void> deleteOfflineFile(
+    String serverUrl,
+    int workId,
+    String format, {
+    String source = 'ao3',
+  }) async {
     await (_db.delete(_db.offlineFiles)
           ..where(
             (table) =>
                 table.serverUrl.equals(serverUrl) &
+                table.source.equals(_normSource(source)) &
                 table.workId.equals(workId) &
                 table.format.equals(format),
           ))
         .go();
   }
-
 
   Future<void> putPendingProgress({
     required String serverUrl,
@@ -182,12 +231,14 @@ final class CacheStore {
     required int chapterIndex,
     required double scrollPercent,
     required String? chapterTitle,
+    String source = 'ao3',
   }) async {
     await _db
         .into(_db.pendingProgress)
         .insertOnConflictUpdate(
           PendingProgressCompanion(
             serverUrl: Value(serverUrl),
+            source: Value(_normSource(source)),
             workId: Value(workId),
             chapterIndex: Value(chapterIndex),
             scrollPercent: Value(scrollPercent),
@@ -197,15 +248,22 @@ final class CacheStore {
         );
   }
 
-  Future<List<PendingProgressRecord>> listPendingProgress(String serverUrl) async {
-    final rows = await (_db.select(_db.pendingProgress)
-          ..where((table) => table.serverUrl.equals(serverUrl))
-          ..orderBy([(table) => OrderingTerm(expression: table.updatedAt)]))
-        .get();
+  Future<List<PendingProgressRecord>> listPendingProgress(
+    String serverUrl, {
+    String? source,
+  }) async {
+    final query = _db.select(_db.pendingProgress)
+      ..where((table) => table.serverUrl.equals(serverUrl))
+      ..orderBy([(table) => OrderingTerm(expression: table.updatedAt)]);
+    if (source != null) {
+      query.where((table) => table.source.equals(_normSource(source)));
+    }
+    final rows = await query.get();
     return [
       for (final row in rows)
         PendingProgressRecord(
           workId: row.workId,
+          source: row.source,
           chapterIndex: row.chapterIndex,
           scrollPercent: row.scrollPercent,
           chapterTitle: row.chapterTitle,
@@ -213,9 +271,18 @@ final class CacheStore {
     ];
   }
 
-  Future<void> deletePendingProgress(String serverUrl, int workId) async {
+  Future<void> deletePendingProgress(
+    String serverUrl,
+    int workId, {
+    String source = 'ao3',
+  }) async {
     await (_db.delete(_db.pendingProgress)
-          ..where((table) => table.serverUrl.equals(serverUrl) & table.workId.equals(workId)))
+          ..where(
+            (table) =>
+                table.serverUrl.equals(serverUrl) &
+                table.source.equals(_normSource(source)) &
+                table.workId.equals(workId),
+          ))
         .go();
   }
 
@@ -225,6 +292,7 @@ final class CacheStore {
       for (final row in rows)
         OfflineFileRecord(
           serverUrl: row.serverUrl,
+          source: row.source,
           workId: row.workId,
           format: row.format,
           localPath: row.localPath,
@@ -266,11 +334,13 @@ final class OfflineFileRecord {
     required this.localPath,
     required this.size,
     this.serverUrl = '',
+    this.source = 'ao3',
     this.version = '',
     required this.downloadedAt,
   });
 
   final String serverUrl;
+  final String source;
   final int workId;
   final String format;
   final String localPath;
@@ -285,9 +355,11 @@ final class PendingProgressRecord {
     required this.chapterIndex,
     required this.scrollPercent,
     required this.chapterTitle,
+    this.source = 'ao3',
   });
 
   final int workId;
+  final String source;
   final int chapterIndex;
   final double scrollPercent;
   final String? chapterTitle;
@@ -307,4 +379,10 @@ final class CacheSummary {
   final int offlineFiles;
 
   int get totalEntries => responseEntries + cachedWorks;
+}
+
+
+String _normSource(Object? value) {
+  final text = '${value ?? ''}'.trim().toLowerCase();
+  return text.isEmpty ? 'ao3' : text;
 }

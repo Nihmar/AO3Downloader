@@ -25,8 +25,14 @@ final class PresetsNotifier extends AsyncNotifier<List<Preset>> {
     );
   }
 
-  Future<Preset> create(String name, SearchFilters filters) async {
-    final preset = await ref.read(searchRepositoryProvider).createPreset(name, filters);
+  Future<Preset> create(
+    String name,
+    SearchFilters filters, {
+    String source = 'ao3',
+  }) async {
+    final preset = await ref
+        .read(searchRepositoryProvider)
+        .createPreset(name, filters, source: source);
     final current = [...(state.value ?? <Preset>[]), preset]
       ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     state = AsyncData(current);

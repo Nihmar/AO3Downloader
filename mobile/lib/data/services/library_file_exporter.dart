@@ -56,7 +56,8 @@ class LibraryFileExporter {
     final format = file.format.trim().toLowerCase();
     final rawBase = p.posix.basenameWithoutExtension(file.relativePath).trim();
     final base = rawBase.isEmpty ? work.title : rawBase;
-    var cleaned = '$base (${work.id})'
+    final prefix = work.isFfn ? 'FFN - ' : '';
+    var cleaned = '$prefix$base (${work.id})'
         .replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1f]'), ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim()
@@ -78,8 +79,9 @@ class LibraryFileExporter {
     if (!FileCache.allowedFormats.contains(format)) {
       throw ArgumentError.value(file.format, 'format', 'Unsupported format');
     }
+    final source = work.source;
     final version = '${file.size}:${file.downloadedAt}';
-    final cached = await fileCache.existing(work.id, format);
+    final cached = await fileCache.existing(work.id, format, source: source);
     String? sourcePath;
     File? tempFile;
 
@@ -91,12 +93,15 @@ class LibraryFileExporter {
       tempFile = File(
         p.join(
           tempDir.path,
-          'export_${work.id}_${format}_${DateTime.now().microsecondsSinceEpoch}.part',
+          'export_${source}_${work.id}_${format}_${DateTime.now().microsecondsSinceEpoch}.part',
         ),
       );
       try {
+        final path = source == 'ao3'
+            ? '/api/library/works/${work.id}/files/$format'
+            : '/api/library/works/$source/${work.id}/files/$format';
         await client.downloadToFile(
-          '/api/library/works/${work.id}/files/$format',
+          path,
           tempFile.path,
           query: {'download': 1},
           onProgress: (received, total) {

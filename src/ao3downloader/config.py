@@ -31,6 +31,13 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
 RUNTIME_NUMERIC_BOUNDS: dict[str, tuple[type, float, float, str]] = {
     "min_interval": (float, 1.0, 300.0, "AO3 request spacing (seconds)"),
     "timeout": (float, 1.0, 600.0, "Request timeout (seconds)"),
@@ -40,8 +47,26 @@ RUNTIME_NUMERIC_BOUNDS: dict[str, tuple[type, float, float, str]] = {
     "bulk_limit": (int, 1, 100000, "Bulk default results"),
     "bulk_max": (int, 1, 100000, "Max works per download job"),
     "bulk_collect_max": (int, 1, 1000000, "Max results per bulk collect"),
+    "ffn_min_interval": (float, 1.0, 300.0, "FanFiction.Net request spacing (seconds)"),
+    "ffn_timeout": (float, 1.0, 600.0, "FanFiction.Net request timeout (seconds)"),
+    "ffn_retries": (int, 0, 10, "FanFiction.Net retries"),
+    "ffn_concurrency": (int, 1, 32, "Parallel FanFiction.Net works per job"),
+    "ffn_job_workers": (int, 1, 32, "Parallel FanFiction.Net background jobs"),
 }
 RUNTIME_FIELDS: list[str] = [*RUNTIME_NUMERIC_BOUNDS, "user_agent"]
+
+_RUNTIME_ALIASES = {
+    "source:ao3:min_interval": "min_interval",
+    "source:ao3:timeout": "timeout",
+    "source:ao3:retries": "retries",
+    "source:ao3:concurrency": "concurrency",
+    "source:ao3:job_workers": "job_workers",
+    "source:ffn:min_interval": "ffn_min_interval",
+    "source:ffn:timeout": "ffn_timeout",
+    "source:ffn:retries": "ffn_retries",
+    "source:ffn:concurrency": "ffn_concurrency",
+    "source:ffn:job_workers": "ffn_job_workers",
+}
 
 
 def runtime_settings_dict(settings: Settings) -> dict:
@@ -54,6 +79,7 @@ def merge_runtime_settings(settings: Settings, updates: dict | None) -> None:
         return
     candidate = runtime_settings_dict(settings)
     for field, raw in updates.items():
+        field = _RUNTIME_ALIASES.get(field, field)
         if field not in candidate or raw is None:
             continue
         if field == "user_agent":
@@ -113,6 +139,13 @@ class Settings:
     bulk_collect_max: int = 10000
     user_agent: str = DEFAULT_USER_AGENT
     ao3_base_url: str = "https://archiveofourown.org"
+    ffn_enabled: bool = False
+    ffn_base_url: str = "https://www.fanfiction.net"
+    ffn_min_interval: float = 5.0
+    ffn_timeout: float = 40.0
+    ffn_retries: int = 2
+    ffn_concurrency: int = 2
+    ffn_job_workers: int = 2
 
     @property
     def db_path(self) -> Path:
@@ -141,6 +174,13 @@ class Settings:
             bulk_collect_max=bulk_collect_max,
             user_agent=_env("AO3_USER_AGENT", DEFAULT_USER_AGENT),
             ao3_base_url=_env("AO3_BASE_URL", "https://archiveofourown.org").rstrip("/"),
+            ffn_enabled=_env_bool("FFN_ENABLED", False),
+            ffn_base_url=_env("FFN_BASE_URL", "https://www.fanfiction.net").rstrip("/"),
+            ffn_min_interval=max(1.0, _env_float("FFN_MIN_INTERVAL", 5.0)),
+            ffn_timeout=_env_float("FFN_TIMEOUT", 40.0),
+            ffn_retries=_env_int("FFN_RETRIES", 2),
+            ffn_concurrency=max(1, _env_int("FFN_CONCURRENCY", 2)),
+            ffn_job_workers=max(1, _env_int("FFN_JOB_WORKERS", 2)),
         )
 
     def ensure_dirs(self) -> None:

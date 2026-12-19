@@ -99,11 +99,14 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
       final job = next.jobs.where((item) => item.id == id).firstOrNull;
       if (job == null || job.kind == 'bulk') continue;
       final detail = _details[id];
+      final hasActiveItems =
+          detail?.items?.any((item) => item.status == 'running' || item.status == 'queued') ?? false;
       final needsDetail =
           detail == null ||
           detail.status != job.status ||
           (!job.isPending && detail.completed != job.completed) ||
-          detail.total != job.total;
+          detail.total != job.total ||
+          (job.isPending && hasActiveItems);
       if (needsDetail) unawaited(_loadDetail(id, silent: true));
     }
   }
@@ -472,9 +475,12 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
     final items = detail?.items;
     final isExpanded = _expanded.contains(job.id);
     final busy = _isBusyForJob(job.id) || fromCache;
-    final movableIndex = movableJobs.indexWhere((item) => item.id == job.id);
+    final jobMovable = movableJobs
+        .where((item) => item.source == job.source)
+        .toList(growable: false);
+    final movableIndex = jobMovable.indexWhere((item) => item.id == job.id);
     final canMoveUp = movableIndex > 0;
-    final canMoveDown = movableIndex >= 0 && movableIndex < movableJobs.length - 1;
+    final canMoveDown = movableIndex >= 0 && movableIndex < jobMovable.length - 1;
     final showItems = job.kind != 'bulk' && ((job.total > 0) || (items?.isNotEmpty ?? false));
     final barColor = switch (job.status) {
       'failed' => scheme.error,
@@ -509,6 +515,7 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
                             '$kindLabel${_jobSuffix(job)}',
                             style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
                           ),
+                          _SourceLabel(source: job.source),
                           _StatusBadge(status: job.status),
                           if (job.status == 'running' && job.pauseRequested && !job.cancelRequested)
                             const _StatusBadge(status: 'pausing', label: 'Pausing…'),
@@ -779,15 +786,30 @@ final class _JobItemRow extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  '$title${item.workId == null ? '' : ' #${item.workId}'}',
-                  style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 3,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      '$title${item.workId == null ? '' : ' #${item.workId}'}',
+                      style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                    ),
+                    _SourceLabel(source: item.source),
+                  ],
                 ),
                 const SizedBox(height: 2),
                 Text(
                   'Requested: ${item.formats.isEmpty ? '—' : item.formats.map((format) => format.toUpperCase()).join(', ')}',
                   style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                 ),
+                if (item.message != null && item.message!.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    item.message!,
+                    style: theme.textTheme.labelSmall?.copyWith(color: scheme.primary),
+                  ),
+                ],
                 if (item.filesCreated.isNotEmpty) ...[
                   const SizedBox(height: 4),
                   Wrap(
@@ -943,4 +965,30 @@ String _formatTime(String iso) {
   final hour = date.hour.toString().padLeft(2, '0');
   final minute = date.minute.toString().padLeft(2, '0');
   return '${months[date.month - 1]} ${date.day}, $hour:$minute';
+}
+
+
+final class _SourceLabel extends StatelessWidget {
+  const _SourceLabel({required this.source});
+
+  final String source;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final normalized = source.trim().toLowerCase();
+    final label = normalized == 'ffn'
+        ? 'FFN'
+        : normalized == 'local'
+            ? 'LOCAL'
+            : 'AO3';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(label, style: Theme.of(context).textTheme.labelSmall),
+    );
+  }
 }

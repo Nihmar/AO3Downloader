@@ -28,10 +28,27 @@ final class ReaderRepository {
   final FileCache _fileCache;
   final bool isolateHtml;
 
-  Future<Map<String, dynamic>> _fetchReaderJson(int workId) async {
-    final key = '${_client.baseUrl}|GET|/api/library/works/$workId/reader';
+  String _normSource(String? source) {
+    final normalized = (source ?? '').trim().toLowerCase();
+    return normalized.isEmpty ? 'ao3' : normalized;
+  }
+
+  String _workApi(String source, int workId, String suffix) {
+    final src = _normSource(source);
+    return src == 'ao3'
+        ? '/api/library/works/$workId$suffix'
+        : '/api/library/works/$src/$workId$suffix';
+  }
+
+  Future<Map<String, dynamic>> _fetchReaderJson(
+    int workId, {
+    String source = 'ao3',
+  }) async {
+    final src = _normSource(source);
+    final path = _workApi(src, workId, '/reader');
+    final key = '${_client.baseUrl}|GET|$path';
     try {
-      final json = await _client.getJson('/api/library/works/$workId/reader');
+      final json = await _client.getJson(path);
       await _cache.putResponse(key, json);
       return json;
     } on ApiException catch (error) {
@@ -42,8 +59,9 @@ final class ReaderRepository {
     }
   }
 
-  Future<ReaderBook> fetchHtmlBook(int workId) async {
-    final json = await _fetchReaderJson(workId);
+  Future<ReaderBook> fetchHtmlBook(int workId, {String source = 'ao3'}) async {
+    final src = _normSource(source);
+    final json = await _fetchReaderJson(workId, source: src);
     final rawChapters = json['chapters'];
     final rawChapterList = <Map<String, String>>[];
     if (rawChapters is List) {
@@ -59,6 +77,7 @@ final class ReaderRepository {
     final baseUrl = _client.baseUrl;
     Map<String, dynamic> convert() => _convertHtmlPayload(
       workId: workId,
+      source: src,
       baseUrl: baseUrl,
       introHtml: introRaw,
       chapters: rawChapterList,
@@ -104,13 +123,18 @@ final class ReaderRepository {
     );
   }
 
-  Future<String> ensureReaderImage(int workId, String src) {
-    return _fileCache.readerImage(workId, src);
+  Future<String> ensureReaderImage(
+    int workId,
+    String src, {
+    String source = 'ao3',
+  }) {
+    return _fileCache.readerImage(workId, src, source: source);
   }
 
   /// Caches the HTML reader payload and its referenced images for offline use.
-  Future<void> prefetchHtmlBook(int workId) async {
-    final book = await fetchHtmlBook(workId);
+  Future<void> prefetchHtmlBook(int workId, {String source = 'ao3'}) async {
+    final sourceId = _normSource(source);
+    final book = await fetchHtmlBook(workId, source: sourceId);
     final pattern = RegExp(r'!\[[^\]]*\]\(<([^>]+)>\)');
     final sources = <String>{};
     for (final chapter in book.chapters) {
@@ -122,18 +146,22 @@ final class ReaderRepository {
       }
       if (sources.length >= 40) break;
     }
-    for (final src in sources) {
+    for (final imageSrc in sources) {
       try {
-        await _fileCache.readerImage(workId, src);
+        await _fileCache.readerImage(workId, imageSrc, source: sourceId);
       } on Object {
         // Images are best-effort for offline reading.
       }
     }
   }
 
-  Future<String?> _remoteFileVersion(int workId, String format) async {
+  Future<String?> _remoteFileVersion(
+    int workId,
+    String format, {
+    String source = 'ao3',
+  }) async {
     try {
-      final json = await _client.getJson('/api/library/works/$workId');
+      final json = await _client.getJson(_workApi(source, workId, ''));
       final files = json['files'];
       if (files is! List) return null;
       for (final item in files.whereType<Map>()) {
@@ -149,12 +177,15 @@ final class ReaderRepository {
 
   Future<String> ensureEpubFile(
     int workId, {
+    String source = 'ao3',
     void Function(double?)? onProgress,
   }) async {
-    final version = await _remoteFileVersion(workId, 'epub');
+    final src = _normSource(source);
+    final version = await _remoteFileVersion(workId, 'epub', source: src);
     final record = await _fileCache.download(
       workId,
       'epub',
+      source: src,
       version: version,
       onProgress: (received, total) => onProgress?.call(total > 0 ? received / total : null),
     );
@@ -163,26 +194,31 @@ final class ReaderRepository {
 
   Future<ReaderBook> openEpubBook(
     int workId, {
+    String source = 'ao3',
     void Function(double?)? onProgress,
   }) async {
-    final path = await ensureEpubFile(workId, onProgress: onProgress);
-    final cacheDir = await _epubCacheDir();
+    final src = _normSource(source);
+    final path = await ensureEpubFile(workId, source: src, onProgress: onProgress);
+    final cacheDir = await _epubCacheDir(src);
     return epub_reader.openEpubBook(workId: workId, path: path, cacheDir: cacheDir);
   }
 
-  Future<String> _epubCacheDir() async {
+  Future<String> _epubCacheDir(String source) async {
     final cache = await getApplicationCacheDirectory();
-    return p.join(cache.path, 'epub');
+    return p.join(cache.path, source == 'ao3' ? 'epub' : 'epub_$source');
   }
 
   Future<String> ensurePdfFile(
     int workId, {
+    String source = 'ao3',
     void Function(double?)? onProgress,
   }) async {
-    final version = await _remoteFileVersion(workId, 'pdf');
+    final src = _normSource(source);
+    final version = await _remoteFileVersion(workId, 'pdf', source: src);
     final record = await _fileCache.download(
       workId,
       'pdf',
+      source: src,
       version: version,
       onProgress: (received, total) => onProgress?.call(total > 0 ? received / total : null),
     );
@@ -194,19 +230,22 @@ final class ReaderRepository {
     required int chapterIndex,
     required double scrollPercent,
     String? chapterTitle,
+    String source = 'ao3',
   }) async {
+    final src = _normSource(source);
     final payload = <String, dynamic>{
       'chapter_index': chapterIndex,
       'scroll_percent': scrollPercent,
       'chapter_title': chapterTitle,
     };
     try {
-      await _client.postJson('/api/library/works/$workId/progress', body: payload);
-      await _cache.deletePendingProgress(_client.baseUrl, workId);
+      await _client.postJson(_workApi(src, workId, '/progress'), body: payload);
+      await _cache.deletePendingProgress(_client.baseUrl, workId, source: src);
     } on ApiException catch (error) {
       if (!error.isNetworkError) return;
       await _cache.putPendingProgress(
         serverUrl: _client.baseUrl,
+        source: src,
         workId: workId,
         chapterIndex: chapterIndex,
         scrollPercent: scrollPercent,
@@ -220,14 +259,18 @@ final class ReaderRepository {
     for (final record in pending) {
       try {
         await _client.postJson(
-          '/api/library/works/${record.workId}/progress',
+          _workApi(record.source, record.workId, '/progress'),
           body: {
             'chapter_index': record.chapterIndex,
             'scroll_percent': record.scrollPercent,
             'chapter_title': record.chapterTitle,
           },
         );
-        await _cache.deletePendingProgress(_client.baseUrl, record.workId);
+        await _cache.deletePendingProgress(
+          _client.baseUrl,
+          record.workId,
+          source: record.source,
+        );
       } on ApiException {
         return;
       }
@@ -239,26 +282,29 @@ String? _htmlLink(String href) => href.trim().isEmpty ? null : href.trim();
 
 String _embedMarkdownImage(String target, String alt) => '![$alt](<$target>)';
 
-String? _htmlPictureProxy(String src, int workId, String baseUrl) {
+String? _htmlPictureProxy(String src, int workId, String baseUrl, String source) {
   final trimmed = src.trim();
   if (trimmed.isEmpty) return null;
   if (trimmed.startsWith('data:image/')) return trimmed;
   final uri = Uri.tryParse(trimmed);
   if (uri != null && (uri.scheme == 'http' || uri.scheme == 'https')) {
-    return '$baseUrl/api/library/works/$workId/reader/image'
-        '?src=${Uri.encodeQueryComponent(trimmed)}';
+    final prefix = source == 'ao3'
+        ? '$baseUrl/api/library/works/$workId/reader/image'
+        : '$baseUrl/api/library/works/$source/$workId/reader/image';
+    return '$prefix?src=${Uri.encodeQueryComponent(trimmed)}';
   }
   return trimmed;
 }
 
 Map<String, dynamic> _convertHtmlPayload({
   required int workId,
+  required String source,
   required String baseUrl,
   required String introHtml,
   required List<Map<String, String>> chapters,
 }) {
   final markdown = HtmlMarkdown(
-    picture: (src) => _htmlPictureProxy(src, workId, baseUrl),
+    picture: (src) => _htmlPictureProxy(src, workId, baseUrl, source),
     link: _htmlLink,
     embed: _embedMarkdownImage,
   );

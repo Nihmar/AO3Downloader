@@ -119,12 +119,17 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     set('bulk_max', '${runtime.bulkMax}');
     set('bulk_collect_max', '${runtime.bulkCollectMax}');
     set('user_agent', runtime.userAgent);
+    set('ffn_min_interval', '${runtime.ffnMinInterval}');
+    set('ffn_timeout', '${runtime.ffnTimeout}');
+    set('ffn_retries', '${runtime.ffnRetries}');
+    set('ffn_concurrency', '${runtime.ffnConcurrency}');
+    set('ffn_job_workers', '${runtime.ffnJobWorkers}');
   }
 
   Future<void> _saveRuntime() async {
     if (_runtimeBusy) return;
     final updates = <String, dynamic>{};
-    for (final key in const ['min_interval', 'timeout']) {
+    for (final key in const ['min_interval', 'timeout', 'ffn_min_interval', 'ffn_timeout']) {
       final value = double.tryParse(_runtimeControllers[key]!.text.trim());
       if (value == null) {
         _showMessage('${key.replaceAll('_', ' ')} must be a number.');
@@ -139,6 +144,9 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       'bulk_limit',
       'bulk_max',
       'bulk_collect_max',
+      'ffn_retries',
+      'ffn_concurrency',
+      'ffn_job_workers',
     ]) {
       final value = int.tryParse(_runtimeControllers[key]!.text.trim());
       if (value == null) {
@@ -325,7 +333,7 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final runtime = _runtime;
     return _SectionCard(
       icon: Icons.tune_outlined,
-      title: 'Download & server runtime',
+      title: 'Download & source runtime',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -391,15 +399,53 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 _runtimeField('bulk_collect_max', 'Collect max', keyboardType: TextInputType.number),
               ],
             ),
+            const SizedBox(height: 14),
+            Text('FanFiction.Net', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                _runtimeField('ffn_min_interval', 'FFN spacing (s)', keyboardType: const TextInputType.numberWithOptions(decimal: true)),
+                const SizedBox(width: 8),
+                _runtimeField('ffn_timeout', 'FFN timeout (s)', keyboardType: const TextInputType.numberWithOptions(decimal: true)),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                for (final preset in const [
+                  ('5', 'FFN 5s recommended'),
+                  ('2', 'FFN 2s balanced'),
+                  ('1', 'FFN 1s fast'),
+                ])
+                  ActionChip(
+                    label: Text(preset.$2),
+                    onPressed: _runtimeBusy
+                        ? null
+                        : () => setState(() => _runtimeControllers['ffn_min_interval']!.text = preset.$1),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                _runtimeField('ffn_retries', 'FFN retries', keyboardType: TextInputType.number),
+                const SizedBox(width: 8),
+                _runtimeField('ffn_concurrency', 'FFN works/job', keyboardType: TextInputType.number),
+                const SizedBox(width: 8),
+                _runtimeField('ffn_job_workers', 'FFN workers', keyboardType: TextInputType.number),
+              ],
+            ),
             const SizedBox(height: 8),
             TextField(
               controller: _runtimeControllers['user_agent'],
               enabled: !_runtimeBusy,
-              decoration: const InputDecoration(labelText: 'User-Agent', isDense: true),
+              decoration: const InputDecoration(labelText: 'User-Agent (shared by both sources)', isDense: true),
             ),
             const SizedBox(height: 8),
             Text(
-              'Applied immediately to server requests and jobs. Listen address, port, and data directory remain environment-only.',
+              'Applied immediately to server requests and jobs. Each source has its own limiter and worker pool. Listen address, port, data directory, and FFN_ENABLED remain environment-only.',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
             ),
             const SizedBox(height: 10),
@@ -605,9 +651,14 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   children: [
                     for (final format in value.formats)
                       _TinyChip(label: format.toUpperCase()),
-                    _TinyChip(label: '${value.jobWorkers} workers'),
-                    _TinyChip(label: 'concurrency ${value.concurrency}'),
+                    _TinyChip(label: 'AO3 ${value.jobWorkers} workers · c${value.concurrency}'),
                     _TinyChip(label: 'bulk ${value.bulkLimit} / ${value.bulkMax}'),
+                    if (value.sourceById('ffn') != null)
+                      _TinyChip(
+                        label: value.ffnEnabled
+                            ? "FFN ${value.sourceById('ffn')!.jobWorkers} workers · c${value.sourceById('ffn')!.concurrency}"
+                            : 'FFN disabled',
+                      ),
                   ],
                 ),
               ],

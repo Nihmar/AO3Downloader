@@ -46,6 +46,75 @@ final class LanguageOption {
   final String name;
 }
 
+final class SourceMeta {
+  const SourceMeta({
+    required this.id,
+    required this.name,
+    required this.enabled,
+    required this.formats,
+    required this.capabilities,
+    required this.minInterval,
+    required this.timeout,
+    required this.retries,
+    required this.concurrency,
+    required this.jobWorkers,
+    required this.bulkLimit,
+    required this.bulkMax,
+    required this.bulkCollectMax,
+    required this.filterOptions,
+  });
+
+  factory SourceMeta.fromJson(Object? raw) {
+    final map = raw is Map ? raw.map((key, value) => MapEntry('$key', value)) : const <String, dynamic>{};
+    final capsRaw = map['capabilities'];
+    final caps = capsRaw is Map
+        ? capsRaw.map((key, value) => MapEntry('$key', value))
+        : const <String, dynamic>{};
+    final optionsRaw = map['filter_options'];
+    return SourceMeta(
+      id: '${map['id'] ?? 'ao3'}',
+      name: '${map['name'] ?? map['id'] ?? 'Archive of Our Own'}',
+      enabled: map['enabled'] != false,
+      formats: _stringList(map['formats']),
+      capabilities: caps,
+      minInterval: _asDouble(map['min_interval']),
+      timeout: _asDouble(map['timeout']),
+      retries: _asInt(map['retries']),
+      concurrency: _asInt(map['concurrency']),
+      jobWorkers: _asInt(map['job_workers']),
+      bulkLimit: _asInt(map['bulk_limit']),
+      bulkMax: _asInt(map['bulk_max']),
+      bulkCollectMax: _asInt(map['bulk_collect_max']),
+      filterOptions: optionsRaw is Map
+          ? optionsRaw.map((key, value) => MapEntry('$key', value))
+          : const <String, dynamic>{},
+    );
+  }
+
+  final String id;
+  final String name;
+  final bool enabled;
+  final List<String> formats;
+  final Map<String, dynamic> capabilities;
+  final double minInterval;
+  final double timeout;
+  final int retries;
+  final int concurrency;
+  final int jobWorkers;
+  final int bulkLimit;
+  final int bulkMax;
+  final int bulkCollectMax;
+  final Map<String, dynamic> filterOptions;
+
+  bool capability(String key) => capabilities[key] == true;
+  bool get supportsSearch => capability('search');
+  bool get supportsBulk => capability('bulk');
+  bool get supportsAutocomplete => capability('autocomplete');
+  bool get supportsAuth => capability('auth');
+  bool get isFfn => id == 'ffn';
+  bool get isAo3 => id == 'ao3';
+}
+
 final class ServerMeta {
   const ServerMeta({
     required this.raw,
@@ -71,6 +140,7 @@ final class ServerMeta {
     required this.languages,
     required this.sortColumns,
     required this.sortDirections,
+    this.sources = const <SourceMeta>[],
     this.fromCache = false,
   });
 
@@ -106,6 +176,7 @@ final class ServerMeta {
       languages: listOf('languages', LanguageOption.fromJson),
       sortColumns: listOf('sort_columns', ValueLabelOption.fromJson),
       sortDirections: listOf('sort_directions', ValueLabelOption.fromJson),
+      sources: listOf('sources', SourceMeta.fromJson),
       fromCache: fromCache,
     );
   }
@@ -133,7 +204,55 @@ final class ServerMeta {
   final List<LanguageOption> languages;
   final List<ValueLabelOption> sortColumns;
   final List<ValueLabelOption> sortDirections;
+  final List<SourceMeta> sources;
   final bool fromCache;
+
+  SourceMeta? sourceById(String id) {
+    final normalized = id.trim().toLowerCase();
+    for (final source in sources) {
+      if (source.id.toLowerCase() == normalized) return source;
+    }
+    if (normalized == 'ao3') {
+      // Backward compatibility with servers that only exposed AO3 fields.
+      return SourceMeta(
+        id: 'ao3',
+        name: 'Archive of Our Own',
+        enabled: true,
+        formats: formats.isNotEmpty ? formats : const ['html', 'epub', 'pdf', 'mobi', 'azw3'],
+        capabilities: const {
+          'search': true,
+          'bulk': true,
+          'autocomplete': true,
+          'auth': true,
+        },
+        minInterval: minInterval,
+        timeout: timeout,
+        retries: retries,
+        concurrency: concurrency,
+        jobWorkers: jobWorkers,
+        bulkLimit: bulkLimit,
+        bulkMax: bulkMax,
+        bulkCollectMax: bulkCollectMax,
+        filterOptions: raw,
+      );
+    }
+    return null;
+  }
+
+  List<SourceMeta> get availableSources {
+    if (sources.isNotEmpty) return sources;
+    final fallback = sourceById('ao3');
+    return fallback == null ? const <SourceMeta>[] : [fallback];
+  }
+
+  List<SourceMeta> get enabledSources {
+    final enabled = availableSources.where((source) => source.enabled).toList(growable: false);
+    return enabled.isEmpty ? availableSources : enabled;
+  }
+
+  bool get ffnEnabled => sourceById('ffn')?.enabled == true;
+
+  String sourceName(String id) => sourceById(id)?.name ?? (id == 'ffn' ? 'FanFiction.Net' : 'Archive of Our Own');
 
   ServerMeta asCached() => ServerMeta(
     raw: raw,
@@ -159,6 +278,7 @@ final class ServerMeta {
     languages: languages,
     sortColumns: sortColumns,
     sortDirections: sortDirections,
+    sources: sources,
     fromCache: true,
   );
 }

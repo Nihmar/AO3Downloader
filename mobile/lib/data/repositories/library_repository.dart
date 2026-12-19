@@ -25,17 +25,34 @@ final class LibraryRepository {
     return '$_baseUrl|$method|$path$suffix';
   }
 
+  String _normSource(String? source) {
+    final normalized = (source ?? '').trim().toLowerCase();
+    return normalized.isEmpty ? 'ao3' : normalized;
+  }
+
+  String _workApi(String source, int workId, [String suffix = '']) {
+    final src = _normSource(source);
+    return src == 'ao3'
+        ? '/api/library/works/$workId$suffix'
+        : '/api/library/works/$src/$workId$suffix';
+  }
+
   Future<LibrarySearchResponse> search(
     SearchFilters filters, {
+    String? source,
     int? page,
     int perPage = 20,
     CancelToken? cancelToken,
   }) async {
     final requestedPage = page ?? filters.page;
+    final resolvedFilters = source == null
+        ? filters.withPage(requestedPage)
+        : filters.withSource(source).withPage(requestedPage);
     final body = {
-      'filters': filters.withPage(requestedPage).toJson(),
+      'filters': resolvedFilters.toJson(),
       'page': requestedPage,
       'per_page': perPage,
+      if (source != null) 'source': _normSource(source),
     };
     final key = _cacheKey('POST', '/api/library/search', body);
     try {
@@ -65,15 +82,24 @@ final class LibraryRepository {
       final map = item.map((key, value) => MapEntry('$key', value));
       final workId = map['id'];
       if (workId is int) {
-        await _cache.putLibraryWork(_baseUrl, workId, map);
+        final source = _normSource('${map['source'] ?? 'ao3'}');
+        await _cache.putLibraryWork(_baseUrl, workId, map, source: source);
       }
     }
   }
 
-  Future<LibraryFacets> facets() async {
-    final key = _cacheKey('GET', '/api/library/facets');
+  Future<LibraryFacets> facets({String? source}) async {
+    final resolved = source == null ? null : _normSource(source);
+    final key = _cacheKey(
+      'GET',
+      '/api/library/facets',
+      resolved == null ? null : {'source': resolved},
+    );
     try {
-      final json = await _client.getJson('/api/library/facets');
+      final json = await _client.getJson(
+        '/api/library/facets',
+        query: resolved == null ? null : {'source': resolved},
+      );
       await _cache.putResponse(key, json);
       return LibraryFacets.fromJson(json);
     } on ApiException catch (error) {
@@ -85,63 +111,97 @@ final class LibraryRepository {
     }
   }
 
-  Future<LibraryWork> getWork(int workId) async {
+  Future<LibraryWork> getWork(int workId, {String source = 'ao3'}) async {
+    final src = _normSource(source);
     try {
-      final json = await _client.getJson('/api/library/works/$workId');
-      await _cache.putLibraryWork(_baseUrl, workId, json);
+      final json = await _client.getJson(_workApi(src, workId));
+      await _cache.putLibraryWork(_baseUrl, workId, json, source: src);
       return LibraryWork.fromJson(json);
     } on ApiException catch (error) {
       if (error.isNetworkError) {
-        final cached = await _cache.getLibraryWork(_baseUrl, workId);
+        final cached = await _cache.getLibraryWork(_baseUrl, workId, source: src);
         if (cached != null) return LibraryWork.fromJson(cached);
       }
       rethrow;
     }
   }
 
-  Future<void> _invalidateLibraryCache({int? deletedWorkId}) async {
+  Future<void> _invalidateLibraryCache({String? deletedSource, int? deletedWorkId}) async {
     await _cache.deleteResponsePrefix('$_baseUrl|POST|/api/library/search');
     await _cache.deleteResponsePrefix('$_baseUrl|GET|/api/library/facets');
     if (deletedWorkId != null) {
-      await _cache.deleteLibraryWork(_baseUrl, deletedWorkId);
+      await _cache.deleteLibraryWork(
+        _baseUrl,
+        deletedWorkId,
+        source: _normSource(deletedSource),
+      );
     }
   }
 
-  Future<SubmittedJob> updateWorks(List<int> workIds, {bool force = false}) async {
+  Future<SubmittedJob> updateWorks(
+    List<int> workIds, {
+    bool force = false,
+    String source = 'ao3',
+  }) async {
     final json = await _client.postJson(
       '/api/library/update',
-      body: {'work_ids': workIds, 'force': force},
+      body: {'source': _normSource(source), 'work_ids': workIds, 'force': force},
     );
     await _invalidateLibraryCache();
     return SubmittedJob.fromJson(json);
   }
 
-  Future<void> deleteWork(int workId) async {
-    await _client.deleteJson('/api/library/works/$workId');
-    await _invalidateLibraryCache(deletedWorkId: workId);
+  Future<SubmittedJob> updateItems(
+    List<Map<String, Object?>> items, {
+    bool force = false,
+  }) async {
+    final json = await _client.postJson(
+      '/api/library/update',
+      body: {'items': items, 'force': force},
+    );
+    await _invalidateLibraryCache();
+    return SubmittedJob.fromJson(json);
   }
 
-  Future<void> deleteFile(int workId, String format) async {
-    await _client.deleteJson('/api/library/works/$workId/files/$format');
+  Future<void> deleteWork(int workId, {String source = 'ao3'}) async {
+    final src = _normSource(source);
+    await _client.deleteJson(_workApi(src, workId));
+    await _invalidateLibraryCache(deletedWorkId: workId, deletedSource: src);
+  }
+
+  Future<void> deleteFile(int workId, String format, {String source = 'ao3'}) async {
+    final src = _normSource(source);
+    await _client.deleteJson(_workApi(src, workId, '/files/$format'));
     await _invalidateLibraryCache();
   }
 
-  Future<LibraryWork> convertSingle(int workId) async {
-    final json = await _client.postJson('/api/library/works/$workId/convert-epub');
+  Future<LibraryWork> convertSingle(int workId, {String source = 'ao3'}) async {
+    final src = _normSource(source);
+    final json = await _client.postJson(_workApi(src, workId, '/convert-epub'));
     final rawWork = json['work'];
     final workMap = rawWork is Map
         ? rawWork.map((key, value) => MapEntry('$key', value))
         : <String, dynamic>{};
     final work = LibraryWork.fromJson(workMap);
-    await _cache.putLibraryWork(_baseUrl, work.id, workMap);
+    await _cache.putLibraryWork(_baseUrl, work.id, workMap, source: work.source);
     await _invalidateLibraryCache();
     return work;
   }
 
-  Future<SubmittedJob> convertBulk({List<int>? workIds, bool all = false}) async {
+  Future<SubmittedJob> convertBulk({
+    List<int>? workIds,
+    bool all = false,
+    String? source,
+    List<Map<String, Object?>>? items,
+  }) async {
     final json = await _client.postJson(
       '/api/library/convert-epub',
-      body: {'work_ids': workIds, 'all': all},
+      body: {
+        if (items != null && items.isNotEmpty) 'items': items,
+        if (items == null || items.isEmpty) 'work_ids': workIds,
+        if (source != null && (items == null || items.isEmpty)) 'source': _normSource(source),
+        'all': all,
+      },
     );
     await _invalidateLibraryCache();
     return SubmittedJob.fromJson(json);

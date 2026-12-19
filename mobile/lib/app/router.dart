@@ -24,6 +24,18 @@ final routerProvider = Provider<GoRouter>((ref) {
           final workId = int.tryParse(state.pathParameters['workId'] ?? '') ?? 0;
           return ReaderScreen(
             workId: workId,
+            source: state.uri.queryParameters['source'] ?? 'ao3',
+            initialFormat: state.uri.queryParameters['format'] ?? 'html',
+          );
+        },
+      ),
+      GoRoute(
+        path: '/read/:source/:workId',
+        builder: (context, state) {
+          final workId = int.tryParse(state.pathParameters['workId'] ?? '') ?? 0;
+          return ReaderScreen(
+            workId: workId,
+            source: state.pathParameters['source'] ?? 'ao3',
             initialFormat: state.uri.queryParameters['format'] ?? 'html',
           );
         },

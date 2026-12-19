@@ -289,6 +289,16 @@ class $LibraryWorksCacheTable extends LibraryWorksCache
     type: DriftSqlType.string,
     requiredDuringInsert: true,
   );
+  static const VerificationMeta _sourceMeta = const VerificationMeta('source');
+  @override
+  late final GeneratedColumn<String> source = GeneratedColumn<String>(
+    'source',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('ao3'),
+  );
   static const VerificationMeta _workIdMeta = const VerificationMeta('workId');
   @override
   late final GeneratedColumn<int> workId = GeneratedColumn<int>(
@@ -323,6 +333,7 @@ class $LibraryWorksCacheTable extends LibraryWorksCache
   @override
   List<GeneratedColumn> get $columns => [
     serverUrl,
+    source,
     workId,
     payloadJson,
     updatedAt,
@@ -346,6 +357,12 @@ class $LibraryWorksCacheTable extends LibraryWorksCache
       );
     } else if (isInserting) {
       context.missing(_serverUrlMeta);
+    }
+    if (data.containsKey('source')) {
+      context.handle(
+        _sourceMeta,
+        source.isAcceptableOrUnknown(data['source']!, _sourceMeta),
+      );
     }
     if (data.containsKey('work_id')) {
       context.handle(
@@ -378,7 +395,7 @@ class $LibraryWorksCacheTable extends LibraryWorksCache
   }
 
   @override
-  Set<GeneratedColumn> get $primaryKey => {serverUrl, workId};
+  Set<GeneratedColumn> get $primaryKey => {serverUrl, source, workId};
   @override
   LibraryWorksCacheData map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
@@ -386,6 +403,10 @@ class $LibraryWorksCacheTable extends LibraryWorksCache
       serverUrl: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}server_url'],
+      )!,
+      source: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}source'],
       )!,
       workId: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
@@ -411,11 +432,13 @@ class $LibraryWorksCacheTable extends LibraryWorksCache
 class LibraryWorksCacheData extends DataClass
     implements Insertable<LibraryWorksCacheData> {
   final String serverUrl;
+  final String source;
   final int workId;
   final String payloadJson;
   final DateTime updatedAt;
   const LibraryWorksCacheData({
     required this.serverUrl,
+    required this.source,
     required this.workId,
     required this.payloadJson,
     required this.updatedAt,
@@ -424,6 +447,7 @@ class LibraryWorksCacheData extends DataClass
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
     map['server_url'] = Variable<String>(serverUrl);
+    map['source'] = Variable<String>(source);
     map['work_id'] = Variable<int>(workId);
     map['payload_json'] = Variable<String>(payloadJson);
     map['updated_at'] = Variable<DateTime>(updatedAt);
@@ -433,6 +457,7 @@ class LibraryWorksCacheData extends DataClass
   LibraryWorksCacheCompanion toCompanion(bool nullToAbsent) {
     return LibraryWorksCacheCompanion(
       serverUrl: Value(serverUrl),
+      source: Value(source),
       workId: Value(workId),
       payloadJson: Value(payloadJson),
       updatedAt: Value(updatedAt),
@@ -446,6 +471,7 @@ class LibraryWorksCacheData extends DataClass
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return LibraryWorksCacheData(
       serverUrl: serializer.fromJson<String>(json['serverUrl']),
+      source: serializer.fromJson<String>(json['source']),
       workId: serializer.fromJson<int>(json['workId']),
       payloadJson: serializer.fromJson<String>(json['payloadJson']),
       updatedAt: serializer.fromJson<DateTime>(json['updatedAt']),
@@ -456,6 +482,7 @@ class LibraryWorksCacheData extends DataClass
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
       'serverUrl': serializer.toJson<String>(serverUrl),
+      'source': serializer.toJson<String>(source),
       'workId': serializer.toJson<int>(workId),
       'payloadJson': serializer.toJson<String>(payloadJson),
       'updatedAt': serializer.toJson<DateTime>(updatedAt),
@@ -464,11 +491,13 @@ class LibraryWorksCacheData extends DataClass
 
   LibraryWorksCacheData copyWith({
     String? serverUrl,
+    String? source,
     int? workId,
     String? payloadJson,
     DateTime? updatedAt,
   }) => LibraryWorksCacheData(
     serverUrl: serverUrl ?? this.serverUrl,
+    source: source ?? this.source,
     workId: workId ?? this.workId,
     payloadJson: payloadJson ?? this.payloadJson,
     updatedAt: updatedAt ?? this.updatedAt,
@@ -476,6 +505,7 @@ class LibraryWorksCacheData extends DataClass
   LibraryWorksCacheData copyWithCompanion(LibraryWorksCacheCompanion data) {
     return LibraryWorksCacheData(
       serverUrl: data.serverUrl.present ? data.serverUrl.value : this.serverUrl,
+      source: data.source.present ? data.source.value : this.source,
       workId: data.workId.present ? data.workId.value : this.workId,
       payloadJson: data.payloadJson.present
           ? data.payloadJson.value
@@ -488,6 +518,7 @@ class LibraryWorksCacheData extends DataClass
   String toString() {
     return (StringBuffer('LibraryWorksCacheData(')
           ..write('serverUrl: $serverUrl, ')
+          ..write('source: $source, ')
           ..write('workId: $workId, ')
           ..write('payloadJson: $payloadJson, ')
           ..write('updatedAt: $updatedAt')
@@ -496,12 +527,14 @@ class LibraryWorksCacheData extends DataClass
   }
 
   @override
-  int get hashCode => Object.hash(serverUrl, workId, payloadJson, updatedAt);
+  int get hashCode =>
+      Object.hash(serverUrl, source, workId, payloadJson, updatedAt);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       (other is LibraryWorksCacheData &&
           other.serverUrl == this.serverUrl &&
+          other.source == this.source &&
           other.workId == this.workId &&
           other.payloadJson == this.payloadJson &&
           other.updatedAt == this.updatedAt);
@@ -510,12 +543,14 @@ class LibraryWorksCacheData extends DataClass
 class LibraryWorksCacheCompanion
     extends UpdateCompanion<LibraryWorksCacheData> {
   final Value<String> serverUrl;
+  final Value<String> source;
   final Value<int> workId;
   final Value<String> payloadJson;
   final Value<DateTime> updatedAt;
   final Value<int> rowid;
   const LibraryWorksCacheCompanion({
     this.serverUrl = const Value.absent(),
+    this.source = const Value.absent(),
     this.workId = const Value.absent(),
     this.payloadJson = const Value.absent(),
     this.updatedAt = const Value.absent(),
@@ -523,6 +558,7 @@ class LibraryWorksCacheCompanion
   });
   LibraryWorksCacheCompanion.insert({
     required String serverUrl,
+    this.source = const Value.absent(),
     required int workId,
     required String payloadJson,
     required DateTime updatedAt,
@@ -533,6 +569,7 @@ class LibraryWorksCacheCompanion
        updatedAt = Value(updatedAt);
   static Insertable<LibraryWorksCacheData> custom({
     Expression<String>? serverUrl,
+    Expression<String>? source,
     Expression<int>? workId,
     Expression<String>? payloadJson,
     Expression<DateTime>? updatedAt,
@@ -540,6 +577,7 @@ class LibraryWorksCacheCompanion
   }) {
     return RawValuesInsertable({
       if (serverUrl != null) 'server_url': serverUrl,
+      if (source != null) 'source': source,
       if (workId != null) 'work_id': workId,
       if (payloadJson != null) 'payload_json': payloadJson,
       if (updatedAt != null) 'updated_at': updatedAt,
@@ -549,6 +587,7 @@ class LibraryWorksCacheCompanion
 
   LibraryWorksCacheCompanion copyWith({
     Value<String>? serverUrl,
+    Value<String>? source,
     Value<int>? workId,
     Value<String>? payloadJson,
     Value<DateTime>? updatedAt,
@@ -556,6 +595,7 @@ class LibraryWorksCacheCompanion
   }) {
     return LibraryWorksCacheCompanion(
       serverUrl: serverUrl ?? this.serverUrl,
+      source: source ?? this.source,
       workId: workId ?? this.workId,
       payloadJson: payloadJson ?? this.payloadJson,
       updatedAt: updatedAt ?? this.updatedAt,
@@ -568,6 +608,9 @@ class LibraryWorksCacheCompanion
     final map = <String, Expression>{};
     if (serverUrl.present) {
       map['server_url'] = Variable<String>(serverUrl.value);
+    }
+    if (source.present) {
+      map['source'] = Variable<String>(source.value);
     }
     if (workId.present) {
       map['work_id'] = Variable<int>(workId.value);
@@ -588,6 +631,7 @@ class LibraryWorksCacheCompanion
   String toString() {
     return (StringBuffer('LibraryWorksCacheCompanion(')
           ..write('serverUrl: $serverUrl, ')
+          ..write('source: $source, ')
           ..write('workId: $workId, ')
           ..write('payloadJson: $payloadJson, ')
           ..write('updatedAt: $updatedAt, ')
@@ -613,6 +657,16 @@ class $PendingProgressTable extends PendingProgress
     false,
     type: DriftSqlType.string,
     requiredDuringInsert: true,
+  );
+  static const VerificationMeta _sourceMeta = const VerificationMeta('source');
+  @override
+  late final GeneratedColumn<String> source = GeneratedColumn<String>(
+    'source',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('ao3'),
   );
   static const VerificationMeta _workIdMeta = const VerificationMeta('workId');
   @override
@@ -672,6 +726,7 @@ class $PendingProgressTable extends PendingProgress
   @override
   List<GeneratedColumn> get $columns => [
     serverUrl,
+    source,
     workId,
     chapterIndex,
     scrollPercent,
@@ -697,6 +752,12 @@ class $PendingProgressTable extends PendingProgress
       );
     } else if (isInserting) {
       context.missing(_serverUrlMeta);
+    }
+    if (data.containsKey('source')) {
+      context.handle(
+        _sourceMeta,
+        source.isAcceptableOrUnknown(data['source']!, _sourceMeta),
+      );
     }
     if (data.containsKey('work_id')) {
       context.handle(
@@ -745,7 +806,7 @@ class $PendingProgressTable extends PendingProgress
   }
 
   @override
-  Set<GeneratedColumn> get $primaryKey => {serverUrl, workId};
+  Set<GeneratedColumn> get $primaryKey => {serverUrl, source, workId};
   @override
   PendingProgressData map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
@@ -753,6 +814,10 @@ class $PendingProgressTable extends PendingProgress
       serverUrl: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}server_url'],
+      )!,
+      source: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}source'],
       )!,
       workId: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
@@ -786,6 +851,7 @@ class $PendingProgressTable extends PendingProgress
 class PendingProgressData extends DataClass
     implements Insertable<PendingProgressData> {
   final String serverUrl;
+  final String source;
   final int workId;
   final int chapterIndex;
   final double scrollPercent;
@@ -793,6 +859,7 @@ class PendingProgressData extends DataClass
   final DateTime updatedAt;
   const PendingProgressData({
     required this.serverUrl,
+    required this.source,
     required this.workId,
     required this.chapterIndex,
     required this.scrollPercent,
@@ -803,6 +870,7 @@ class PendingProgressData extends DataClass
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
     map['server_url'] = Variable<String>(serverUrl);
+    map['source'] = Variable<String>(source);
     map['work_id'] = Variable<int>(workId);
     map['chapter_index'] = Variable<int>(chapterIndex);
     map['scroll_percent'] = Variable<double>(scrollPercent);
@@ -816,6 +884,7 @@ class PendingProgressData extends DataClass
   PendingProgressCompanion toCompanion(bool nullToAbsent) {
     return PendingProgressCompanion(
       serverUrl: Value(serverUrl),
+      source: Value(source),
       workId: Value(workId),
       chapterIndex: Value(chapterIndex),
       scrollPercent: Value(scrollPercent),
@@ -833,6 +902,7 @@ class PendingProgressData extends DataClass
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return PendingProgressData(
       serverUrl: serializer.fromJson<String>(json['serverUrl']),
+      source: serializer.fromJson<String>(json['source']),
       workId: serializer.fromJson<int>(json['workId']),
       chapterIndex: serializer.fromJson<int>(json['chapterIndex']),
       scrollPercent: serializer.fromJson<double>(json['scrollPercent']),
@@ -845,6 +915,7 @@ class PendingProgressData extends DataClass
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
       'serverUrl': serializer.toJson<String>(serverUrl),
+      'source': serializer.toJson<String>(source),
       'workId': serializer.toJson<int>(workId),
       'chapterIndex': serializer.toJson<int>(chapterIndex),
       'scrollPercent': serializer.toJson<double>(scrollPercent),
@@ -855,6 +926,7 @@ class PendingProgressData extends DataClass
 
   PendingProgressData copyWith({
     String? serverUrl,
+    String? source,
     int? workId,
     int? chapterIndex,
     double? scrollPercent,
@@ -862,6 +934,7 @@ class PendingProgressData extends DataClass
     DateTime? updatedAt,
   }) => PendingProgressData(
     serverUrl: serverUrl ?? this.serverUrl,
+    source: source ?? this.source,
     workId: workId ?? this.workId,
     chapterIndex: chapterIndex ?? this.chapterIndex,
     scrollPercent: scrollPercent ?? this.scrollPercent,
@@ -871,6 +944,7 @@ class PendingProgressData extends DataClass
   PendingProgressData copyWithCompanion(PendingProgressCompanion data) {
     return PendingProgressData(
       serverUrl: data.serverUrl.present ? data.serverUrl.value : this.serverUrl,
+      source: data.source.present ? data.source.value : this.source,
       workId: data.workId.present ? data.workId.value : this.workId,
       chapterIndex: data.chapterIndex.present
           ? data.chapterIndex.value
@@ -889,6 +963,7 @@ class PendingProgressData extends DataClass
   String toString() {
     return (StringBuffer('PendingProgressData(')
           ..write('serverUrl: $serverUrl, ')
+          ..write('source: $source, ')
           ..write('workId: $workId, ')
           ..write('chapterIndex: $chapterIndex, ')
           ..write('scrollPercent: $scrollPercent, ')
@@ -901,6 +976,7 @@ class PendingProgressData extends DataClass
   @override
   int get hashCode => Object.hash(
     serverUrl,
+    source,
     workId,
     chapterIndex,
     scrollPercent,
@@ -912,6 +988,7 @@ class PendingProgressData extends DataClass
       identical(this, other) ||
       (other is PendingProgressData &&
           other.serverUrl == this.serverUrl &&
+          other.source == this.source &&
           other.workId == this.workId &&
           other.chapterIndex == this.chapterIndex &&
           other.scrollPercent == this.scrollPercent &&
@@ -921,6 +998,7 @@ class PendingProgressData extends DataClass
 
 class PendingProgressCompanion extends UpdateCompanion<PendingProgressData> {
   final Value<String> serverUrl;
+  final Value<String> source;
   final Value<int> workId;
   final Value<int> chapterIndex;
   final Value<double> scrollPercent;
@@ -929,6 +1007,7 @@ class PendingProgressCompanion extends UpdateCompanion<PendingProgressData> {
   final Value<int> rowid;
   const PendingProgressCompanion({
     this.serverUrl = const Value.absent(),
+    this.source = const Value.absent(),
     this.workId = const Value.absent(),
     this.chapterIndex = const Value.absent(),
     this.scrollPercent = const Value.absent(),
@@ -938,6 +1017,7 @@ class PendingProgressCompanion extends UpdateCompanion<PendingProgressData> {
   });
   PendingProgressCompanion.insert({
     required String serverUrl,
+    this.source = const Value.absent(),
     required int workId,
     this.chapterIndex = const Value.absent(),
     this.scrollPercent = const Value.absent(),
@@ -949,6 +1029,7 @@ class PendingProgressCompanion extends UpdateCompanion<PendingProgressData> {
        updatedAt = Value(updatedAt);
   static Insertable<PendingProgressData> custom({
     Expression<String>? serverUrl,
+    Expression<String>? source,
     Expression<int>? workId,
     Expression<int>? chapterIndex,
     Expression<double>? scrollPercent,
@@ -958,6 +1039,7 @@ class PendingProgressCompanion extends UpdateCompanion<PendingProgressData> {
   }) {
     return RawValuesInsertable({
       if (serverUrl != null) 'server_url': serverUrl,
+      if (source != null) 'source': source,
       if (workId != null) 'work_id': workId,
       if (chapterIndex != null) 'chapter_index': chapterIndex,
       if (scrollPercent != null) 'scroll_percent': scrollPercent,
@@ -969,6 +1051,7 @@ class PendingProgressCompanion extends UpdateCompanion<PendingProgressData> {
 
   PendingProgressCompanion copyWith({
     Value<String>? serverUrl,
+    Value<String>? source,
     Value<int>? workId,
     Value<int>? chapterIndex,
     Value<double>? scrollPercent,
@@ -978,6 +1061,7 @@ class PendingProgressCompanion extends UpdateCompanion<PendingProgressData> {
   }) {
     return PendingProgressCompanion(
       serverUrl: serverUrl ?? this.serverUrl,
+      source: source ?? this.source,
       workId: workId ?? this.workId,
       chapterIndex: chapterIndex ?? this.chapterIndex,
       scrollPercent: scrollPercent ?? this.scrollPercent,
@@ -992,6 +1076,9 @@ class PendingProgressCompanion extends UpdateCompanion<PendingProgressData> {
     final map = <String, Expression>{};
     if (serverUrl.present) {
       map['server_url'] = Variable<String>(serverUrl.value);
+    }
+    if (source.present) {
+      map['source'] = Variable<String>(source.value);
     }
     if (workId.present) {
       map['work_id'] = Variable<int>(workId.value);
@@ -1018,6 +1105,7 @@ class PendingProgressCompanion extends UpdateCompanion<PendingProgressData> {
   String toString() {
     return (StringBuffer('PendingProgressCompanion(')
           ..write('serverUrl: $serverUrl, ')
+          ..write('source: $source, ')
           ..write('workId: $workId, ')
           ..write('chapterIndex: $chapterIndex, ')
           ..write('scrollPercent: $scrollPercent, ')
@@ -1045,6 +1133,16 @@ class $OfflineFilesTable extends OfflineFiles
     false,
     type: DriftSqlType.string,
     requiredDuringInsert: true,
+  );
+  static const VerificationMeta _sourceMeta = const VerificationMeta('source');
+  @override
+  late final GeneratedColumn<String> source = GeneratedColumn<String>(
+    'source',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('ao3'),
   );
   static const VerificationMeta _workIdMeta = const VerificationMeta('workId');
   @override
@@ -1110,6 +1208,7 @@ class $OfflineFilesTable extends OfflineFiles
   @override
   List<GeneratedColumn> get $columns => [
     serverUrl,
+    source,
     workId,
     format,
     localPath,
@@ -1136,6 +1235,12 @@ class $OfflineFilesTable extends OfflineFiles
       );
     } else if (isInserting) {
       context.missing(_serverUrlMeta);
+    }
+    if (data.containsKey('source')) {
+      context.handle(
+        _sourceMeta,
+        source.isAcceptableOrUnknown(data['source']!, _sourceMeta),
+      );
     }
     if (data.containsKey('work_id')) {
       context.handle(
@@ -1190,7 +1295,7 @@ class $OfflineFilesTable extends OfflineFiles
   }
 
   @override
-  Set<GeneratedColumn> get $primaryKey => {serverUrl, workId, format};
+  Set<GeneratedColumn> get $primaryKey => {serverUrl, source, workId, format};
   @override
   OfflineFile map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
@@ -1198,6 +1303,10 @@ class $OfflineFilesTable extends OfflineFiles
       serverUrl: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}server_url'],
+      )!,
+      source: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}source'],
       )!,
       workId: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
@@ -1234,6 +1343,7 @@ class $OfflineFilesTable extends OfflineFiles
 
 class OfflineFile extends DataClass implements Insertable<OfflineFile> {
   final String serverUrl;
+  final String source;
   final int workId;
   final String format;
   final String localPath;
@@ -1242,6 +1352,7 @@ class OfflineFile extends DataClass implements Insertable<OfflineFile> {
   final DateTime downloadedAt;
   const OfflineFile({
     required this.serverUrl,
+    required this.source,
     required this.workId,
     required this.format,
     required this.localPath,
@@ -1253,6 +1364,7 @@ class OfflineFile extends DataClass implements Insertable<OfflineFile> {
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
     map['server_url'] = Variable<String>(serverUrl);
+    map['source'] = Variable<String>(source);
     map['work_id'] = Variable<int>(workId);
     map['format'] = Variable<String>(format);
     map['local_path'] = Variable<String>(localPath);
@@ -1265,6 +1377,7 @@ class OfflineFile extends DataClass implements Insertable<OfflineFile> {
   OfflineFilesCompanion toCompanion(bool nullToAbsent) {
     return OfflineFilesCompanion(
       serverUrl: Value(serverUrl),
+      source: Value(source),
       workId: Value(workId),
       format: Value(format),
       localPath: Value(localPath),
@@ -1281,6 +1394,7 @@ class OfflineFile extends DataClass implements Insertable<OfflineFile> {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return OfflineFile(
       serverUrl: serializer.fromJson<String>(json['serverUrl']),
+      source: serializer.fromJson<String>(json['source']),
       workId: serializer.fromJson<int>(json['workId']),
       format: serializer.fromJson<String>(json['format']),
       localPath: serializer.fromJson<String>(json['localPath']),
@@ -1294,6 +1408,7 @@ class OfflineFile extends DataClass implements Insertable<OfflineFile> {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
       'serverUrl': serializer.toJson<String>(serverUrl),
+      'source': serializer.toJson<String>(source),
       'workId': serializer.toJson<int>(workId),
       'format': serializer.toJson<String>(format),
       'localPath': serializer.toJson<String>(localPath),
@@ -1305,6 +1420,7 @@ class OfflineFile extends DataClass implements Insertable<OfflineFile> {
 
   OfflineFile copyWith({
     String? serverUrl,
+    String? source,
     int? workId,
     String? format,
     String? localPath,
@@ -1313,6 +1429,7 @@ class OfflineFile extends DataClass implements Insertable<OfflineFile> {
     DateTime? downloadedAt,
   }) => OfflineFile(
     serverUrl: serverUrl ?? this.serverUrl,
+    source: source ?? this.source,
     workId: workId ?? this.workId,
     format: format ?? this.format,
     localPath: localPath ?? this.localPath,
@@ -1323,6 +1440,7 @@ class OfflineFile extends DataClass implements Insertable<OfflineFile> {
   OfflineFile copyWithCompanion(OfflineFilesCompanion data) {
     return OfflineFile(
       serverUrl: data.serverUrl.present ? data.serverUrl.value : this.serverUrl,
+      source: data.source.present ? data.source.value : this.source,
       workId: data.workId.present ? data.workId.value : this.workId,
       format: data.format.present ? data.format.value : this.format,
       localPath: data.localPath.present ? data.localPath.value : this.localPath,
@@ -1338,6 +1456,7 @@ class OfflineFile extends DataClass implements Insertable<OfflineFile> {
   String toString() {
     return (StringBuffer('OfflineFile(')
           ..write('serverUrl: $serverUrl, ')
+          ..write('source: $source, ')
           ..write('workId: $workId, ')
           ..write('format: $format, ')
           ..write('localPath: $localPath, ')
@@ -1351,6 +1470,7 @@ class OfflineFile extends DataClass implements Insertable<OfflineFile> {
   @override
   int get hashCode => Object.hash(
     serverUrl,
+    source,
     workId,
     format,
     localPath,
@@ -1363,6 +1483,7 @@ class OfflineFile extends DataClass implements Insertable<OfflineFile> {
       identical(this, other) ||
       (other is OfflineFile &&
           other.serverUrl == this.serverUrl &&
+          other.source == this.source &&
           other.workId == this.workId &&
           other.format == this.format &&
           other.localPath == this.localPath &&
@@ -1373,6 +1494,7 @@ class OfflineFile extends DataClass implements Insertable<OfflineFile> {
 
 class OfflineFilesCompanion extends UpdateCompanion<OfflineFile> {
   final Value<String> serverUrl;
+  final Value<String> source;
   final Value<int> workId;
   final Value<String> format;
   final Value<String> localPath;
@@ -1382,6 +1504,7 @@ class OfflineFilesCompanion extends UpdateCompanion<OfflineFile> {
   final Value<int> rowid;
   const OfflineFilesCompanion({
     this.serverUrl = const Value.absent(),
+    this.source = const Value.absent(),
     this.workId = const Value.absent(),
     this.format = const Value.absent(),
     this.localPath = const Value.absent(),
@@ -1392,6 +1515,7 @@ class OfflineFilesCompanion extends UpdateCompanion<OfflineFile> {
   });
   OfflineFilesCompanion.insert({
     required String serverUrl,
+    this.source = const Value.absent(),
     required int workId,
     required String format,
     required String localPath,
@@ -1407,6 +1531,7 @@ class OfflineFilesCompanion extends UpdateCompanion<OfflineFile> {
        downloadedAt = Value(downloadedAt);
   static Insertable<OfflineFile> custom({
     Expression<String>? serverUrl,
+    Expression<String>? source,
     Expression<int>? workId,
     Expression<String>? format,
     Expression<String>? localPath,
@@ -1417,6 +1542,7 @@ class OfflineFilesCompanion extends UpdateCompanion<OfflineFile> {
   }) {
     return RawValuesInsertable({
       if (serverUrl != null) 'server_url': serverUrl,
+      if (source != null) 'source': source,
       if (workId != null) 'work_id': workId,
       if (format != null) 'format': format,
       if (localPath != null) 'local_path': localPath,
@@ -1429,6 +1555,7 @@ class OfflineFilesCompanion extends UpdateCompanion<OfflineFile> {
 
   OfflineFilesCompanion copyWith({
     Value<String>? serverUrl,
+    Value<String>? source,
     Value<int>? workId,
     Value<String>? format,
     Value<String>? localPath,
@@ -1439,6 +1566,7 @@ class OfflineFilesCompanion extends UpdateCompanion<OfflineFile> {
   }) {
     return OfflineFilesCompanion(
       serverUrl: serverUrl ?? this.serverUrl,
+      source: source ?? this.source,
       workId: workId ?? this.workId,
       format: format ?? this.format,
       localPath: localPath ?? this.localPath,
@@ -1454,6 +1582,9 @@ class OfflineFilesCompanion extends UpdateCompanion<OfflineFile> {
     final map = <String, Expression>{};
     if (serverUrl.present) {
       map['server_url'] = Variable<String>(serverUrl.value);
+    }
+    if (source.present) {
+      map['source'] = Variable<String>(source.value);
     }
     if (workId.present) {
       map['work_id'] = Variable<int>(workId.value);
@@ -1483,6 +1614,7 @@ class OfflineFilesCompanion extends UpdateCompanion<OfflineFile> {
   String toString() {
     return (StringBuffer('OfflineFilesCompanion(')
           ..write('serverUrl: $serverUrl, ')
+          ..write('source: $source, ')
           ..write('workId: $workId, ')
           ..write('format: $format, ')
           ..write('localPath: $localPath, ')
@@ -1699,6 +1831,7 @@ typedef $$CachedResponsesTableProcessedTableManager =
 typedef $$LibraryWorksCacheTableCreateCompanionBuilder =
     LibraryWorksCacheCompanion Function({
       required String serverUrl,
+      Value<String> source,
       required int workId,
       required String payloadJson,
       required DateTime updatedAt,
@@ -1707,6 +1840,7 @@ typedef $$LibraryWorksCacheTableCreateCompanionBuilder =
 typedef $$LibraryWorksCacheTableUpdateCompanionBuilder =
     LibraryWorksCacheCompanion Function({
       Value<String> serverUrl,
+      Value<String> source,
       Value<int> workId,
       Value<String> payloadJson,
       Value<DateTime> updatedAt,
@@ -1724,6 +1858,11 @@ class $$LibraryWorksCacheTableFilterComposer
   });
   ColumnFilters<String> get serverUrl => $composableBuilder(
     column: $table.serverUrl,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get source => $composableBuilder(
+    column: $table.source,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -1757,6 +1896,11 @@ class $$LibraryWorksCacheTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get source => $composableBuilder(
+    column: $table.source,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get workId => $composableBuilder(
     column: $table.workId,
     builder: (column) => ColumnOrderings(column),
@@ -1784,6 +1928,9 @@ class $$LibraryWorksCacheTableAnnotationComposer
   });
   GeneratedColumn<String> get serverUrl =>
       $composableBuilder(column: $table.serverUrl, builder: (column) => column);
+
+  GeneratedColumn<String> get source =>
+      $composableBuilder(column: $table.source, builder: (column) => column);
 
   GeneratedColumn<int> get workId =>
       $composableBuilder(column: $table.workId, builder: (column) => column);
@@ -1838,12 +1985,14 @@ class $$LibraryWorksCacheTableTableManager
           updateCompanionCallback:
               ({
                 Value<String> serverUrl = const Value.absent(),
+                Value<String> source = const Value.absent(),
                 Value<int> workId = const Value.absent(),
                 Value<String> payloadJson = const Value.absent(),
                 Value<DateTime> updatedAt = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => LibraryWorksCacheCompanion(
                 serverUrl: serverUrl,
+                source: source,
                 workId: workId,
                 payloadJson: payloadJson,
                 updatedAt: updatedAt,
@@ -1852,12 +2001,14 @@ class $$LibraryWorksCacheTableTableManager
           createCompanionCallback:
               ({
                 required String serverUrl,
+                Value<String> source = const Value.absent(),
                 required int workId,
                 required String payloadJson,
                 required DateTime updatedAt,
                 Value<int> rowid = const Value.absent(),
               }) => LibraryWorksCacheCompanion.insert(
                 serverUrl: serverUrl,
+                source: source,
                 workId: workId,
                 payloadJson: payloadJson,
                 updatedAt: updatedAt,
@@ -1906,6 +2057,7 @@ typedef $$LibraryWorksCacheTableProcessedTableManager =
 typedef $$PendingProgressTableCreateCompanionBuilder =
     PendingProgressCompanion Function({
       required String serverUrl,
+      Value<String> source,
       required int workId,
       Value<int> chapterIndex,
       Value<double> scrollPercent,
@@ -1916,6 +2068,7 @@ typedef $$PendingProgressTableCreateCompanionBuilder =
 typedef $$PendingProgressTableUpdateCompanionBuilder =
     PendingProgressCompanion Function({
       Value<String> serverUrl,
+      Value<String> source,
       Value<int> workId,
       Value<int> chapterIndex,
       Value<double> scrollPercent,
@@ -1935,6 +2088,11 @@ class $$PendingProgressTableFilterComposer
   });
   ColumnFilters<String> get serverUrl => $composableBuilder(
     column: $table.serverUrl,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get source => $composableBuilder(
+    column: $table.source,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -1978,6 +2136,11 @@ class $$PendingProgressTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get source => $composableBuilder(
+    column: $table.source,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get workId => $composableBuilder(
     column: $table.workId,
     builder: (column) => ColumnOrderings(column),
@@ -2015,6 +2178,9 @@ class $$PendingProgressTableAnnotationComposer
   });
   GeneratedColumn<String> get serverUrl =>
       $composableBuilder(column: $table.serverUrl, builder: (column) => column);
+
+  GeneratedColumn<String> get source =>
+      $composableBuilder(column: $table.source, builder: (column) => column);
 
   GeneratedColumn<int> get workId =>
       $composableBuilder(column: $table.workId, builder: (column) => column);
@@ -2076,6 +2242,7 @@ class $$PendingProgressTableTableManager
           updateCompanionCallback:
               ({
                 Value<String> serverUrl = const Value.absent(),
+                Value<String> source = const Value.absent(),
                 Value<int> workId = const Value.absent(),
                 Value<int> chapterIndex = const Value.absent(),
                 Value<double> scrollPercent = const Value.absent(),
@@ -2084,6 +2251,7 @@ class $$PendingProgressTableTableManager
                 Value<int> rowid = const Value.absent(),
               }) => PendingProgressCompanion(
                 serverUrl: serverUrl,
+                source: source,
                 workId: workId,
                 chapterIndex: chapterIndex,
                 scrollPercent: scrollPercent,
@@ -2094,6 +2262,7 @@ class $$PendingProgressTableTableManager
           createCompanionCallback:
               ({
                 required String serverUrl,
+                Value<String> source = const Value.absent(),
                 required int workId,
                 Value<int> chapterIndex = const Value.absent(),
                 Value<double> scrollPercent = const Value.absent(),
@@ -2102,6 +2271,7 @@ class $$PendingProgressTableTableManager
                 Value<int> rowid = const Value.absent(),
               }) => PendingProgressCompanion.insert(
                 serverUrl: serverUrl,
+                source: source,
                 workId: workId,
                 chapterIndex: chapterIndex,
                 scrollPercent: scrollPercent,
@@ -2152,6 +2322,7 @@ typedef $$PendingProgressTableProcessedTableManager =
 typedef $$OfflineFilesTableCreateCompanionBuilder =
     OfflineFilesCompanion Function({
       required String serverUrl,
+      Value<String> source,
       required int workId,
       required String format,
       required String localPath,
@@ -2163,6 +2334,7 @@ typedef $$OfflineFilesTableCreateCompanionBuilder =
 typedef $$OfflineFilesTableUpdateCompanionBuilder =
     OfflineFilesCompanion Function({
       Value<String> serverUrl,
+      Value<String> source,
       Value<int> workId,
       Value<String> format,
       Value<String> localPath,
@@ -2183,6 +2355,11 @@ class $$OfflineFilesTableFilterComposer
   });
   ColumnFilters<String> get serverUrl => $composableBuilder(
     column: $table.serverUrl,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get source => $composableBuilder(
+    column: $table.source,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -2231,6 +2408,11 @@ class $$OfflineFilesTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get source => $composableBuilder(
+    column: $table.source,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get workId => $composableBuilder(
     column: $table.workId,
     builder: (column) => ColumnOrderings(column),
@@ -2273,6 +2455,9 @@ class $$OfflineFilesTableAnnotationComposer
   });
   GeneratedColumn<String> get serverUrl =>
       $composableBuilder(column: $table.serverUrl, builder: (column) => column);
+
+  GeneratedColumn<String> get source =>
+      $composableBuilder(column: $table.source, builder: (column) => column);
 
   GeneratedColumn<int> get workId =>
       $composableBuilder(column: $table.workId, builder: (column) => column);
@@ -2327,6 +2512,7 @@ class $$OfflineFilesTableTableManager
           updateCompanionCallback:
               ({
                 Value<String> serverUrl = const Value.absent(),
+                Value<String> source = const Value.absent(),
                 Value<int> workId = const Value.absent(),
                 Value<String> format = const Value.absent(),
                 Value<String> localPath = const Value.absent(),
@@ -2336,6 +2522,7 @@ class $$OfflineFilesTableTableManager
                 Value<int> rowid = const Value.absent(),
               }) => OfflineFilesCompanion(
                 serverUrl: serverUrl,
+                source: source,
                 workId: workId,
                 format: format,
                 localPath: localPath,
@@ -2347,6 +2534,7 @@ class $$OfflineFilesTableTableManager
           createCompanionCallback:
               ({
                 required String serverUrl,
+                Value<String> source = const Value.absent(),
                 required int workId,
                 required String format,
                 required String localPath,
@@ -2356,6 +2544,7 @@ class $$OfflineFilesTableTableManager
                 Value<int> rowid = const Value.absent(),
               }) => OfflineFilesCompanion.insert(
                 serverUrl: serverUrl,
+                source: source,
                 workId: workId,
                 format: format,
                 localPath: localPath,

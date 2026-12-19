@@ -13,6 +13,7 @@ from .ao3.filters import FORMATS, normalize_filters
 from .config import Settings
 from .library import store
 from .library.paths import filename_for_format, folder_for_work, safe_join
+from .sources.ffn.filters import normalize_filters as normalize_ffn_filters
 
 logger = logging.getLogger(__name__)
 
@@ -127,32 +128,62 @@ def clear_finished_jobs(db_path: Path) -> int:
         return cursor.rowcount
 
 
-def _normalize_formats(formats: list[str] | None) -> list[str]:
+def _normalize_formats(formats: list[str] | None, source: str = "ao3") -> list[str]:
     result: list[str] = []
+    allowed = {"html"} if str(source or "ao3").lower() == "ffn" else set(FORMATS)
     for fmt in formats or []:
         fmt = str(fmt).strip().lower()
-        if fmt in FORMATS and fmt not in result:
+        if fmt in allowed and fmt not in result:
             result.append(fmt)
     return result or ["html"]
 
 
 class DownloadManager:
-    """Queues and executes download/update jobs in background threads."""
+    """Queues and executes source-scoped jobs in independent worker pools."""
 
-    def __init__(self, settings: Settings, client: AO3Client) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        client: AO3Client | None = None,
+        clients: dict | None = None,
+    ) -> None:
         self.settings = settings
-        self.client = client
+        if clients is None:
+            clients = {}
+            if client is not None:
+                source = str(getattr(client, "source", "ao3") or "ao3")
+                clients[source] = client
+        if clients is None:
+            clients = {}
+        self.clients: dict = clients if isinstance(clients, dict) else dict(clients)
+        # Legacy attribute used by tests and single-source callers.
+        self.client = self.clients.get("ao3") or client
         self.db_path = settings.db_path
         self.settings.ensure_dirs()
         self._wake = threading.Condition()
         self._stop = threading.Event()
-        self._work_locks: dict[int, threading.Lock] = {}
+        self._work_locks: dict[tuple[str, int], threading.Lock] = {}
         self._work_locks_guard = threading.Lock()
         self._worker_lock = threading.Lock()
         self._worker_seq = 0
+        # ``_threads`` remains the AO3 pool for backwards compatibility;
+        # additional pools are tracked separately.
         self._threads: list[threading.Thread] = []
+        self._extra_threads: dict[str, list[threading.Thread]] = {}
+        self._pool_targets: dict[str, int] = {"ao3": max(1, min(32, int(settings.job_workers)))}
+        if "ffn" in self.clients:
+            self._pool_targets["ffn"] = max(1, min(32, int(settings.ffn_job_workers)))
+            self._spawn_pool_threads("ffn", self._pool_targets["ffn"])
         self._queue_paused = self._read_queue_paused()
         self._prepare_pending_jobs()
+        with db.connect(self.db_path) as conn:
+            pending_local = conn.execute(
+                "SELECT 1 FROM jobs WHERE source = 'local' "
+                "AND status IN ('queued', 'running', 'paused') LIMIT 1"
+            ).fetchone()
+        if pending_local is not None:
+            self._pool_targets.setdefault("local", 1)
+            self._spawn_pool_threads("local", 1)
         self._target_workers = max(1, min(32, int(settings.job_workers)))
         self.set_job_workers(self._target_workers)
 
@@ -184,20 +215,54 @@ class DownloadManager:
         self._threads = [t for t in self._threads if t.is_alive()]
         return self._threads
 
+    def _pool_threads(self, source: str) -> list[threading.Thread]:
+        if source == "ao3":
+            self._threads = [t for t in self._threads if t.is_alive()]
+            return self._threads
+        threads = [t for t in self._extra_threads.get(source, []) if t.is_alive()]
+        self._extra_threads[source] = threads
+        return threads
+
+    def _spawn_pool_threads(self, source: str, count: int) -> None:
+        if source == "local":
+            # The local utility pool is created lazily when a convert job exists.
+            if count <= 0:
+                return
+        threads = self._pool_threads(source)
+        if len(threads) >= count:
+            return
+        for _ in range(count - len(threads)):
+            self._worker_seq += 1
+            thread = threading.Thread(
+                target=self._job_loop,
+                args=(source,),
+                name=f"{source}-job-{self._worker_seq}",
+                daemon=True,
+            )
+            if source == "ao3":
+                self._threads.append(thread)
+            else:
+                self._extra_threads.setdefault(source, []).append(thread)
+            thread.start()
+
     def set_job_workers(self, count: int) -> None:
-        """Grow or shrink the background job worker pool without a restart."""
+        """Grow or shrink the AO3 background job worker pool without a restart."""
         count = max(1, min(32, int(count)))
         with self._worker_lock:
             self._target_workers = count
-            alive = self._alive_workers_locked()
-            if len(alive) < count:
-                for _ in range(count - len(alive)):
-                    self._worker_seq += 1
-                    thread = threading.Thread(
-                        target=self._job_loop, name=f"ao3-job-{self._worker_seq}", daemon=True
-                    )
-                    self._threads.append(thread)
-                    thread.start()
+            self._pool_targets["ao3"] = count
+            self._spawn_pool_threads("ao3", count)
+        self._notify_workers()
+
+    def set_source_job_workers(self, source: str, count: int) -> None:
+        source = str(source or "ao3").lower()
+        count = max(1, min(32, int(count)))
+        with self._worker_lock:
+            if source == "ao3":
+                self._target_workers = count
+            self._pool_targets[source] = count
+            if source in self.clients or source == "local":
+                self._spawn_pool_threads(source, count)
         self._notify_workers()
 
     def stop(self) -> None:
@@ -206,18 +271,47 @@ class DownloadManager:
         self._stop.set()
         self._notify_workers()
         with self._worker_lock:
-            alive = self._alive_workers_locked()
+            alive = list(self._alive_workers_locked())
+            for _source, threads in self._extra_threads.items():
+                alive.extend(thread for thread in threads if thread.is_alive())
         for thread in alive:
             thread.join(timeout=0.5)
 
-    def _work_lock(self, work_id: int) -> threading.Lock:
+    def _work_lock(self, source: str, work_id: int) -> threading.Lock:
+        key = (str(source or "ao3"), int(work_id))
         with self._work_locks_guard:
-            return self._work_locks.setdefault(int(work_id), threading.Lock())
+            return self._work_locks.setdefault(key, threading.Lock())
 
     @contextmanager
-    def _locked_work(self, work_id: int):
-        with self._work_lock(work_id):
+    def _locked_work(self, source: str, work_id: int):
+        with self._work_lock(source, work_id):
             yield
+
+    def source_client(self, source: str | None):
+        source = str(source or "ao3").lower()
+        client = self.clients.get(source)
+        if client is None:
+            if source == "ao3" and self.client is not None:
+                return self.client
+            raise ValueError(
+                f"The {source} source is not enabled. Set FFN_ENABLED=true to enable "
+                "FanFiction.Net."
+            )
+        return client
+
+    def _source_concurrency(self, source: str) -> int:
+        source = str(source or "ao3").lower()
+        if source == "ffn":
+            return max(1, min(32, int(self.settings.ffn_concurrency)))
+        if source == "local":
+            return 1
+        return max(1, min(32, int(self.settings.concurrency)))
+
+    def _source_per_page(self, source: str, filters: dict | None = None) -> int:
+        if str(source or "ao3").lower() == "ffn":
+            query = (filters or {}).get("query") or (filters or {}).get("keywords") or ""
+            return 50 if query else 25
+        return 20
 
     def _finish_job_insert(self, conn, job_id: int) -> bool:
         """Assign queue order and paused state to a newly inserted job."""
@@ -232,13 +326,25 @@ class DownloadManager:
         return True
 
     # -------------------------------------------------------------- submitting
+    def _validate_source(self, source: str | None) -> str:
+        source = str(source or "ao3").strip().lower()
+        if source not in self.clients and not (source == "ao3" and self.client is not None):
+            if source == "ffn":
+                raise ValueError(
+                    "FanFiction.Net support is disabled. Set FFN_ENABLED=true to enable it."
+                )
+            raise ValueError(f"Unknown source: {source}")
+        return source
+
     def submit_download(
         self,
         work_ids: list[int],
         formats: list[str] | None = None,
         titles: dict[int, str] | None = None,
         meta: dict | None = None,
+        source: str = "ao3",
     ) -> dict:
+        source = self._validate_source(source)
         ids: list[int] = []
         for raw in work_ids:
             try:
@@ -249,7 +355,7 @@ class DownloadManager:
                 ids.append(wid)
         if not ids:
             raise ValueError("No works selected.")
-        requested = _normalize_formats(formats)
+        requested = _normalize_formats(formats, source)
         title_map: dict[int, str] = {}
         for key, value in (titles or {}).items():
             try:
@@ -260,22 +366,130 @@ class DownloadManager:
         with db.connect(self.db_path) as conn:
             payload = {**(meta or {}), "formats": requested}
             cursor = conn.execute(
-                "INSERT INTO jobs (kind, status, total, payload, message, created_at, updated_at) "
-                "VALUES ('download', 'queued', ?, ?, NULL, ?, ?)",
-                (len(ids), db.json_dumps(payload), now, now),
+                "INSERT INTO jobs (source, kind, status, total, payload, message, created_at, updated_at) "
+                "VALUES (?, 'download', 'queued', ?, ?, NULL, ?, ?)",
+                (source, len(ids), db.json_dumps(payload), now, now),
             )
             job_id = cursor.lastrowid
             conn.executemany(
-                "INSERT INTO job_items (job_id, work_id, title, formats, status, updated_at) "
-                "VALUES (?, ?, ?, ?, 'queued', ?)",
-                [(job_id, wid, title_map.get(wid), db.json_dumps(requested), now) for wid in ids],
+                "INSERT INTO job_items (job_id, source, work_id, title, formats, status, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, 'queued', ?)",
+                [
+                    (job_id, source, wid, title_map.get(wid), db.json_dumps(requested), now)
+                    for wid in ids
+                ],
             )
             queued = self._finish_job_insert(conn, job_id)
         if queued:
             self._notify_workers()
         return get_job(self.db_path, job_id)
 
-    def submit_convert(self, work_ids: list[int], titles: dict[str, str] | None = None) -> dict:
+    def submit_download_items(
+        self,
+        items: list[dict],
+        formats: list[str] | None = None,
+        meta: dict | None = None,
+    ) -> list[dict]:
+        """Submit an explicit ``[{source, id/work_id, title}]`` selection.
+
+        Mixed-source selections are split into one job per source so per-source
+        worker pools and limiters stay independent.
+        """
+        grouped: dict[str, tuple[list[int], dict[str, str]]] = {}
+        order: list[str] = []
+        for entry in items or []:
+            source = str(entry.get("source") or "ao3").strip().lower()
+            raw_id = entry.get("id", entry.get("work_id"))
+            try:
+                wid = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            if source not in grouped:
+                grouped[source] = ([], {})
+                order.append(source)
+            ids, titles = grouped[source]
+            if wid not in ids:
+                ids.append(wid)
+            if entry.get("title"):
+                titles[str(wid)] = str(entry["title"])
+        if not order:
+            raise ValueError("No works selected.")
+        jobs: list[dict] = []
+        for source in order:
+            ids, titles = grouped[source]
+            if not ids:
+                continue
+            jobs.append(
+                self.submit_download(
+                    ids,
+                    formats=formats,
+                    titles=titles,
+                    meta=meta,
+                    source=source,
+                )
+            )
+        if not jobs:
+            raise ValueError("No works selected.")
+        return jobs
+
+    def submit_convert_items(
+        self,
+        items: list[dict],
+        titles: dict[str, str] | None = None,
+    ) -> dict:
+        entry_rows: list[tuple[int, str, str | None]] = []
+        seen: set[tuple[str, int]] = set()
+        title_map = titles or {}
+        for entry in items or []:
+            source = str(entry.get("source") or "ao3").strip().lower()
+            raw_id = entry.get("id", entry.get("work_id"))
+            try:
+                wid = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            if (source, wid) in seen:
+                continue
+            seen.add((source, wid))
+            title = (
+                entry.get("title") or title_map.get(f"{source}:{wid}") or title_map.get(str(wid))
+            )
+            entry_rows.append((wid, source, str(title) if title else None))
+        if not entry_rows:
+            raise ValueError("No works selected.")
+        now = db.utcnow()
+        with db.connect(self.db_path) as conn:
+            filled: list[tuple[int, str, str | None, str, str]] = []
+            for wid, source, title in entry_rows:
+                if not title:
+                    work = store.get_work(conn, source=source, work_id=wid)
+                    if work is not None:
+                        title = work.get("title")
+                filled.append((wid, source, title, db.json_dumps(["epub"]), now))
+            cursor = conn.execute(
+                "INSERT INTO jobs (source, kind, status, total, payload, message, created_at, updated_at) "
+                "VALUES ('local', 'convert', 'queued', ?, ?, NULL, ?, ?)",
+                (len(filled), db.json_dumps({"formats": ["epub"]}), now, now),
+            )
+            job_id = cursor.lastrowid
+            conn.executemany(
+                "INSERT INTO job_items (job_id, source, work_id, title, formats, status, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, 'queued', ?)",
+                [(job_id, source, wid, title, fmts, ts) for wid, source, title, fmts, ts in filled],
+            )
+            queued = self._finish_job_insert(conn, job_id)
+        if queued:
+            with self._worker_lock:
+                self._pool_targets.setdefault("local", 1)
+                self._spawn_pool_threads("local", 1)
+            self._notify_workers()
+        return get_job(self.db_path, job_id)
+
+    def submit_convert(
+        self,
+        work_ids: list[int],
+        titles: dict[str, str] | None = None,
+        source: str | None = None,
+    ) -> dict:
         ids: list[int] = []
         for raw in work_ids:
             try:
@@ -286,29 +500,29 @@ class DownloadManager:
                 ids.append(wid)
         if not ids:
             raise ValueError("No works selected.")
-        title_map: dict[int, str] = {}
+        title_map: dict[str, str] = {}
         for key, value in (titles or {}).items():
-            try:
-                title_map[int(key)] = value
-            except (TypeError, ValueError):
-                continue
-        now = db.utcnow()
+            title_map[str(key)] = value
+        items: list[dict] = []
         with db.connect(self.db_path) as conn:
-            cursor = conn.execute(
-                "INSERT INTO jobs (kind, status, total, payload, message, created_at, updated_at) "
-                "VALUES ('convert', 'queued', ?, ?, NULL, ?, ?)",
-                (len(ids), db.json_dumps({"formats": ["epub"]}), now, now),
-            )
-            job_id = cursor.lastrowid
-            conn.executemany(
-                "INSERT INTO job_items (job_id, work_id, title, formats, status, updated_at) "
-                "VALUES (?, ?, ?, ?, 'queued', ?)",
-                [(job_id, wid, title_map.get(wid), db.json_dumps(["epub"]), now) for wid in ids],
-            )
-            queued = self._finish_job_insert(conn, job_id)
-        if queued:
-            self._notify_workers()
-        return get_job(self.db_path, job_id)
+            for wid in ids:
+                work_source = source
+                if not work_source:
+                    # Library-wide conversion can include both sources; infer
+                    # the source for each work when the caller omitted it.
+                    if store.get_work(conn, source="ao3", work_id=wid) is not None:
+                        work_source = "ao3"
+                    elif store.get_work(conn, source="ffn", work_id=wid) is not None:
+                        work_source = "ffn"
+                work_source = (work_source or "ao3").lower()
+                items.append(
+                    {
+                        "source": work_source,
+                        "id": wid,
+                        "title": title_map.get(str(wid)),
+                    }
+                )
+        return self.submit_convert_items(items)
 
     def submit_bulk(
         self,
@@ -317,18 +531,26 @@ class DownloadManager:
         limit: int,
         offset: int = 0,
         skip_existing: bool = False,
+        source: str = "ao3",
     ) -> dict:
-        requested = _normalize_formats(formats)
+        source = self._validate_source(source)
+        requested = _normalize_formats(formats, source)
         limit = max(1, min(int(limit or self.settings.bulk_limit), self.settings.bulk_collect_max))
         offset = max(0, int(offset or 0))
-        normalized = normalize_filters(filters)
+        if source == "ffn":
+            normalized = normalize_ffn_filters(filters)
+        else:
+            normalized = normalize_filters(filters)
         normalized["page"] = 1
+        if source != "ao3":
+            normalized["source"] = source
         now = db.utcnow()
         with db.connect(self.db_path) as conn:
             cursor = conn.execute(
-                "INSERT INTO jobs (kind, status, total, payload, message, created_at, updated_at) "
-                "VALUES ('bulk', 'queued', 0, ?, 'Collecting search result IDs…', ?, ?)",
+                "INSERT INTO jobs (source, kind, status, total, payload, message, created_at, updated_at) "
+                "VALUES (?, 'bulk', 'queued', 0, ?, 'Collecting search result IDs…', ?, ?)",
                 (
+                    source,
                     db.json_dumps(
                         {
                             "filters": normalized,
@@ -336,6 +558,7 @@ class DownloadManager:
                             "limit": limit,
                             "offset": offset,
                             "skip_existing": bool(skip_existing),
+                            "site_source": source,
                         }
                     ),
                     now,
@@ -348,7 +571,8 @@ class DownloadManager:
             self._notify_workers()
         return get_job(self.db_path, job_id)
 
-    def submit_update(self, work_ids: list[int], force: bool = False) -> dict:
+    def submit_update(self, work_ids: list[int], force: bool = False, source: str = "ao3") -> dict:
+        source = self._validate_source(source)
         ids: list[int] = []
         for raw in work_ids:
             try:
@@ -363,7 +587,7 @@ class DownloadManager:
         with db.connect(self.db_path) as conn:
             items = []
             for wid in ids:
-                work = store.get_work(conn, wid)
+                work = store.get_work(conn, source=source, work_id=wid)
                 if work is None:
                     continue
                 formats = [f["format"] for f in work.get("files", [])] or ["html"]
@@ -371,20 +595,43 @@ class DownloadManager:
             if not items:
                 raise ValueError("Selected works are not in the library.")
             cursor = conn.execute(
-                "INSERT INTO jobs (kind, status, total, payload, created_at, updated_at) "
-                "VALUES ('update', 'queued', ?, ?, ?, ?)",
-                (len(items), db.json_dumps({"force": bool(force)}), now, now),
+                "INSERT INTO jobs (source, kind, status, total, payload, created_at, updated_at) "
+                "VALUES (?, 'update', 'queued', ?, ?, ?, ?)",
+                (source, len(items), db.json_dumps({"force": bool(force)}), now, now),
             )
             job_id = cursor.lastrowid
             conn.executemany(
-                "INSERT INTO job_items (job_id, work_id, title, formats, status, updated_at) "
-                "VALUES (?, ?, ?, ?, 'queued', ?)",
-                [(job_id, wid, title, fmts, ts) for wid, title, fmts, ts in items],
+                "INSERT INTO job_items (job_id, source, work_id, title, formats, status, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, 'queued', ?)",
+                [(job_id, source, wid, title, fmts, ts) for wid, title, fmts, ts in items],
             )
             queued = self._finish_job_insert(conn, job_id)
         if queued:
             self._notify_workers()
         return get_job(self.db_path, job_id)
+
+    def submit_update_items(self, items: list[dict], force: bool = False) -> list[dict]:
+        grouped: dict[str, list[int]] = {}
+        order: list[str] = []
+        for entry in items or []:
+            source = str(entry.get("source") or "ao3").strip().lower()
+            raw_id = entry.get("id", entry.get("work_id"))
+            try:
+                wid = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            if source not in grouped:
+                grouped[source] = []
+                order.append(source)
+            if wid not in grouped[source]:
+                grouped[source].append(wid)
+        jobs = []
+        for source in order:
+            if grouped[source]:
+                jobs.append(self.submit_update(grouped[source], force=force, source=source))
+        if not jobs:
+            raise ValueError("Selected works are not in the library.")
+        return jobs
 
     # -------------------------------------------------------------- job controls
     def pause_all(self) -> bool:
@@ -467,13 +714,16 @@ class DownloadManager:
             raise ValueError("Direction must be 'up' or 'down'.")
         moved = False
         with db.connect(self.db_path) as conn:
-            row = conn.execute("SELECT status FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            row = conn.execute("SELECT status, source FROM jobs WHERE id = ?", (job_id,)).fetchone()
             if row is None:
                 return None
             if row["status"] in {"queued", "paused"}:
+                # Each source pool claims its own queue, so reordering only
+                # needs to affect jobs belonging to the same source.
                 rows = conn.execute(
-                    "SELECT id FROM jobs WHERE status IN ('queued', 'paused') "
-                    "ORDER BY CASE WHEN sort_order > 0 THEN sort_order ELSE id END, id"
+                    "SELECT id FROM jobs WHERE status IN ('queued', 'paused') AND source = ? "
+                    "ORDER BY CASE WHEN sort_order > 0 THEN sort_order ELSE id END, id",
+                    (row["source"] or "ao3",),
                 ).fetchall()
                 ids = [int(item["id"]) for item in rows]
                 index = ids.index(job_id)
@@ -491,26 +741,39 @@ class DownloadManager:
         return get_job(self.db_path, job_id)
 
     # ---------------------------------------------------------------- runner
-    def _worker_should_exit(self) -> bool:
+    def _worker_should_exit(self, source: str = "ao3") -> bool:
         current = threading.current_thread()
         with self._worker_lock:
-            alive = self._alive_workers_locked()
-            if len(alive) > self._target_workers and current in alive:
-                self._threads.remove(current)
-                return True
+            if source == "ao3":
+                alive = self._alive_workers_locked()
+                target = self._target_workers
+                if len(alive) > target and current in alive:
+                    self._threads.remove(current)
+                    return True
+            else:
+                threads = self._extra_threads.setdefault(source, [])
+                alive = [thread for thread in threads if thread.is_alive()]
+                self._extra_threads[source] = alive
+                target = self._pool_targets.get(source, 1)
+                if len(alive) > target and current in alive:
+                    threads.remove(current)
+                    return True
         return False
 
-    def _remove_current_worker(self) -> None:
+    def _remove_current_worker(self, source: str = "ao3") -> None:
         current = threading.current_thread()
         with self._worker_lock:
-            if current in self._threads:
-                self._threads.remove(current)
+            if source == "ao3":
+                if current in self._threads:
+                    self._threads.remove(current)
+            elif current in self._extra_threads.get(source, []):
+                self._extra_threads[source].remove(current)
 
-    def _job_loop(self) -> None:
+    def _job_loop(self, source: str = "ao3") -> None:
         while not self._stop.is_set():
-            if self._worker_should_exit():
+            if self._worker_should_exit(source):
                 return
-            job_id = self._claim_next_job()
+            job_id = self._claim_next_job(source)
             if job_id is None:
                 with self._wake:
                     if self._stop.is_set():
@@ -528,22 +791,24 @@ class DownloadManager:
                         (f"Unexpected error: {exc}", db.utcnow(), job_id),
                     )
 
-    def _claim_next_job(self) -> int | None:
-        """Atomically claim the next runnable queued job in queue order."""
+    def _claim_next_job(self, source: str = "ao3") -> int | None:
+        """Atomically claim the next runnable queued job for one source pool."""
+        source = str(source or "ao3").lower()
         while not self._stop.is_set():
             with db.connect(self.db_path) as conn:
                 row = conn.execute(
-                    "SELECT id FROM jobs WHERE status = 'queued' "
+                    "SELECT id FROM jobs WHERE status = 'queued' AND source = ? "
                     "ORDER BY CASE WHEN sort_order > 0 THEN sort_order ELSE id END, id "
-                    "LIMIT 1"
+                    "LIMIT 1",
+                    (source,),
                 ).fetchone()
                 if row is None:
                     return None
                 job_id = int(row["id"])
                 cursor = conn.execute(
                     "UPDATE jobs SET status = 'running', pause_requested = 0, updated_at = ? "
-                    "WHERE id = ? AND status = 'queued'",
-                    (db.utcnow(), job_id),
+                    "WHERE id = ? AND status = 'queued' AND source = ?",
+                    (db.utcnow(), job_id, source),
                 )
                 if cursor.rowcount == 1:
                     return job_id
@@ -579,10 +844,11 @@ class DownloadManager:
             if row["status"] != "running":
                 return
             kind = row["kind"]
+            source = row["source"] or "ao3"
             payload = db.json_loads(row["payload"], {})
 
         if kind == "bulk":
-            self._run_bulk_collector(job_id, payload)
+            self._run_bulk_collector(job_id, payload, source)
             return
 
         with db.connect(self.db_path) as conn:
@@ -598,8 +864,8 @@ class DownloadManager:
             )
 
         if items:
-            workers = max(1, self.settings.concurrency)
-            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ao3-dl") as pool:
+            workers = self._source_concurrency(source)
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix=f"{source}-dl") as pool:
                 futures = {
                     pool.submit(self._process_item, job_id, item, payload): item for item in items
                 }
@@ -611,7 +877,7 @@ class DownloadManager:
 
         self._finalize_job(job_id, payload)
 
-    def _ready_library_ids(self, formats: list[str]) -> set[int]:
+    def _ready_library_ids(self, formats: list[str], source: str = "ao3") -> set[int]:
         """Return work IDs in the library that have all requested formats on disk."""
         wanted = set(formats)
         if not wanted:
@@ -619,9 +885,9 @@ class DownloadManager:
         placeholders = ",".join("?" for _ in wanted)
         with db.connect(self.db_path) as conn:
             rows = conn.execute(
-                f"SELECT work_id, format, relative_path FROM files "
-                f"WHERE format IN ({placeholders})",
-                tuple(sorted(wanted)),
+                f"SELECT source, work_id, format, relative_path FROM files "
+                f"WHERE source = ? AND format IN ({placeholders})",
+                (source, *tuple(sorted(wanted))),
             ).fetchall()
         by_work: dict[int, dict[str, str]] = {}
         for row in rows:
@@ -643,11 +909,16 @@ class DownloadManager:
                 ready.add(work_id)
         return ready
 
-    def _run_bulk_collector(self, job_id: int, payload: dict) -> None:
+    def _run_bulk_collector(self, job_id: int, payload: dict, source: str = "ao3") -> None:
         """Scrape result IDs once and queue download jobs by exact IDs as chunks fill."""
-        filters = normalize_filters(payload.get("filters") or {})
-        formats = _normalize_formats(payload.get("formats"))
+        source = str(source or "ao3").lower()
+        if source == "ffn":
+            filters = normalize_ffn_filters(payload.get("filters") or {})
+        else:
+            filters = normalize_filters(payload.get("filters") or {})
+        formats = _normalize_formats(payload.get("formats"), source)
         skip_existing = bool(payload.get("skip_existing"))
+        client = self.source_client(source)
         limit = max(
             1,
             min(
@@ -680,20 +951,21 @@ class DownloadManager:
             skipped = max(0, int(saved.get("skipped") or 0))
         except (TypeError, ValueError):
             skipped = 0
-        ready_existing = self._ready_library_ids(formats) if skip_existing else set()
+        ready_existing = self._ready_library_ids(formats, source) if skip_existing else set()
         try:
             queued_job_ids = [int(value) for value in (saved.get("queued_job_ids") or [])]
         except (TypeError, ValueError):
             queued_job_ids = []
         queued_count = max(0, len(collected) - len(pending))
+        default_per_page = self._source_per_page(source, filters)
         try:
-            page = max(1, int(saved.get("page") or (offset // 20 + 1)))
+            page = max(1, int(saved.get("page") or (offset // default_per_page + 1)))
         except (TypeError, ValueError):
-            page = offset // 20 + 1
+            page = offset // default_per_page + 1
         try:
-            skip = max(0, int(saved.get("skip", offset % 20)))
+            skip = max(0, int(saved.get("skip", offset % default_per_page)))
         except (TypeError, ValueError):
-            skip = offset % 20
+            skip = offset % default_per_page
         first_page = bool(saved.get("first_page", True))
 
         def finish_cancelled() -> None:
@@ -775,12 +1047,13 @@ class DownloadManager:
             scanned_before = queued_count + skipped
             meta = {
                 "source": "bulk",
+                "site_source": source,
                 "collector_job_id": job_id,
                 "chunk_index": len(queued_job_ids) + 1,
                 "results_start": offset + scanned_before + 1,
                 "results_end": offset + scanned_before + len(chunk),
             }
-            created = self.submit_download(ids, formats, titles, meta=meta)
+            created = self.submit_download(ids, formats, titles, meta=meta, source=source)
             if created and created.get("id"):
                 queued_job_ids.append(int(created["id"]))
             queued_count += len(chunk)
@@ -809,7 +1082,7 @@ class DownloadManager:
                     return
                 page_filters = dict(filters)
                 page_filters["page"] = page
-                result = self.client.search(page_filters, priority="low")
+                result = client.search(page_filters, priority="low")
                 cancel, paused = self._job_controls(job_id)
                 if cancel:
                     finish_cancelled()
@@ -957,6 +1230,13 @@ class DownloadManager:
                 ),
             )
 
+    def _set_item_message(self, item_id: int, message: str | None) -> None:
+        with db.connect(self.db_path) as conn:
+            conn.execute(
+                "UPDATE job_items SET message = ?, updated_at = ? WHERE id = ?",
+                (message, db.utcnow(), item_id),
+            )
+
     def _process_item(self, job_id: int, item: dict, payload: dict) -> None:
         now = db.utcnow()
         cancel, paused = self._job_controls(job_id)
@@ -975,25 +1255,44 @@ class DownloadManager:
 
         with db.connect(self.db_path) as conn:
             conn.execute(
-                "UPDATE job_items SET status = 'running', updated_at = ? WHERE id = ?",
+                "UPDATE job_items SET status = 'running', message = NULL, updated_at = ? "
+                "WHERE id = ?",
                 (now, item["id"]),
             )
 
         kind_row = None
         with db.connect(self.db_path) as conn:
-            kind_row = conn.execute("SELECT kind FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            kind_row = conn.execute(
+                "SELECT kind, source FROM jobs WHERE id = ?", (job_id,)
+            ).fetchone()
         kind = kind_row["kind"] if kind_row else "download"
+        job_source = (kind_row["source"] if kind_row else None) or "ao3"
+        item_source = str(item.get("source") or job_source or "ao3").lower()
 
         status = "done"
         error: str | None = None
         files: list[str] = []
+
+        def report_progress(done, total, label=None) -> None:
+            try:
+                if not total or int(total) <= 1:
+                    return
+                text = f"Chapter {int(done)}/{int(total)}"
+                if label:
+                    text += f": {label}"
+                self._set_item_message(item["id"], text[:500])
+            except Exception:  # pragma: no cover - progress is best-effort
+                pass
+
         try:
             if kind == "update":
-                result = self._update_one(item, payload)
+                result = self._update_one(item_source, item, payload, progress=report_progress)
             elif kind == "convert":
                 result = self._convert_one(item)
             else:
-                result = self._download_one(item["work_id"], item["formats"])
+                result = self._download_one(
+                    item_source, item["work_id"], item["formats"], progress=report_progress
+                )
             status = result.get("status", "done")
             files = result.get("files", [])
             warnings = result.get("warnings") or []
@@ -1009,9 +1308,10 @@ class DownloadManager:
 
         with db.connect(self.db_path) as conn:
             conn.execute(
-                "UPDATE job_items SET status = ?, error = ?, files_created = ?, updated_at = ? "
-                "WHERE id = ?",
-                (status, error, db.json_dumps(files), db.utcnow(), item["id"]),
+                "UPDATE job_items SET status = ?, error = ?, files_created = ?, "
+                "message = CASE WHEN ? IN ('done', 'skipped') THEN message ELSE NULL END, "
+                "updated_at = ? WHERE id = ?",
+                (status, error, db.json_dumps(files), status, db.utcnow(), item["id"]),
             )
             self._update_job_counts(conn, job_id)
 
@@ -1094,25 +1394,81 @@ class DownloadManager:
             self._notify_workers()
 
     # ------------------------------------------------------------- work logic
+    def _download_with_client(
+        self,
+        client,
+        source: str,
+        fetch: dict,
+        fmt: str,
+        destination: Path,
+        work_id: int,
+        progress=None,
+    ) -> int:
+        # Prefer the progressive download method unless a fake/legacy client
+        # overrode download_work_file on the instance (as tests do).
+        overrides = getattr(client, "__dict__", {})
+        if progress is not None and (
+            "download_work_file_with_progress" in overrides
+            or (
+                hasattr(client, "download_work_file_with_progress")
+                and "download_work_file" not in overrides
+            )
+        ):
+            return client.download_work_file_with_progress(
+                fetch, fmt, destination, priority="low", progress=progress
+            )
+        if hasattr(client, "download_work_file"):
+            return client.download_work_file(fetch, fmt, destination, priority="low")
+        # Backwards-compatible path for minimal fake/legacy AO3 clients.
+        available_urls = fetch.get("format_urls") or {}
+        if fmt in available_urls:
+            return client.download_to_path(
+                available_urls[fmt],
+                destination,
+                fmt,
+                referer=f"{client.base_url}/works/{work_id}",
+            )
+        if fmt == "html":
+            return client.download_html_fallback(work_id, destination)
+        raise DownloadError(f"{fmt.upper()} is not available for this work.")
+
     def _download_one(
-        self, work_id: int, formats: list[str] | None, prefetched: dict | None = None
+        self,
+        source: str,
+        work_id: int,
+        formats: list[str] | None,
+        prefetched: dict | None = None,
+        progress=None,
     ) -> dict:
-        with self._locked_work(work_id):
-            return self._download_one_locked(work_id, formats, prefetched)
+        with self._locked_work(source, work_id):
+            return self._download_one_locked(
+                source, work_id, formats, prefetched, progress=progress
+            )
 
     def _download_one_locked(
-        self, work_id: int, formats: list[str] | None, prefetched: dict | None = None
+        self,
+        source: str,
+        work_id: int,
+        formats: list[str] | None,
+        prefetched: dict | None = None,
+        progress=None,
     ) -> dict:
-        requested = _normalize_formats(formats)
-        fetch = prefetched or self.client.fetch_work(work_id, priority="low")
-        work_meta = fetch["work"]
+        source = str(source or "ao3").lower()
+        client = self.source_client(source)
+        requested = _normalize_formats(formats, source)
+        fetch = prefetched or client.fetch_work(work_id, priority="low")
+        work_meta = dict(fetch["work"])
+        work_meta["source"] = work_meta.get("source") or source
         available_urls: dict[str, str] = fetch.get("format_urls") or {}
+        available_formats = {str(fmt).strip().lower() for fmt in (fetch.get("formats") or [])}
+        if not available_formats and available_urls:
+            available_formats = set(available_urls)
         work_id = int(work_id)
 
         with db.connect(self.db_path) as conn:
-            existing = store.get_work(conn, work_id)
+            existing = store.get_work(conn, source=source, work_id=work_id)
         existing_folder = existing.get("folder") if existing else None
-        folder = existing_folder or folder_for_work(work_meta)
+        folder = existing_folder or folder_for_work(work_meta, source)
 
         downloaded: list[tuple[str, str, int]] = []
         warnings: list[str] = []
@@ -1122,19 +1478,19 @@ class DownloadManager:
             filename = filename_for_format(work_meta.get("title"), work_id, fmt)
             relative = f"{folder}/{filename}"
             destination = safe_join(self.settings.downloads_dir, relative)
+            if fmt not in available_formats and not (fmt == "html" and source == "ao3"):
+                warnings.append(f"{fmt.upper()} is not available for this work")
+                continue
             try:
-                if fmt in available_urls:
-                    size = self.client.download_to_path(
-                        available_urls[fmt],
-                        destination,
-                        fmt,
-                        referer=f"{self.client.base_url}/works/{work_id}",
-                    )
-                elif fmt == "html":
-                    size = self.client.download_html_fallback(work_id, destination)
-                else:
-                    warnings.append(f"{fmt.upper()} is not available for this work")
-                    continue
+                size = self._download_with_client(
+                    client,
+                    source,
+                    fetch,
+                    fmt,
+                    destination,
+                    work_id,
+                    progress=progress,
+                )
             except LoginRequiredError as exc:
                 fatal_login = exc
                 if not downloaded:
@@ -1148,13 +1504,22 @@ class DownloadManager:
 
         now = db.utcnow()
         with db.connect(self.db_path) as conn:
-            existing = store.get_work(conn, work_id)
+            existing = store.get_work(conn, source=source, work_id=work_id)
             old_files = {f["format"]: f for f in (existing or {}).get("files", [])}
             if existing or downloaded:
                 store.upsert_work(conn, work_meta, folder=folder)
                 for fmt, relative, size in downloaded:
-                    store.set_work_folder(conn, work_id, folder)
-                    store.record_file(conn, work_id, fmt, relative, size, now)
+                    store.set_work_folder(conn, source=source, work_id=work_id, folder=folder)
+                    store.record_file(
+                        conn,
+                        source=source,
+                        work_id=work_id,
+                        fmt=fmt,
+                        relative_path=relative,
+                        size=size,
+                        downloaded_at=now,
+                        origin=source,
+                    )
                     old = old_files.get(fmt)
                     if old and old["relative_path"] != relative:
                         try:
@@ -1181,27 +1546,37 @@ class DownloadManager:
         from .library.epub import EpubConversionError, convert_work_to_epub
 
         work_id = int(item["work_id"])
+        source = str(item.get("source") or "ao3").lower()
         try:
-            with self._locked_work(work_id):
-                convert_work_to_epub(self.settings, work_id, skip_existing=True)
+            with self._locked_work(source, work_id):
+                convert_work_to_epub(self.settings, work_id, source=source, skip_existing=True)
             return {"status": "done", "files": ["epub"], "warnings": []}
         except EpubConversionError as exc:
             if exc.skipped:
                 return {"status": "skipped", "files": [], "warnings": [str(exc)]}
             raise
 
-    def _update_one(self, item: dict, payload: dict) -> dict:
+    def _update_one(self, source: str, item: dict, payload: dict, progress=None) -> dict:
+        source = str(source or item.get("source") or "ao3").lower()
+        client = self.source_client(source)
         work_id = int(item["work_id"])
         force = bool(payload.get("force"))
-        fetch = self.client.fetch_work(work_id, priority="low")
-        work_meta = fetch["work"]
+        fetch = client.fetch_work(work_id, priority="low")
+        work_meta = dict(fetch["work"])
+        work_meta["source"] = work_meta.get("source") or source
         with db.connect(self.db_path) as conn:
-            existing = store.get_work(conn, work_id)
+            existing = store.get_work(conn, source=source, work_id=work_id)
         if existing is None:
             raise DownloadError(f"Work {work_id} is not in the library. Download it first.")
 
-        stored_ts = existing.get("ao3_updated_at")
-        new_ts = work_meta.get("ao3_updated_at")
+        if source == "ffn":
+            stored_ts = existing.get("source_updated_at")
+            new_ts = work_meta.get("source_updated_at")
+            if new_ts is None:
+                new_ts = (work_meta.get("source_meta") or {}).get("updated_ts")
+        else:
+            stored_ts = existing.get("ao3_updated_at") or existing.get("source_updated_at")
+            new_ts = work_meta.get("ao3_updated_at") or work_meta.get("source_updated_at")
         content_changed = bool(new_ts is not None and stored_ts != new_ts)
         chapter_changed = existing.get("chapters_current") != work_meta.get("chapters_current")
         date_changed = existing.get("updated_at") != work_meta.get("updated_at")
@@ -1225,6 +1600,6 @@ class DownloadManager:
             return {"status": "skipped", "files": [], "warnings": []}
 
         formats = [file["format"] for file in existing.get("files", [])] or ["html"]
-        result = self._download_one(work_id, formats, prefetched=fetch)
+        result = self._download_one(source, work_id, formats, prefetched=fetch, progress=progress)
         result["status"] = "done"
         return result

@@ -215,9 +215,21 @@ Format adapters under one native reader shell:
 - [x] App launcher icon (legacy mipmaps + adaptive icon)
 
 ### Settings & account
-- [x] Runtime settings get/update/reset
+- [x] Runtime settings get/update/reset (AO3 + FanFiction.Net sections)
 - [x] AO3 login, cookie import, verify, logout
 - [x] Full cache management UI (offline files, reader images, EPUB picture cache cleared)
+
+### Multi-source (FF.net + source-scoped cache)
+- [x] Models parse `source`, `source_meta`, source capabilities, and FF.net filters
+- [x] Source-aware API routing with AO3 legacy-route compatibility
+- [x] Search source switcher + FF.net filter sheet + source-aware downloads
+- [x] Library source filter/badges, source metadata, source-aware selection/actions
+- [x] Reader route/source-aware progress, HTML/EPUB/PDF paths, image proxy paths
+- [x] Queue source badges and source-scoped move ordering
+- [x] Per-source runtime settings (spacing/workers/concurrency/timeout/retries)
+- [x] Drift schema v4 source-scoped cache/offline keys with v3 AO3 migration
+- [x] Offline export filename/cache isolation and local progress source isolation
+- [x] Widget/unit tests for source models, routing, cache isolation, and migration
 
 ### Polish & release
 - [x] Pending reading-progress sync queue + local per-format EPUB/PDF progress

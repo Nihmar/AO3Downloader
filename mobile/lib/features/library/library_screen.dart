@@ -36,7 +36,9 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
   String? _error;
   int _requestId = 0;
   CancelToken? _cancelToken;
-  final Set<int> _selected = {};
+  final Set<String> _selected = {};
+
+  String _workKey(LibraryWork work) => '${work.source}:${work.id}';
 
   @override
   bool get wantKeepAlive => true;
@@ -72,7 +74,10 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
 
   Future<void> _loadFacets() async {
     try {
-      final facets = await ref.read(libraryRepositoryProvider).facets();
+      final source = _filters.source.trim();
+      final facets = await ref
+          .read(libraryRepositoryProvider)
+          .facets(source: source.isEmpty ? null : source);
       if (!mounted) return;
       setState(() => _facets = facets);
     } on Object {
@@ -163,7 +168,10 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
     var facets = _facets;
     if (facets == null) {
       try {
-        facets = await ref.read(libraryRepositoryProvider).facets();
+        final source = _filters.source.trim();
+        facets = await ref
+            .read(libraryRepositoryProvider)
+            .facets(source: source.isEmpty ? null : source);
         if (mounted) setState(() => _facets = facets);
       } on Object {
         return const [];
@@ -192,7 +200,8 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
     final response = _response;
     if (response == null) return;
     final works = [
-      for (final item in response.works) item.id == updated.id ? updated : item,
+      for (final item in response.works)
+        item.id == updated.id && item.source == updated.source ? updated : item,
     ];
     setState(() {
       _response = LibrarySearchResponse(
@@ -207,12 +216,14 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
     });
   }
 
-  void _removeWork(int workId) {
+  void _removeWork(LibraryWork removed) {
     final response = _response;
     if (response == null) return;
-    final works = response.works.where((item) => item.id != workId).toList(growable: false);
+    final works = response.works
+        .where((item) => !(item.id == removed.id && item.source == removed.source))
+        .toList(growable: false);
     setState(() {
-      _selected.remove(workId);
+      _selected.remove(_workKey(removed));
       _response = LibrarySearchResponse(
         works: works,
         total: response.total > 0 ? response.total - 1 : 0,
@@ -242,7 +253,9 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
   Future<void> _convertSingle(LibraryWork work) async {
     if (_fromCache) return;
     try {
-      final updated = await ref.read(libraryRepositoryProvider).convertSingle(work.id);
+      final updated = await ref
+          .read(libraryRepositoryProvider)
+          .convertSingle(work.id, source: work.source);
       if (!mounted) return;
       _replaceWork(updated);
       _showMessage('EPUB created.');
@@ -253,13 +266,15 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
     }
   }
 
-  Future<void> _updateWorks(List<int> ids) async {
-    if (ids.isEmpty || _fromCache) return;
+  Future<void> _updateWorks(List<LibraryWork> works) async {
+    if (works.isEmpty || _fromCache) return;
     try {
-      final job = await ref.read(libraryRepositoryProvider).updateWorks(ids);
+      final job = await ref.read(libraryRepositoryProvider).updateItems([
+        for (final work in works) {'source': work.source, 'id': work.id},
+      ]);
       if (!mounted) return;
       _showMessage(
-        'Update queued for ${ids.length} work${ids.length == 1 ? '' : 's'} (job #${job.id}).',
+        'Update queued for ${works.length} work${works.length == 1 ? '' : 's'} (job #${job.id}).',
         action: _queueAction(),
       );
     } on ApiException catch (error) {
@@ -286,9 +301,9 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
     );
     if (confirmed != true || !mounted) return;
     try {
-      await ref.read(libraryRepositoryProvider).deleteWork(work.id);
+      await ref.read(libraryRepositoryProvider).deleteWork(work.id, source: work.source);
       if (!mounted) return;
-      _removeWork(work.id);
+      _removeWork(work);
       _showMessage('Deleted "${work.title}" from the library.');
     } on ApiException catch (error) {
       _showMessage(error.message);
@@ -297,13 +312,22 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
     }
   }
 
+  List<LibraryWork> _selectedWorks() {
+    final works = _response?.works ?? const <LibraryWork>[];
+    return [
+      for (final work in works)
+        if (_selected.contains(_workKey(work))) work,
+    ];
+  }
+
   Future<void> _deleteSelected() async {
     if (_selected.isEmpty || _fromCache) return;
-    final ids = _selected.toList(growable: false);
+    final selected = _selectedWorks();
+    if (selected.isEmpty) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text('Delete ${ids.length} work${ids.length == 1 ? '' : 's'}?'),
+        title: Text('Delete ${selected.length} work${selected.length == 1 ? '' : 's'}?'),
         content: const Text(
           'Delete the selected works and all their downloaded files from the server? This cannot be undone.',
         ),
@@ -316,13 +340,15 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
     if (confirmed != true || !mounted) return;
     var deleted = 0;
     final failures = <String>[];
-    for (final id in ids) {
+    for (final work in selected) {
       try {
-        await ref.read(libraryRepositoryProvider).deleteWork(id);
+        await ref
+            .read(libraryRepositoryProvider)
+            .deleteWork(work.id, source: work.source);
         deleted += 1;
-        if (mounted) _removeWork(id);
+        if (mounted) _removeWork(work);
       } on Object catch (error) {
-        failures.add('#$id: $error');
+        failures.add('#${work.id}: $error');
       }
     }
     if (!mounted) return;
@@ -335,13 +361,18 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
 
   Future<void> _convertSelected() async {
     if (_selected.isEmpty || _fromCache) return;
-    final ids = _selected.toList(growable: false);
+    final selected = _selectedWorks();
+    if (selected.isEmpty) return;
     try {
-      final job = await ref.read(libraryRepositoryProvider).convertBulk(workIds: ids);
+      final job = await ref.read(libraryRepositoryProvider).convertBulk(
+        items: [
+          for (final work in selected) {'source': work.source, 'id': work.id},
+        ],
+      );
       if (!mounted) return;
       setState(() => _selected.clear());
       _showMessage(
-        'Queued EPUB conversion for ${ids.length} work${ids.length == 1 ? '' : 's'} (job #${job.id}).',
+        'Queued EPUB conversion for ${selected.length} work${selected.length == 1 ? '' : 's'} (job #${job.id}).',
         action: _queueAction(),
       );
     } on ApiException catch (error) {
@@ -393,10 +424,11 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
   void _toggleSelectPage(List<LibraryWork> works, bool checked) {
     setState(() {
       for (final work in works) {
+        final key = _workKey(work);
         if (checked) {
-          _selected.add(work.id);
+          _selected.add(key);
         } else {
-          _selected.remove(work.id);
+          _selected.remove(key);
         }
       }
     });
@@ -423,8 +455,8 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
     final response = _response;
     final works = response?.works ?? const <LibraryWork>[];
     final activeFilters = _filters.activeFilterCount;
-    final allSelected = works.isNotEmpty && works.every((work) => _selected.contains(work.id));
-    final someSelected = works.any((work) => _selected.contains(work.id));
+    final allSelected = works.isNotEmpty && works.every((work) => _selected.contains(_workKey(work)));
+    final someSelected = works.any((work) => _selected.contains(_workKey(work)));
 
     return RefreshIndicator(
       onRefresh: _refreshAll,
@@ -443,7 +475,7 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'Your downloaded AO3 works. Filter them like on AO3, manage files, or update from AO3.',
+                    'Your downloaded AO3 and FanFiction.Net works. Filter them, manage files, or update from the source.',
                     style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
                   ),
                   const SizedBox(height: 12),
@@ -456,6 +488,40 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
                         onPressed: () => _openFilters(meta),
                         icon: const Icon(Icons.tune, size: 18),
                         label: Text(activeFilters == 0 ? 'Filters' : 'Filters ($activeFilters)'),
+                      ),
+                      InputDecorator(
+                        decoration: const InputDecoration(
+                          labelText: 'Source',
+                          isDense: true,
+                          border: OutlineInputBorder(),
+                          contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        ),
+                        child: DropdownButtonHideUnderline(
+                          child: DropdownButton<String>(
+                            value: _filters.source.isEmpty ? '' : _filters.source,
+                            isDense: true,
+                            items: const [
+                              DropdownMenuItem(value: '', child: Text('All sources')),
+                              DropdownMenuItem(value: 'ao3', child: Text('AO3')),
+                              DropdownMenuItem(value: 'ffn', child: Text('FanFiction.Net')),
+                            ],
+                            onChanged: _loading
+                                ? null
+                                : (value) {
+                                    final next = value ?? '';
+                                    final updated = next.isEmpty
+                                        ? SearchFilters.fromJson({
+                                            ..._filters.toJson(),
+                                            'source': '',
+                                          }).withPage(1)
+                                        : _filters.withSource(next);
+                                    setState(() => _selected.clear());
+                                    _filters = updated;
+                                    unawaited(_loadFacets());
+                                    _runSearch(filters: updated, page: 1, clearSelection: true);
+                                  },
+                          ),
+                        ),
                       ),
                       OutlinedButton.icon(
                         onPressed: _fromCache ? null : _convertAll,
@@ -597,7 +663,7 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
                             label: Text('Convert selected (${_selected.length})'),
                           ),
                           OutlinedButton.icon(
-                            onPressed: _fromCache ? null : () => _updateWorks(_selected.toList()),
+                            onPressed: _fromCache ? null : () => _updateWorks(_selectedWorks()),
                             icon: const Icon(Icons.refresh, size: 18),
                             label: Text('Update selected (${_selected.length})'),
                           ),
@@ -631,14 +697,14 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          activeFilters > 0
+                          activeFilters > 0 || _filters.source.isNotEmpty
                               ? 'No downloaded works match these filters. Try loosening them or clearing the filters.'
-                              : 'Search AO3 for a work and download it — it will appear here with all of its formats and metadata.',
+                              : 'Search AO3 or FanFiction.Net for a work and download it — it will appear here with all of its formats and metadata.',
                           textAlign: TextAlign.center,
                           style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                         ),
                         const SizedBox(height: 12),
-                        if (activeFilters > 0)
+                        if (activeFilters > 0 || _filters.source.isNotEmpty)
                           OutlinedButton.icon(
                             onPressed: () => _runSearch(
                               filters: SearchFilters.empty(),
@@ -652,7 +718,7 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
                           FilledButton.icon(
                             onPressed: () => context.go('/search'),
                             icon: const Icon(Icons.search, size: 18),
-                            label: const Text('Search AO3'),
+                            label: const Text('Search works'),
                           ),
                       ],
                     ),
@@ -670,13 +736,14 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
                       padding: EdgeInsets.only(bottom: index == works.length - 1 ? 0 : 12),
                       child: LibraryWorkCard(
                         work: work,
-                        selected: _selected.contains(work.id),
+                        selected: _selected.contains(_workKey(work)),
                         onSelectionChanged: (checked) {
                           setState(() {
+                            final key = _workKey(work);
                             if (checked) {
-                              _selected.add(work.id);
+                              _selected.add(key);
                             } else {
-                              _selected.remove(work.id);
+                              _selected.remove(key);
                             }
                           });
                         },
@@ -684,9 +751,10 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
                         onRead: _readableFormat(work) == null
                             ? null
                             : () => context.push(
-                                '/read/${work.id}?format=${_readableFormat(work)}',
+                                '/read/${work.id}?format=${_readableFormat(work)}'
+                                '${work.isFfn ? '&source=ffn' : ''}',
                               ),
-                        onUpdate: () => _updateWorks([work.id]),
+                        onUpdate: () => _updateWorks([work]),
                         onDelete: () => _deleteWork(work),
                         onConvertEpub: () => _convertSingle(work),
                       ),

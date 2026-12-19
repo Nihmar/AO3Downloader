@@ -4,19 +4,26 @@ library;
 import '../../core/api_client.dart';
 
 final class AuthStatus {
-  const AuthStatus({required this.authenticated, this.username, this.cookieCount = 0});
+  const AuthStatus({
+    required this.authenticated,
+    this.username,
+    this.cookieCount = 0,
+    this.supported = true,
+  });
 
   factory AuthStatus.fromJson(Map<String, dynamic> json) {
     return AuthStatus(
       authenticated: json['authenticated'] == true,
       username: json['username'] is String ? json['username'] as String : null,
       cookieCount: json['cookie_count'] is int ? json['cookie_count'] as int : int.tryParse('${json['cookie_count'] ?? ''}') ?? 0,
+      supported: json['supported'] != false,
     );
   }
 
   final bool authenticated;
   final String? username;
   final int cookieCount;
+  final bool supported;
 }
 
 final class RuntimeSettings {
@@ -30,6 +37,11 @@ final class RuntimeSettings {
     required this.bulkMax,
     required this.bulkCollectMax,
     required this.userAgent,
+    this.ffnMinInterval = 5,
+    this.ffnTimeout = 40,
+    this.ffnRetries = 2,
+    this.ffnConcurrency = 2,
+    this.ffnJobWorkers = 2,
   });
 
   factory RuntimeSettings.fromJson(Map<String, dynamic> json) {
@@ -56,6 +68,11 @@ final class RuntimeSettings {
       bulkMax: intValue('bulk_max', 200),
       bulkCollectMax: intValue('bulk_collect_max', 10000),
       userAgent: '${json['user_agent'] ?? ''}',
+      ffnMinInterval: doubleValue('ffn_min_interval', 5),
+      ffnTimeout: doubleValue('ffn_timeout', 40),
+      ffnRetries: intValue('ffn_retries', 2),
+      ffnConcurrency: intValue('ffn_concurrency', 2),
+      ffnJobWorkers: intValue('ffn_job_workers', 2),
     );
   }
 
@@ -68,6 +85,11 @@ final class RuntimeSettings {
   final int bulkMax;
   final int bulkCollectMax;
   final String userAgent;
+  final double ffnMinInterval;
+  final double ffnTimeout;
+  final int ffnRetries;
+  final int ffnConcurrency;
+  final int ffnJobWorkers;
 }
 
 final class SettingsRepository {
@@ -91,28 +113,39 @@ final class SettingsRepository {
     await _client.postJson('/api/settings/reset');
   }
 
-  Future<AuthStatus> authStatus() async {
-    return AuthStatus.fromJson(await _client.getJson('/api/auth/status'));
+  String _authPath(String source, String action) {
+    final normalized = source.trim().toLowerCase();
+    return normalized == 'ao3' || normalized.isEmpty
+        ? '/api/auth/$action'
+        : '/api/auth/$normalized/$action';
   }
 
-  Future<AuthStatus> login(String username, String password) async {
+  Future<AuthStatus> authStatus({String source = 'ao3'}) async {
+    return AuthStatus.fromJson(await _client.getJson(_authPath(source, 'status')));
+  }
+
+  Future<AuthStatus> login(
+    String username,
+    String password, {
+    String source = 'ao3',
+  }) async {
     await _client.postJson(
-      '/api/auth/login',
+      _authPath(source, 'login'),
       body: {'username': username, 'password': password},
     );
-    return authStatus();
+    return authStatus(source: source);
   }
 
-  Future<AuthStatus> importCookie(String cookie) async {
-    await _client.postJson('/api/auth/cookie', body: {'cookie': cookie});
-    return authStatus();
+  Future<AuthStatus> importCookie(String cookie, {String source = 'ao3'}) async {
+    await _client.postJson(_authPath(source, 'cookie'), body: {'cookie': cookie});
+    return authStatus(source: source);
   }
 
-  Future<AuthStatus> verify() async {
-    return AuthStatus.fromJson(await _client.postJson('/api/auth/verify'));
+  Future<AuthStatus> verify({String source = 'ao3'}) async {
+    return AuthStatus.fromJson(await _client.postJson(_authPath(source, 'verify')));
   }
 
-  Future<AuthStatus> logout() async {
-    return AuthStatus.fromJson(await _client.postJson('/api/auth/logout'));
+  Future<AuthStatus> logout({String source = 'ao3'}) async {
+    return AuthStatus.fromJson(await _client.postJson(_authPath(source, 'logout')));
   }
 }

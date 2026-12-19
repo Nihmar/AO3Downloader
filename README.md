@@ -1,16 +1,20 @@
 # AO3 Downloader
 
-A local web app for searching [Archive of Our Own (AO3)](https://archiveofourown.org),
-downloading works in every available format (HTML by default), and managing a
-local library with AO3-style filters.
+A local web app for searching [Archive of Our Own (AO3)](https://archiveofourown.org)
+and optionally [FanFiction.Net](https://www.fanfiction.net), downloading works
+(HTML by default, plus every format AO3 offers), and managing a local library
+with AO3-style filters. Each source has its own polite rate limiter and worker
+pool so AO3 and FanFiction.Net jobs can run concurrently.
 
 Built with Python + FastAPI, managed and run with [`uv`](https://docs.astral.sh/uv/).
 The UI is responsive (desktop and mobile) with dark and light themes.
 
-> **Unofficial project:** not affiliated with or endorsed by AO3 or the OTW.
-> Intended for personal, non-commercial offline reading only; do not deploy it
-> publicly or use it to host, redistribute, or commercialize AO3 content. See
-> [ACCEPTABLE_USE.md](ACCEPTABLE_USE.md) and AO3's Terms of Service before use.
+> **Unofficial project:** not affiliated with or endorsed by AO3, the OTW, or
+> FanFiction.Net. Intended for personal, non-commercial offline reading only;
+> do not deploy it publicly or use it to host, redistribute, or commercialize
+> content. See [ACCEPTABLE_USE.md](ACCEPTABLE_USE.md) and each site's Terms of
+> Service before use. FanFiction.Net support is opt-in (`FFN_ENABLED=true`) and
+> disabled by default.
 
 ## Features
 
@@ -49,8 +53,9 @@ The UI is responsive (desktop and mobile) with dark and light themes.
   - Every downloaded work is stored with metadata (authors, fandoms, tags,
     ratings, warnings, categories, stats, summary, timestamps)
   - Filter your local library much like AO3: fandom/character/relationship/tag
-    include and exclude, ratings, warnings, categories, completion, crossovers,
-    word count, date updated, language, stats, title/author, text search, format
+    include and exclude, source filter, FF.net genres (include/exclude), ratings,
+    warnings, categories, completion, crossovers, word count, date updated,
+    language, stats, title/author, text search, format
   - Open or save files, view full details, add/re-download formats from AO3,
     check for/update changed works, delete individual files or whole works
   - Select works in the library for bulk actions
@@ -77,7 +82,27 @@ The UI is responsive (desktop and mobile) with dark and light themes.
   - Converted EPUBs are marked with `origin = converted`; official AO3 EPUB
     files are never overwritten; per-book re-conversion of a converted EPUB is
     allowed
-- **Saved filter presets** shared between AO3 search and the library filters
+- **FanFiction.Net search and downloads (opt-in)**
+  - Disabled by default; enable with `FFN_ENABLED=true` and restart. Public
+    works only (no FF.net account login/cookie support and no bypass of age,
+    login, CAPTCHA, or Cloudflare challenges).
+  - Search by keywords (match any/title/summary) with or without a category
+    (paste a category URL such as `/book/Harry-Potter/`, or enter a category
+    ID/path), plus genre, rating, language, status, length, sort, crossover, and
+    character ID filters; paste a FanFiction.Net story/category/search URL or
+    story ID to open/download directly.
+  - Stories are fetched chapter by chapter with polite spacing (no official
+    combined download exists) and stored as one self-contained HTML file; the
+    reader and local EPUB conversion work on the assembled file without
+    re-fetching chapters.
+  - Bulk search-range collection queues FF.net download jobs by story ID with
+    per-source skip-existing support, separate request limiter, and independent
+    worker pool/concurrency settings; queue details show chapter-by-chapter
+    fetch progress for multi-chapter stories.
+  - Library records store the source and source-specific metadata (genres,
+    favorites/follows/reviews, pairing format, etc.); FF.net files live under
+    `downloads/FanFiction.net/...` and numeric ID collisions with AO3 are safe.
+- **Saved filter presets** scoped to their source (AO3 presets remain AO3)
 - **Editable settings in the web app** (Settings → Download & AO3 settings):
   request spacing (with 5s/2s/1s presets and rate-limit warning), workers,
   concurrency, timeout, retries, bulk limits, and User-Agent apply immediately
@@ -95,7 +120,7 @@ The UI is responsive (desktop and mobile) with dark and light themes.
 - **Prebuilt server binaries:** Linux x64 or Windows x64 (no Python install needed)
 - **Running from source:** Linux (or macOS) with [`uv`](https://docs.astral.sh/uv/getting-started/installation/)
 - **Android client:** Android 13+ (prebuilt APK)
-- Internet access to `archiveofourown.org`
+- Internet access to `archiveofourown.org` (and `fanfiction.net` if enabled)
 
 ## Using the GitHub Releases
 
@@ -208,13 +233,14 @@ the Python server.
 ## Configuration
 
 Most download, worker, bulk, timeout, and User-Agent settings can be changed at
-runtime in the web app under **Settings → Download & AO3 settings**. Changes are
-saved in `library.db`, apply immediately to new requests/jobs, and override the
-environment values below; **Reset to env defaults** restores the environment
-values. Request spacing is editable from 1 to 300 seconds (default and
-recommended: 5 seconds). Listener address, port, data directory, and AO3 base
-URL are read-only in the UI and still require editing the environment and
-restarting.
+runtime in the web app under **Settings → Download & source settings**, with
+separate sections for AO3 and FanFiction.Net. Changes are saved in `library.db`,
+apply immediately to new requests/jobs, and override the environment values
+below; **Reset to env defaults** restores the environment values. Request
+spacing is editable from 1 to 300 seconds per source (default and recommended:
+5 seconds; minimum 1 second). Listener address, port, data directory, source
+base URLs, and `FFN_ENABLED` are read-only in the UI and still require editing
+the environment and restarting.
 
 Set environment variables before running (all optional):
 
@@ -233,10 +259,18 @@ Set environment variables before running (all optional):
 | `AO3_BULK_COLLECT_MAX` | `10000` | Max results that one bulk request can collect IDs for |
 | `AO3_USER_AGENT` | Browser-like UA with app name and repo URL | Identifiable User-Agent sent to AO3 |
 | `AO3_BASE_URL` | `https://archiveofourown.org` | AO3 base URL (for tests/mirrors) |
+| `FFN_ENABLED` | `false` | Enable FanFiction.Net support (opt-in; restart required) |
+| `FFN_MIN_INTERVAL` | `5.0` | Minimum seconds between FanFiction.Net requests (independent limiter; minimum 1.0) |
+| `FFN_JOB_WORKERS` | `2` | FanFiction.Net background jobs processed simultaneously |
+| `FFN_CONCURRENCY` | `2` | FanFiction.Net stories downloaded in parallel inside each job |
+| `FFN_TIMEOUT` | `40.0` | FanFiction.Net HTTP timeout in seconds |
+| `FFN_RETRIES` | `2` | FanFiction.Net retries for rate limits/transient errors |
+| `FFN_BASE_URL` | `https://www.fanfiction.net` | FanFiction.Net base URL (for tests/mirrors) |
 
-Editable in the web app: request spacing, timeout, retries, background jobs,
-works per job, bulk default/max/collect limits, and User-Agent. Environment-only
-(requires restart): `AO3_HOST`, `AO3_PORT`, `AO3_DATA_DIR`, `AO3_BASE_URL`.
+Editable in the web app: per-source request spacing, timeout, retries,
+background jobs, works per job (plus AO3 bulk default/max/collect limits), and
+the shared User-Agent. Environment-only (requires restart): `AO3_HOST`,
+`AO3_PORT`, `AO3_DATA_DIR`, `AO3_BASE_URL`, `FFN_BASE_URL`, and `FFN_ENABLED`.
 
 ## Data layout
 
@@ -244,22 +278,36 @@ works per job, bulk default/max/collect limits, and User-Agent. Environment-only
 <AO3_DATA_DIR>/
   library.db
   downloads/
-    <Fandom>/
+    <Fandom>/                    # AO3 (unchanged layout)
       <Author(s)>/
         <Title> (<work-id>)/
           <Title>.html
           <Title>.epub
           ...
+    FanFiction.net/              # FF.net (distinct root to avoid collisions)
+      <Fandom>/
+        <Author(s)>/
+          <Title> (<story-id>)/
+            <Title>.html
+            <Title>.epub
 ```
 
 File and folder names are sanitized. Multi-author works appear as
 `Author One, Author Two`; the primary (first) fandom is used for the top folder.
+AO3 keeps its exact existing folder layout. On upgrade from an older
+single-source database, the server creates a one-time backup
+`library.db.bak-multisource` next to `library.db`, migrates all AO3 rows,
+files, tags, progress, presets, jobs, and items with composite `(source, id)`
+keys, and verifies foreign keys; existing AO3 data and paths are preserved.
 
 ## How it works
 
 - **Backend:** FastAPI + Uvicorn. SQLite stores works, normalized tags, files,
   jobs, presets, settings (including AO3 session cookies), with downloads and
-  background jobs managed in-process.
+  background jobs managed in-process. Works/files/tags/progress/presets/jobs
+  carry a `source` column with composite keys so AO3 and FF.net numeric IDs can
+  coexist. Each enabled source has its own client, limiter, and worker pool;
+  local EPUB conversion uses a small separate utility pool.
 - **AO3 client:** `src/ao3downloader/ao3/` uses `curl_cffi` for HTTP/2/TLS
   compatibility with AO3's web frontend and BeautifulSoup for parsing. It
   builds AO3 search URLs directly from the filter object, parses AO3
@@ -277,6 +325,13 @@ File and folder names are sanitized. Multi-author works appear as
   heavy ebook converter rather than a filter/search/library backend. Keeping a
   small dedicated client lets the app support every filter, the current
   download menu, and our auth/queue needs without unused dependencies.
+- **Source adapters:** `src/ao3downloader/sources/` defines the shared source
+  registry/capability metadata and AO3 adapter; `sources/ffn/` contains the
+  independent FF.net HTTP client, HTML parsers, filter/URL helpers, and
+  assembled-HTML book parser. FF.net has no official combined download, so the
+  client fetches the story/chapter pages with its own limiter and assembles one
+  self-contained HTML file; reader/EPUB dispatch parses that file without
+  re-fetching.
 - **AO3 HTML book model and EPUB:** `src/ao3downloader/ao3/book.py` parses AO3
   HTML downloads into sanitized chapters/metadata (AO3 preface/chapters/
   afterword shape, chapter notes/endnotes placement, chapter headings, internal
@@ -286,6 +341,37 @@ File and folder names are sanitized. Multi-author works appear as
 - **Frontend:** vanilla JS single-page app in `src/ao3downloader/static/`
   (hash routing, token inputs with autocomplete, modals, toasts, polling queue,
   reader and library selection). No external CDN or build toolchain.
+
+## FanFiction.Net support (opt-in)
+
+Set `FFN_ENABLED=true` before starting the server (see the configuration table)
+to show FanFiction.Net in the web and Android source switchers. It is disabled
+by default because FF.net's Terms of Service restrict automated clients that
+exceed human-like request rates; the app complies by using 5-second default
+spacing, public pages only, and stopping on blocks/challenges.
+
+- **Public works only:** no FF.net login/cookie support, no bypass of mature
+  gates, CAPTCHAs, or Cloudflare. Challenges/403/429 produce a clear error; wait
+  and retry later rather than trying to evade them. See
+  [ACCEPTABLE_USE.md](ACCEPTABLE_USE.md).
+- **Search scope:** keywords with match any/title/summary; category URL path or
+  category ID; genre (up to two), rating (K/K+/T/M/MA), language (FF.net language
+  IDs from its own filter list), completion status, word-count buckets, sort
+  (relevance/update/publish for keyword search; category URLs also accept the
+  numeric category sort IDs), crossovers filter, and character IDs. FF.net search
+  needs keywords or a category URL; a category URL is resolved to its numeric
+  category ID once and cached. Tag autocomplete is not available for FF.net.
+- **Downloads:** public story pages + one request per chapter; chapters are
+  sanitized and assembled into `<Title>.html` with metadata, then converted to
+  EPUB locally on request. Multi-chapter progress (`Chapter N/M`) is shown in
+  the queue item details. Format support is HTML (and locally converted EPUB);
+  PDF/MOBI/AZW3 are not advertised for FF.net. Note that multi-chapter works can
+  take substantial time at polite spacing.
+- **Library/migration:** FF.net works use a separate `FanFiction.Net/` folder
+  root, `origin = ffn` for downloaded files, `source = ffn` in DB/API payloads,
+  and source-scoped presets/tags/cache keys. AO3 legacy API routes remain
+  unchanged; source-aware routes live under `/api/sources/{source}/...` and
+  `/api/library/works/{source}/{work_id}...`.
 
 ## AO3 behaviour and troubleshooting
 
@@ -368,15 +454,22 @@ AO3 sessions, downloads, jobs, and the library on the server.
 
 Implemented so far: server URL setup/connection test, Material 3 light/dark
 theme, tabbed shell, typed API + Drift/SQLite cache foundation, settings
-(server/theme/cache), full Search (filters, autocomplete, presets, URL/work-ID
-parsing, results, pagination, selection, single/batch/bulk downloads, cached
-fallback), Queue (adaptive polling, pause/resume all, per-job
-pause/resume/cancel/reorder, lazy work details, cached offline snapshot), and
-Library (filters/facets, work details, offline file downloads, add formats,
+(server/theme/cache/per-source runtime), full Search (AO3 filters +
+autocomplete + presets, FanFiction.Net filter subset when enabled, source
+switcher, URL/work-ID parsing, results, pagination, selection, single/batch/
+bulk downloads, cached fallback), Queue (adaptive polling, pause/resume all,
+per-job pause/resume/cancel/reorder, source badges, lazy work details, cached
+offline snapshot), and Library (source filter/badges, filters/facets, work
+details with source metadata, offline file downloads, add formats,
 update/delete, EPUB conversion, cached fallback), queue notifications with
 WorkManager background checks, and the native reader (HTML, EPUB via the
 ported Niman MIT EPUB/Markdown stack, and PDF via pdfrx) with contents, font
 controls, progress sync, and offline progress queue.
+
+Drift cache schema v4 stores source alongside works, reading progress, and
+offline files so same numeric AO3/FF.net IDs never collide; older cached AO3
+rows migrate automatically as `source = ao3`. Source selectors, per-source
+download flows, and FF.net metadata/reader support are included.
 
 Also implemented: runtime settings and AO3 auth screens, global foreground job
 polling/queue badge, reader image proxy/cache, offline HTML reader prefetch,
@@ -425,32 +518,37 @@ To cut a release, bump the matching version (`pyproject.toml` or
 `mobile-vX.Y.Z`); the workflow validates tag versions and creates the GitHub
 Release.
 
-See [`FFN_PLAN.md`](FFN_PLAN.md) for the proposed multi-source refactor and
-FanFiction.Net integration plan (per-site limiters, concurrent worker pools,
-database/API/mobile migration, phased rollout).
+See [`FFN_PLAN.md`](FFN_PLAN.md) for the multi-source refactor and
+FanFiction.Net implementation plan/checklist (per-site limiters, concurrent
+worker pools, database/API/mobile migration, phased rollout).
 
 Tests cover filter URL building/parsing, HTML parsers (search results, work
 pages, restricted works), SQLite library filtering, background jobs/downloads
-with a fake AO3 client, the HTTP client (search, fetch, login, downloads,
-cookies, retries), AO3 HTML → book parsing and EPUB generation (including XHTML
-well-formedness, metadata, images and anchor rewriting), reader progress API,
+with fake AO3 and FF.net clients, the HTTP clients (search, fetch, login,
+downloads, cookies, retries, FF.net challenge/rate-limit errors), legacy DB
+migration preserving AO3 rows, FF.net fixtures and assembled HTML/EPUB
+conversion, per-source API/worker/settings flows, reader progress API,
 single/selection/whole-library conversion endpoints, and UI-facing API flows.
 
-## AO3 Terms of Service and acceptable use
+## Terms of Service and acceptable use
 
 This is an unofficial personal-use client. AO3's FAQ says bots/scripts for
 purposes that do not violate their policies are generally allowed, but scraping
 for commercial activity, advertising, commercial generative AI, or apps that
 host/paywall AO3 content is forbidden, and AO3 may restrict bots via
-robots.txt/rate limits or ban abusive programs. Please use this tool only for
-personal offline reading, keep request rates conservative, do not expose it
-publicly, do not host/redistribute/paywall downloaded works, do not bypass
-logins or access controls, and stop if AO3 restricts or asks you to stop.
+robots.txt/rate limits or ban abusive programs. FanFiction.Net's Terms of
+Service restrict automated systems that exceed human-reasonable request rates
+and robots.txt asks for a 5-second crawl delay; FF.net support is therefore
+opt-in with conservative per-source spacing and no challenge/login bypass. Both
+sites disallow AI training use. Please use this tool only for personal offline
+reading, keep request rates conservative, do not expose it publicly, do not
+host/redistribute/paywall downloaded works, do not bypass logins or access
+controls, and stop if a site restricts or asks you to stop.
 
 See [ACCEPTABLE_USE.md](ACCEPTABLE_USE.md) for the full acceptable-use notes and
-links to AO3's official policies (Terms of Service, Content Policy, ToS FAQ,
-Downloading Fanworks FAQ, and robots.txt). This project is not affiliated with
-AO3 or the OTW, is not legal advice, and comes with no warranty.
+links to official policies (AO3 Terms/Content/FAQ/robots and FF.net
+Terms/robots). This project is not affiliated with AO3, the OTW, or
+FanFiction.Net, is not legal advice, and comes with no warranty.
 
 ## Credits
 

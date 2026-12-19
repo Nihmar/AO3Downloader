@@ -16,6 +16,7 @@ final class AppPreferences {
   static const _readerFontSizeKey = 'reader_font_size';
   static const _downloadFolderUriKey = 'download_folder_uri';
   static const _downloadFolderNameKey = 'download_folder_name';
+  static const _lastSearchSourceKey = 'last_search_source';
 
   final SharedPreferences _prefs;
 
@@ -76,11 +77,28 @@ final class AppPreferences {
     return _prefs.setDouble(_readerFontSizeKey, size.clamp(14, 32));
   }
 
+  String get lastSearchSource {
+    final value = _prefs.getString(_lastSearchSourceKey)?.trim().toLowerCase();
+    return value == null || value.isEmpty ? 'ao3' : value;
+  }
+
+  Future<void> setLastSearchSource(String source) {
+    return _prefs.setString(_lastSearchSourceKey, source.trim().toLowerCase());
+  }
+
+  String _progressKey(int workId, String format, String source) {
+    final normalized = source.trim().toLowerCase();
+    return normalized == 'ao3' || normalized.isEmpty
+        ? 'reader_progress:$format:$workId'
+        : 'reader_progress:$format:$normalized:$workId';
+  }
+
   ({int chapterIndex, double scrollPercent, String? chapterTitle})? getReaderProgress(
     int workId,
-    String format,
-  ) {
-    final raw = _prefs.getString('reader_progress:$format:$workId');
+    String format, {
+    String source = 'ao3',
+  }) {
+    final raw = _prefs.getString(_progressKey(workId, format, source));
     if (raw == null || raw.isEmpty) return null;
     try {
       final decoded = jsonDecode(raw);
@@ -106,9 +124,10 @@ final class AppPreferences {
     required int chapterIndex,
     required double scrollPercent,
     String? chapterTitle,
+    String source = 'ao3',
   }) {
     return _prefs.setString(
-      'reader_progress:$format:$workId',
+      _progressKey(workId, format, source),
       jsonEncode({
         'chapter_index': chapterIndex,
         'scroll_percent': scrollPercent,

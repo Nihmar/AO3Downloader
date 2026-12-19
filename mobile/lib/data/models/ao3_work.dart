@@ -31,6 +31,8 @@ final class Ao3Work {
     required this.ao3UpdatedAt,
     required this.restricted,
     required this.url,
+    this.source = 'ao3',
+    this.sourceMeta = const <String, dynamic>{},
   });
 
   factory Ao3Work.fromJson(Map<String, dynamic> json) {
@@ -61,6 +63,10 @@ final class Ao3Work {
       ao3UpdatedAt: _asInt(json['ao3_updated_at']),
       restricted: json['restricted'] == true,
       url: _asString(json['url']) ?? '',
+      source: _normSource(json['source']),
+      sourceMeta: json['source_meta'] is Map
+          ? (json['source_meta'] as Map).map((key, value) => MapEntry('$key', value))
+          : const <String, dynamic>{},
     );
   }
 
@@ -90,8 +96,24 @@ final class Ao3Work {
   final int? ao3UpdatedAt;
   final bool restricted;
   final String url;
+  final String source;
+  final Map<String, dynamic> sourceMeta;
 
-  String get ao3Href => url.isNotEmpty ? url : 'https://archiveofourown.org/works/$id';
+  bool get isFfn => source == 'ffn';
+
+  List<String> get genres {
+    final raw = sourceMeta['genres'];
+    if (raw is List) return raw.map((item) => '$item').toList(growable: false);
+    return const [];
+  }
+
+  String get sourceHref {
+    if (url.isNotEmpty) return url;
+    if (source == 'ffn') return 'https://www.fanfiction.net/s/$id/1/';
+    return 'https://archiveofourown.org/works/$id';
+  }
+
+  String get ao3Href => sourceHref;
 }
 
 final class SearchResponse {
@@ -104,6 +126,7 @@ final class SearchResponse {
     required this.searchUrl,
     required this.filters,
     required this.cached,
+    this.source = 'ao3',
     this.fromCache = false,
   });
 
@@ -127,6 +150,7 @@ final class SearchResponse {
         rawFilters is Map ? rawFilters.map((key, value) => MapEntry('$key', value)) : null,
       ),
       cached: json['cached'] == true,
+      source: _normSource(json['source'] ?? _firstWorkSource(json)),
       fromCache: fromCache,
     );
   }
@@ -139,6 +163,7 @@ final class SearchResponse {
   final String? searchUrl;
   final SearchFilters filters;
   final bool cached;
+  final String source;
   final bool fromCache;
 }
 
@@ -146,54 +171,78 @@ sealed class ParsedAo3Url {
   const ParsedAo3Url();
 
   factory ParsedAo3Url.fromJson(Map<String, dynamic> json) {
+    final source = _normSource(json['source']);
     if (json['kind'] == 'work') {
-      return ParsedWorkUrl(workId: _asInt(json['work_id']) ?? 0);
+      return ParsedWorkUrl(workId: _asInt(json['work_id']) ?? 0, source: source);
     }
-    return ParsedSearchUrl(filters: SearchFilters.fromJson(json));
+    return ParsedSearchUrl(filters: SearchFilters.fromJson(json), source: source);
   }
 }
 
 final class ParsedWorkUrl extends ParsedAo3Url {
-  const ParsedWorkUrl({required this.workId});
+  const ParsedWorkUrl({required this.workId, this.source = 'ao3'});
   final int workId;
+  final String source;
 }
 
 final class ParsedSearchUrl extends ParsedAo3Url {
-  const ParsedSearchUrl({required this.filters});
+  const ParsedSearchUrl({required this.filters, this.source = 'ao3'});
   final SearchFilters filters;
+  final String source;
 }
 
 final class Ao3WorkDetails {
-  const Ao3WorkDetails({required this.work, required this.formats, required this.ao3Url});
+  const Ao3WorkDetails({
+    required this.work,
+    required this.formats,
+    required this.ao3Url,
+    this.source = 'ao3',
+    this.chapterCount,
+  });
 
   factory Ao3WorkDetails.fromJson(Map<String, dynamic> json) {
     final rawWork = json['work'];
+    final source = _normSource(json['source'] ?? (rawWork is Map ? rawWork['source'] : null));
     return Ao3WorkDetails(
       work: Ao3Work.fromJson(
         rawWork is Map ? rawWork.map((key, value) => MapEntry('$key', value)) : const {},
       ),
       formats: _asStringList(json['formats']),
-      ao3Url: _asString(json['ao3_url']) ?? '',
+      ao3Url: _asString(json['ao3_url'] ?? json['ffn_url']) ?? '',
+      source: source,
+      chapterCount: _asInt(json['chapter_count']),
     );
   }
 
   final Ao3Work work;
   final List<String> formats;
   final String? ao3Url;
+  final String source;
+  final int? chapterCount;
 }
 
 final class Preset {
-  const Preset({required this.id, required this.name, required this.filters, required this.createdAt});
+  const Preset({
+    required this.id,
+    required this.name,
+    required this.filters,
+    required this.createdAt,
+    this.source = 'ao3',
+  });
 
   factory Preset.fromJson(Map<String, dynamic> json) {
     final rawFilters = json['filters'];
+    final filterMap = rawFilters is Map
+        ? rawFilters.map((key, value) => MapEntry('$key', value))
+        : <String, dynamic>{};
+    final source = _normSource(json['source'] ?? filterMap['source']);
+    if (source == 'ffn' && filterMap['source'] == null) filterMap['source'] = 'ffn';
     return Preset(
       id: _asInt(json['id']) ?? 0,
       name: '${json['name'] ?? ''}',
-      filters: SearchFilters.fromJson(
-        rawFilters is Map ? rawFilters.map((key, value) => MapEntry('$key', value)) : null,
-      ),
+      filters: SearchFilters.fromJson(filterMap),
       createdAt: _asString(json['created_at']) ?? '',
+      source: source,
     );
   }
 
@@ -201,10 +250,18 @@ final class Preset {
   final String name;
   final SearchFilters filters;
   final String createdAt;
+  final String source;
 }
 
 final class SubmittedJob {
-  const SubmittedJob({required this.id, required this.kind, required this.status, required this.total, this.message});
+  const SubmittedJob({
+    required this.id,
+    required this.kind,
+    required this.status,
+    required this.total,
+    this.message,
+    this.source = 'ao3',
+  });
 
   factory SubmittedJob.fromJson(Map<String, dynamic> json) {
     return SubmittedJob(
@@ -213,6 +270,11 @@ final class SubmittedJob {
       status: _asString(json['status']) ?? 'queued',
       total: _asInt(json['total']) ?? 0,
       message: _asString(json['message']),
+      source: _normSource(json['source'] ?? (json['jobs'] is List
+          ? ((json['jobs'] as List).isNotEmpty && (json['jobs'] as List).first is Map
+              ? ((json['jobs'] as List).first as Map)['source']
+              : null)
+          : null)),
     );
   }
 
@@ -221,6 +283,7 @@ final class SubmittedJob {
   final String status;
   final int total;
   final String? message;
+  final String source;
 }
 
 int? _asInt(Object? value) {
@@ -238,4 +301,18 @@ String? _asString(Object? value) {
 List<String> _asStringList(Object? value) {
   if (value is! List) return const [];
   return value.map((item) => '$item').toList(growable: false);
+}
+
+
+String _normSource(Object? value) {
+  final text = '${value ?? ''}'.trim().toLowerCase();
+  return text.isEmpty ? 'ao3' : text;
+}
+
+Object? _firstWorkSource(Map<String, dynamic> json) {
+  final works = json['works'];
+  if (works is List && works.isNotEmpty && works.first is Map) {
+    return (works.first as Map)['source'];
+  }
+  return null;
 }

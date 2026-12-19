@@ -21,15 +21,23 @@ def sanitize_component(value: str | None, fallback: str, max_length: int = MAX_C
     return text or fallback
 
 
-def folder_for_work(work: dict) -> str:
-    """Build the relative folder Fandom/Author/Title (id)."""
+SOURCE_ROOTS = {
+    "ffn": "FanFiction.net",
+}
+
+
+def folder_for_work(work: dict, source: str | None = None) -> str:
+    """Build the relative folder, keeping AO3's existing layout."""
+    source_id = (source or work.get("source") or "ao3").strip().lower()
     fandoms = work.get("fandoms") or []
     authors = work.get("authors") or []
     fandom = sanitize_component(fandoms[0] if fandoms else None, "Unknown Fandom")
     author_raw = ", ".join(authors) if authors else "Anonymous"
     author = sanitize_component(author_raw, "Anonymous")
     title = sanitize_component(work.get("title"), f"Work {work.get('id', 'unknown')}")
-    return f"{fandom}/{author}/{title} ({work['id']})"
+    relative = f"{fandom}/{author}/{title} ({work['id']})"
+    root = SOURCE_ROOTS.get(source_id)
+    return f"{root}/{relative}" if root else relative
 
 
 def filename_for_format(title: str | None, work_id: int, fmt: str) -> str:

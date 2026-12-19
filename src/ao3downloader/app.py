@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -10,11 +11,10 @@ from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from . import __version__, db
 from .ao3 import (
-    AO3Client,
     AO3Error,
     AO3RateLimited,
     AO3Unavailable,
@@ -38,6 +38,9 @@ from .library import store
 from .library.epub import EpubConversionError, EpubImageFetcher, convert_work_to_epub
 from .library.paths import safe_join
 from .library.reader_images import collect_image_sources, fetch_reader_image
+from .sources import SourceNotAvailableError, SourceRegistry, normalize_source_id
+from .sources.ffn.book import parse_ffn_html
+from .sources.ffn.filters import parse_url as parse_ffn_url
 
 logger = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).parent / "static"
@@ -65,10 +68,19 @@ class UrlRequest(BaseModel):
     url: str
 
 
+class DownloadItemRequest(BaseModel):
+    source: str | None = None
+    id: int | None = None
+    work_id: int | None = None
+    title: str | None = None
+
+
 class DownloadRequest(BaseModel):
-    work_ids: list[int] = Field(min_length=1)
+    work_ids: list[int] = Field(default_factory=list)
+    items: list[DownloadItemRequest] | None = None
     formats: list[str] = Field(default_factory=lambda: ["html"])
     titles: dict[str, str] = Field(default_factory=dict)
+    source: str = "ao3"
 
 
 class BulkDownloadRequest(BaseModel):
@@ -77,11 +89,14 @@ class BulkDownloadRequest(BaseModel):
     limit: int | None = None
     offset: int = 0
     skip_existing: bool = False
+    source: str = "ao3"
 
 
 class UpdateRequest(BaseModel):
-    work_ids: list[int] = Field(min_length=1)
+    work_ids: list[int] = Field(default_factory=list)
+    items: list[DownloadItemRequest] | None = None
     force: bool = False
+    source: str = "ao3"
 
 
 class MoveJobRequest(BaseModel):
@@ -91,16 +106,20 @@ class MoveJobRequest(BaseModel):
 class PresetRequest(BaseModel):
     name: str
     filters: dict = Field(default_factory=dict)
+    source: str = "ao3"
 
 
 class LibrarySearchRequest(BaseModel):
     filters: dict = Field(default_factory=dict)
     page: int = 1
     per_page: int = 20
+    source: str | None = None
 
 
 class ConvertRequest(BaseModel):
     work_ids: list[int] | None = None
+    items: list[DownloadItemRequest] | None = None
+    source: str | None = None
     all: bool = False
 
 
@@ -111,6 +130,8 @@ class ProgressRequest(BaseModel):
 
 
 class RuntimeSettingsRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     min_interval: float | None = None
     timeout: float | None = None
     retries: int | None = None
@@ -120,21 +141,42 @@ class RuntimeSettingsRequest(BaseModel):
     bulk_max: int | None = None
     bulk_collect_max: int | None = None
     user_agent: str | None = None
+    ffn_min_interval: float | None = None
+    ffn_timeout: float | None = None
+    ffn_retries: int | None = None
+    ffn_concurrency: int | None = None
+    ffn_job_workers: int | None = None
 
 
 def _public_work(work: dict) -> dict:
+    source = work.get("source") or "ao3"
+    work_id = work["id"]
     files = []
     for file in work.get("files", []):
         fmt = file["format"]
+        if source == "ao3":
+            base = f"/api/library/works/{work_id}"
+        else:
+            base = f"/api/library/works/{source}/{work_id}"
         files.append(
             {
                 **file,
-                "open_url": f"/api/library/works/{work['id']}/files/{fmt}",
-                "download_url": f"/api/library/works/{work['id']}/files/{fmt}?download=1",
+                "source": source,
+                "open_url": f"{base}/files/{fmt}",
+                "download_url": f"{base}/files/{fmt}?download=1",
             }
         )
     result = dict(work)
+    result["source"] = source
     result["files"] = files
+    return result
+
+
+def _job_response(jobs: list[dict]) -> dict:
+    if len(jobs) == 1:
+        return jobs[0]
+    result = dict(jobs[0])
+    result["jobs"] = jobs
     return result
 
 
@@ -150,26 +192,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     except ValueError as exc:
         logger.warning("Ignoring invalid saved runtime settings: %s", exc)
 
-    client = AO3Client(settings)
+    registry = SourceRegistry(settings)
+    client = registry.ao3
     with db.connect(settings.db_path) as conn:
-        cookies = db.json_loads(store.get_setting(conn, "ao3_cookies"), [])
-        username = store.get_setting(conn, "ao3_username")
+        saved_auth = db.json_loads(store.get_setting(conn, "auth:ao3"), {})
+        if isinstance(saved_auth, dict) and (
+            saved_auth.get("cookies") or saved_auth.get("username")
+        ):
+            cookies = saved_auth.get("cookies") or []
+            username = saved_auth.get("username")
+        else:
+            cookies = db.json_loads(store.get_setting(conn, "ao3_cookies"), [])
+            username = store.get_setting(conn, "ao3_username")
     if cookies:
         client.load_cookies(cookies)
     if username:
         client.username = username
 
-    manager = DownloadManager(settings, client)
+    manager = DownloadManager(settings, clients=registry.clients)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         yield
         manager.stop()
-        client.close()
+        registry.close()
 
     app = FastAPI(title="AO3Downloader", version=__version__, lifespan=lifespan)
     app.state.settings = settings
     app.state.client = client
+    app.state.clients = registry.clients
+    app.state.registry = registry
     app.state.manager = manager
 
     # ------------------------------------------------------------- handlers
@@ -201,6 +253,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def ao3_error_handler(_request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=502)
 
+    @app.exception_handler(SourceNotAvailableError)
+    async def source_not_available_handler(_request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=400)
+
     @app.exception_handler(RequestValidationError)
     async def validation_handler(_request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=422)
@@ -225,6 +281,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "retries": settings.retries,
                 "user_agent": settings.user_agent,
                 "default_formats": ["html"],
+                "ffn_enabled": settings.ffn_enabled,
+                "ffn_min_interval": settings.ffn_min_interval,
+                "ffn_timeout": settings.ffn_timeout,
+                "ffn_retries": settings.ffn_retries,
+                "ffn_concurrency": settings.ffn_concurrency,
+                "ffn_job_workers": settings.ffn_job_workers,
+                "sources": registry.metadata(),
             }
         )
         return data
@@ -233,6 +296,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         client.base_headers["User-Agent"] = settings.user_agent
         client.limiter.set_interval(settings.min_interval)
         manager.set_job_workers(settings.job_workers)
+        if registry.ffn is not None:
+            registry.ffn.base_headers["User-Agent"] = settings.user_agent
+            registry.ffn.limiter.set_interval(settings.ffn_min_interval)
+            manager.set_source_job_workers("ffn", settings.ffn_job_workers)
 
     def _persist_runtime_settings() -> None:
         with db.connect(settings.db_path) as conn:
@@ -255,6 +322,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "data_dir": str(settings.data_dir),
                 "downloads_dir": str(settings.downloads_dir),
                 "ao3_base_url": settings.ao3_base_url,
+                "ffn_enabled": settings.ffn_enabled,
+                "ffn_base_url": settings.ffn_base_url,
             },
         }
 
@@ -279,25 +348,56 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return _meta_payload()
 
     # ----------------------------------------------------------------- auth
-    def _auth_status() -> dict:
+    def _auth_status_for(source: str) -> dict:
+        source = normalize_source_id(source)
+        if source != "ao3":
+            return {
+                "authenticated": False,
+                "username": None,
+                "cookie_count": 0,
+                "supported": False,
+            }
         cookies = client.cookies_for_storage()
         return {
             "authenticated": bool(client.username),
             "username": client.username,
             "cookie_count": len(cookies),
+            "supported": True,
         }
 
+    def _auth_client_or_400(source: str):
+        source = normalize_source_id(source)
+        if source != "ao3":
+            raise HTTPException(
+                status_code=400,
+                detail="FanFiction.Net account login/session support is not available.",
+            )
+        return source, registry.get("ao3")
+
     def _persist_auth() -> None:
+        cookies = client.cookies_for_storage()
         with db.connect(settings.db_path) as conn:
-            store.set_setting(conn, "ao3_cookies", db.json_dumps(client.cookies_for_storage()))
+            store.set_setting(
+                conn,
+                "auth:ao3",
+                db.json_dumps({"cookies": cookies, "username": client.username}),
+            )
+            store.set_setting(conn, "ao3_cookies", db.json_dumps(cookies))
             if client.username:
                 store.set_setting(conn, "ao3_username", client.username)
             else:
                 store.delete_setting(conn, "ao3_username")
 
+    def _auth_status() -> dict:
+        return _auth_status_for("ao3")
+
     @app.get("/api/auth/status")
     def auth_status():
         return _auth_status()
+
+    @app.get("/api/auth/{source}/status")
+    def auth_status_source(source: str):
+        return _auth_status_for(source)
 
     @app.post("/api/auth/login")
     def auth_login(payload: LoginRequest):
@@ -305,11 +405,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         _persist_auth()
         return {"authenticated": True, "username": username}
 
+    @app.post("/api/auth/{source}/login")
+    def auth_login_source(source: str, payload: LoginRequest):
+        _auth_client_or_400(source)
+        return auth_login(payload)
+
     @app.post("/api/auth/cookie")
     def auth_cookie(payload: CookieRequest):
         username = client.login_with_cookie(payload.cookie)
         _persist_auth()
         return {"authenticated": True, "username": username}
+
+    @app.post("/api/auth/{source}/cookie")
+    def auth_cookie_source(source: str, payload: CookieRequest):
+        _auth_client_or_400(source)
+        return auth_cookie(payload)
 
     @app.post("/api/auth/verify")
     def auth_verify():
@@ -317,14 +427,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             client.username = None
             _persist_auth()
             return _auth_status()
-        try:
-            client.verify_session()
-        except AO3Error:
-            raise
+        client.verify_session()
         if not client.username:
             client.clear_session()
         _persist_auth()
         return _auth_status()
+
+    @app.post("/api/auth/{source}/verify")
+    def auth_verify_source(source: str):
+        _auth_client_or_400(source)
+        return auth_verify()
 
     @app.post("/api/auth/logout")
     def auth_logout():
@@ -332,42 +444,121 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         _persist_auth()
         return _auth_status()
 
+    @app.post("/api/auth/{source}/logout")
+    def auth_logout_source(source: str):
+        _auth_client_or_400(source)
+        return auth_logout()
+
     # --------------------------------------------------------------- search
+    def _split_search_body(body: dict | None) -> tuple[str, dict]:
+        body = body or {}
+        if isinstance(body.get("filters"), dict):
+            filters = dict(body["filters"])
+            source = str(body.get("source") or filters.get("source") or "ao3")
+        else:
+            filters = dict(body)
+            source = str(filters.pop("source", None) or "ao3")
+        filters.pop("source", None)
+        return source.strip().lower(), filters
+
     @app.post("/api/search")
-    def search(filters: Annotated[dict | None, Body()] = None):
-        return client.search(filters or {})
+    def search(body: Annotated[dict | None, Body()] = None):
+        source, filters = _split_search_body(body)
+        source_client = registry.get(source)
+        try:
+            result = source_client.search(filters, priority="high")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        result = dict(result)
+        result["source"] = source
+        result.setdefault("cached", False)
+        return result
+
+    def _looks_like_ffn_url(raw: str) -> bool:
+        text = (raw or "").strip()
+        if not text:
+            return False
+        lowered = text.lower()
+        if "fanfiction.net" in lowered:
+            return True
+        return bool(
+            re.match(
+                r"^/(?:s/\d+|search/?|(?:book|anime|cartoon|comic|game|misc|movie|play|tv)/[^/]+/?)"
+                r"(?:[?#]|$)",
+                text,
+            )
+        )
 
     @app.post("/api/search/parse-url")
     def search_parse_url(payload: UrlRequest):
+        if _looks_like_ffn_url(payload.url):
+            return parse_ffn_url(payload.url)
         return parse_search_url(payload.url)
 
     @app.get("/api/autocomplete")
     def autocomplete(
         type: str = Query(default="fandom"),
         q: str = Query(default=""),
+        kind: str | None = Query(default=None),
+        term: str | None = Query(default=None),
+        source: str = Query(default="ao3"),
     ):
-        return {"results": client.autocomplete(type, q)}
+        source_client = registry.get(source)
+        actual_kind = kind or type
+        actual_term = term if term is not None else q
+        if not getattr(source_client.capabilities, "autocomplete", False):
+            return {"results": [], "source": normalize_source_id(source)}
+        try:
+            results = source_client.autocomplete(actual_kind, actual_term)
+        except AO3Error:
+            raise
+        return {"results": results, "source": normalize_source_id(source)}
+
+    def _work_payload(source: str, work_id: int, *, include_source: bool) -> dict:
+        source_client = registry.get(source)
+        data = source_client.fetch_work(work_id, priority="high")
+        result = {
+            "work": data["work"],
+            "formats": data["formats"],
+        }
+        if include_source:
+            result["source"] = normalize_source_id(source)
+        if source == "ffn":
+            result["ffn_url"] = data.get("ffn_url")
+            result["chapter_count"] = data.get("chapter_count", len(data.get("chapters") or []))
+        else:
+            result["ao3_url"] = data.get("ao3_url")
+        return result
+
+    @app.get("/api/sources/{source}/work/{work_id}")
+    def source_work(source: str, work_id: int):
+        return _work_payload(source, work_id, include_source=True)
 
     @app.get("/api/ao3/work/{work_id}")
     def ao3_work(work_id: int):
-        data = client.fetch_work(work_id)
-        return {
-            "work": data["work"],
-            "formats": data["formats"],
-            "ao3_url": data["ao3_url"],
-        }
+        return _work_payload("ao3", work_id, include_source=False)
 
     # -------------------------------------------------------------- presets
     @app.get("/api/presets")
-    def presets_list():
+    def presets_list(source: str | None = Query(default=None)):
         with db.connect(settings.db_path) as conn:
-            return {"presets": store.list_presets(conn)}
+            try:
+                presets = store.list_presets(conn, source=source)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return {"presets": presets}
 
     @app.post("/api/presets")
     def presets_create(payload: PresetRequest):
         try:
+            source = normalize_source_id(payload.source)
+        except SourceNotAvailableError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        try:
             with db.connect(settings.db_path) as conn:
-                preset = store.create_preset(conn, payload.name, payload.filters)
+                preset = store.create_preset(conn, payload.name, payload.filters, source=source)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
             if "UNIQUE" in str(exc).upper():
                 raise HTTPException(
@@ -387,7 +578,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/downloads", status_code=202)
     def downloads_create(payload: DownloadRequest):
         try:
-            return manager.submit_download(payload.work_ids, payload.formats, payload.titles)
+            if payload.items:
+                items = []
+                for entry in payload.items:
+                    item = entry.model_dump()
+                    if not item.get("source"):
+                        item["source"] = payload.source
+                    if item.get("id") is None:
+                        item["id"] = item.get("work_id")
+                    items.append(item)
+                jobs = manager.submit_download_items(items, payload.formats, meta=None)
+                return _job_response(jobs)
+            return manager.submit_download(
+                payload.work_ids,
+                payload.formats,
+                payload.titles,
+                source=payload.source,
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -398,18 +605,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail="Limit must be at least 1.")
         if payload.offset < 0:
             raise HTTPException(status_code=400, detail="Offset cannot be negative.")
-        return manager.submit_bulk(
-            payload.filters,
-            payload.formats,
-            min(limit, settings.bulk_collect_max),
-            offset=payload.offset,
-            skip_existing=payload.skip_existing,
-        )
+        try:
+            return manager.submit_bulk(
+                payload.filters,
+                payload.formats,
+                min(limit, settings.bulk_collect_max),
+                offset=payload.offset,
+                skip_existing=payload.skip_existing,
+                source=payload.source,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/library/update", status_code=202)
     def library_update(payload: UpdateRequest):
         try:
-            return manager.submit_update(payload.work_ids, payload.force)
+            if payload.items:
+                items = []
+                for entry in payload.items:
+                    item = entry.model_dump()
+                    if not item.get("source"):
+                        item["source"] = payload.source
+                    if item.get("id") is None:
+                        item["id"] = item.get("work_id")
+                    items.append(item)
+                jobs = manager.submit_update_items(items, payload.force)
+                return _job_response(jobs)
+            return manager.submit_update(payload.work_ids, payload.force, source=payload.source)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -478,34 +700,48 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return job
 
     # -------------------------------------------------------------- library
+    def _lib_source(source: str) -> str:
+        try:
+            return store.normalize_source(source)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @app.post("/api/library/search")
     def library_search(payload: LibrarySearchRequest):
-        with db.connect(settings.db_path) as conn:
-            result = store.list_works(
-                conn, payload.filters, page=payload.page, per_page=payload.per_page
-            )
+        filters = dict(payload.filters)
+        if payload.source and not filters.get("source"):
+            filters["source"] = payload.source
+        if filters.get("source"):
+            filters["source"] = _lib_source(str(filters["source"]))
+        try:
+            with db.connect(settings.db_path) as conn:
+                result = store.list_works(
+                    conn, filters, page=payload.page, per_page=payload.per_page
+                )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         result["works"] = [_public_work(work) for work in result["works"]]
         return result
 
     @app.get("/api/library/facets")
-    def library_facets():
+    def library_facets(source: str | None = Query(default=None)):
+        if source:
+            source = _lib_source(source)
         with db.connect(settings.db_path) as conn:
-            return store.facets(conn)
+            return store.facets(conn, source=source)
 
-    @app.get("/api/library/works/{work_id}")
-    def library_work(work_id: int):
+    def _work_response(source: str, work_id: int) -> dict:
         with db.connect(settings.db_path) as conn:
-            work = store.get_work(conn, work_id)
+            work = store.get_work(conn, source=source, work_id=work_id)
         if work is None:
             raise HTTPException(status_code=404, detail="Work not found in library.")
         return _public_work(work)
 
-    @app.get("/api/library/works/{work_id}/files/{fmt}")
-    def library_file(work_id: int, fmt: str, download: bool = False):
+    def _file_response(source: str, work_id: int, fmt: str, download: bool):
         fmt = fmt.lower()
         with db.connect(settings.db_path) as conn:
-            work = store.get_work(conn, work_id)
-            file = store.get_file(conn, work_id, fmt)
+            work = store.get_work(conn, source=source, work_id=work_id)
+            file = store.get_file(conn, source=source, work_id=work_id, fmt=fmt)
         if work is None or file is None:
             raise HTTPException(status_code=404, detail="File not found in library.")
         try:
@@ -522,10 +758,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             content_disposition_type="inline" if inline else "attachment",
         )
 
-    def _load_reader_book(work_id: int) -> tuple[dict, dict]:
+    def _load_reader_book(source: str, work_id: int) -> tuple[dict, dict]:
         with db.connect(settings.db_path) as conn:
-            work = store.get_work(conn, work_id)
-            file = store.get_file(conn, work_id, "html")
+            work = store.get_work(conn, source=source, work_id=work_id)
+            file = store.get_file(conn, source=source, work_id=work_id, fmt="html")
         if work is None:
             raise HTTPException(status_code=404, detail="Work not found in library.")
         if file is None:
@@ -540,20 +776,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not path.is_file():
             raise HTTPException(status_code=404, detail="HTML file is missing from disk.")
         html_text = path.read_text(encoding="utf-8", errors="replace")
-        book = parse_ao3_html(
-            html_text,
-            fallback_title=work.get("title") or "",
-            fallback_authors=work.get("authors") or [],
-            fallback_language=work.get("language_code") or work.get("language"),
-            fallback_source=work.get("url") or f"https://archiveofourown.org/works/{work_id}",
-            work_id=work_id,
-            reader_links=True,
-        )
+        if source == "ffn":
+            book = parse_ffn_html(
+                html_text,
+                fallback_title=work.get("title") or "",
+                fallback_authors=work.get("authors") or [],
+                fallback_language=work.get("language_code") or work.get("language"),
+                fallback_source=work.get("url") or f"https://www.fanfiction.net/s/{work_id}/1/",
+                work_id=work_id,
+                reader_links=True,
+            )
+        else:
+            book = parse_ao3_html(
+                html_text,
+                fallback_title=work.get("title") or "",
+                fallback_authors=work.get("authors") or [],
+                fallback_language=work.get("language_code") or work.get("language"),
+                fallback_source=work.get("url") or f"https://archiveofourown.org/works/{work_id}",
+                work_id=work_id,
+                reader_links=True,
+            )
         return work, book
 
-    @app.get("/api/library/works/{work_id}/reader")
-    def library_reader(work_id: int):
-        work, book = _load_reader_book(work_id)
+    def _reader_response(source: str, work_id: int) -> dict:
+        work, book = _load_reader_book(source, work_id)
         return {
             "work": _public_work(work),
             "title": book.title or work.get("title"),
@@ -564,9 +810,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "source": book.source or work.get("url"),
         }
 
-    @app.get("/api/library/works/{work_id}/reader/image")
-    def library_reader_image(work_id: int, src: str = Query(default="")):
-        _, book = _load_reader_book(work_id)
+    def _reader_image_response(source: str, work_id: int, src: str):
+        _, book = _load_reader_book(source, work_id)
         src = src.strip()
         if not src or src not in collect_image_sources(book):
             raise HTTPException(status_code=404, detail="Image is not referenced by this work.")
@@ -574,7 +819,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(
                 status_code=400, detail="Data URI images are handled by the client."
             )
-        cache_dir = settings.data_dir / "reader_images"
+        cache_dir = settings.data_dir / "reader_images" / source
         fetcher = EpubImageFetcher(settings.user_agent)
         try:
             cached = fetch_reader_image(cache_dir, src, fetcher)
@@ -585,59 +830,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         path, mime = cached
         return FileResponse(path, media_type=mime)
 
-    @app.post("/api/library/works/{work_id}/progress")
-    def library_progress(work_id: int, payload: ProgressRequest):
+    def _progress_response(source: str, work_id: int, payload: ProgressRequest) -> dict:
         with db.connect(settings.db_path) as conn:
-            work = store.get_work(conn, work_id)
+            work = store.get_work(conn, source=source, work_id=work_id)
             if work is None:
                 raise HTTPException(status_code=404, detail="Work not found in library.")
             chapter_index = max(0, int(payload.chapter_index))
             scroll_percent = max(0.0, min(100.0, float(payload.scroll_percent)))
             title = (payload.chapter_title or "").strip()[:300] or None
-            progress = store.save_progress(conn, work_id, chapter_index, scroll_percent, title)
-        return progress
+            return store.save_progress(
+                conn,
+                source=source,
+                work_id=work_id,
+                chapter_index=chapter_index,
+                scroll_percent=scroll_percent,
+                chapter_title=title,
+            )
 
-    @app.post("/api/library/works/{work_id}/convert-epub")
-    def library_convert_epub_one(work_id: int):
+    def _convert_one_response(source: str, work_id: int) -> dict:
         try:
-            work = convert_work_to_epub(settings, work_id)
+            work = convert_work_to_epub(settings, work_id, source=source)
         except EpubConversionError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
         return {"work": _public_work(work), "converted": True}
 
-    @app.post("/api/library/convert-epub", status_code=202)
-    def library_convert_epub_bulk(payload: ConvertRequest):
-        with db.connect(settings.db_path) as conn:
-            if payload.all:
-                rows = conn.execute(
-                    "SELECT w.id, w.title FROM works w "
-                    "WHERE EXISTS (SELECT 1 FROM files f WHERE f.work_id = w.id AND f.format = 'html') "
-                    "AND NOT EXISTS (SELECT 1 FROM files f WHERE f.work_id = w.id AND f.format = 'epub') "
-                    "ORDER BY w.id"
-                ).fetchall()
-                if not rows:
-                    raise HTTPException(
-                        status_code=400,
-                        detail="No works with HTML need EPUB conversion.",
-                    )
-                ids = [int(row["id"]) for row in rows]
-                titles = {str(row["id"]): row["title"] for row in rows}
-            else:
-                ids = [int(wid) for wid in (payload.work_ids or [])]
-                if not ids:
-                    raise HTTPException(status_code=400, detail="No works selected.")
-                titles = {}
-        try:
-            return manager.submit_convert(ids, titles)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    @app.delete("/api/library/works/{work_id}/files/{fmt}")
-    def library_file_delete(work_id: int, fmt: str):
+    def _delete_file_response(source: str, work_id: int, fmt: str) -> dict:
         fmt = fmt.lower()
         with db.connect(settings.db_path) as conn:
-            work = store.get_work(conn, work_id)
-            file = store.delete_file_record(conn, work_id, fmt)
+            work = store.get_work(conn, source=source, work_id=work_id)
+            file = store.delete_file_record(conn, source=source, work_id=work_id, fmt=fmt)
             if work is None or file is None:
                 raise HTTPException(status_code=404, detail="File not found in library.")
             try:
@@ -645,10 +866,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 path.unlink(missing_ok=True)
             except (OSError, ValueError):
                 pass
-            remaining = store.get_work(conn, work_id)
+            remaining = store.get_work(conn, source=source, work_id=work_id)
             if remaining is not None and not remaining["files"]:
                 folder = remaining.get("folder")
-                store.delete_work(conn, work_id)
+                store.delete_work(conn, source=source, work_id=work_id)
                 if folder:
                     try:
                         folder_path = safe_join(settings.downloads_dir, folder)
@@ -658,13 +879,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         pass
         return {"deleted": True}
 
-    @app.delete("/api/library/works/{work_id}")
-    def library_work_delete(work_id: int):
+    def _delete_work_response(source: str, work_id: int) -> dict:
         with db.connect(settings.db_path) as conn:
-            work = store.get_work(conn, work_id)
+            work = store.get_work(conn, source=source, work_id=work_id)
             if work is None:
                 raise HTTPException(status_code=404, detail="Work not found in library.")
-            store.delete_work(conn, work_id)
+            store.delete_work(conn, source=source, work_id=work_id)
         folder = work.get("folder")
         if folder:
             try:
@@ -674,6 +894,116 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except ValueError:
                 logger.warning("Refusing to remove unsafe folder path: %s", folder)
         return {"deleted": True}
+
+    # Legacy AO3 library aliases (kept for deployed web/mobile clients).
+    @app.get("/api/library/works/{work_id}/reader")
+    def library_reader(work_id: int):
+        return _reader_response("ao3", work_id)
+
+    @app.get("/api/library/works/{work_id}/reader/image")
+    def library_reader_image(work_id: int, src: str = Query(default="")):
+        return _reader_image_response("ao3", work_id, src)
+
+    @app.post("/api/library/works/{work_id}/progress")
+    def library_progress(work_id: int, payload: ProgressRequest):
+        return _progress_response("ao3", work_id, payload)
+
+    @app.post("/api/library/works/{work_id}/convert-epub")
+    def library_convert_epub_one(work_id: int):
+        return _convert_one_response("ao3", work_id)
+
+    @app.get("/api/library/works/{work_id}/files/{fmt}")
+    def library_file(work_id: int, fmt: str, download: bool = False):
+        return _file_response("ao3", work_id, fmt, download)
+
+    @app.delete("/api/library/works/{work_id}/files/{fmt}")
+    def library_file_delete(work_id: int, fmt: str):
+        return _delete_file_response("ao3", work_id, fmt)
+
+    @app.delete("/api/library/works/{work_id}")
+    def library_work_delete(work_id: int):
+        return _delete_work_response("ao3", work_id)
+
+    @app.get("/api/library/works/{work_id}")
+    def library_work(work_id: int):
+        return _work_response("ao3", work_id)
+
+    # Source-aware library routes.
+    @app.get("/api/library/works/{source}/{work_id}/reader")
+    def library_reader_source(source: str, work_id: int):
+        return _reader_response(_lib_source(source), work_id)
+
+    @app.get("/api/library/works/{source}/{work_id}/reader/image")
+    def library_reader_image_source(source: str, work_id: int, src: str = Query(default="")):
+        return _reader_image_response(_lib_source(source), work_id, src)
+
+    @app.post("/api/library/works/{source}/{work_id}/progress")
+    def library_progress_source(source: str, work_id: int, payload: ProgressRequest):
+        return _progress_response(_lib_source(source), work_id, payload)
+
+    @app.post("/api/library/works/{source}/{work_id}/convert-epub")
+    def library_convert_epub_one_source(source: str, work_id: int):
+        return _convert_one_response(_lib_source(source), work_id)
+
+    @app.get("/api/library/works/{source}/{work_id}/files/{fmt}")
+    def library_file_source(source: str, work_id: int, fmt: str, download: bool = False):
+        return _file_response(_lib_source(source), work_id, fmt, download)
+
+    @app.delete("/api/library/works/{source}/{work_id}/files/{fmt}")
+    def library_file_delete_source(source: str, work_id: int, fmt: str):
+        return _delete_file_response(_lib_source(source), work_id, fmt)
+
+    @app.delete("/api/library/works/{source}/{work_id}")
+    def library_work_delete_source(source: str, work_id: int):
+        return _delete_work_response(_lib_source(source), work_id)
+
+    @app.get("/api/library/works/{source}/{work_id}")
+    def library_work_source(source: str, work_id: int):
+        return _work_response(_lib_source(source), work_id)
+
+    @app.post("/api/library/convert-epub", status_code=202)
+    def library_convert_epub_bulk(payload: ConvertRequest):
+        try:
+            if payload.all:
+                with db.connect(settings.db_path) as conn:
+                    rows = conn.execute(
+                        "SELECT w.source AS source, w.id AS id, w.title AS title FROM works w "
+                        "WHERE EXISTS (SELECT 1 FROM files f WHERE f.source = w.source "
+                        "AND f.work_id = w.id AND f.format = 'html') "
+                        "AND NOT EXISTS (SELECT 1 FROM files f WHERE f.source = w.source "
+                        "AND f.work_id = w.id AND f.format = 'epub') "
+                        "ORDER BY w.source, w.id"
+                    ).fetchall()
+                if not rows:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="No works with HTML need EPUB conversion.",
+                    )
+                items = [
+                    {
+                        "source": row["source"] or "ao3",
+                        "id": int(row["id"]),
+                        "title": row["title"],
+                    }
+                    for row in rows
+                ]
+                return manager.submit_convert_items(items)
+            if payload.items:
+                items = []
+                for entry in payload.items:
+                    item = entry.model_dump()
+                    if not item.get("source"):
+                        item["source"] = payload.source or "ao3"
+                    if item.get("id") is None:
+                        item["id"] = item.get("work_id")
+                    items.append(item)
+                return manager.submit_convert_items(items)
+            ids = [int(wid) for wid in (payload.work_ids or [])]
+            if not ids:
+                raise HTTPException(status_code=400, detail="No works selected.")
+            return manager.submit_convert(ids, {}, source=payload.source)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # --------------------------------------------------------------- static
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

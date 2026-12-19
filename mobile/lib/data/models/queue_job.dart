@@ -12,6 +12,8 @@ final class JobItem {
     required this.error,
     required this.filesCreated,
     required this.updatedAt,
+    this.source = 'ao3',
+    this.message,
   });
 
   factory JobItem.fromJson(Map<String, dynamic> json) {
@@ -25,6 +27,8 @@ final class JobItem {
       error: _asString(json['error']),
       filesCreated: _stringList(json['files_created']),
       updatedAt: _asString(json['updated_at']) ?? '',
+      source: _source(json['source']),
+      message: _asString(json['message']),
     );
   }
 
@@ -37,6 +41,8 @@ final class JobItem {
   final String? error;
   final List<String> filesCreated;
   final String updatedAt;
+  final String source;
+  final String? message;
 }
 
 final class QueueJob {
@@ -55,6 +61,7 @@ final class QueueJob {
     required this.sortOrder,
     required this.createdAt,
     required this.updatedAt,
+    this.source = 'ao3',
     this.items,
     this.itemsTotal,
   });
@@ -79,6 +86,7 @@ final class QueueJob {
       sortOrder: _asInt(json['sort_order']) ?? 0,
       createdAt: _asString(json['created_at']) ?? '',
       updatedAt: _asString(json['updated_at']) ?? '',
+      source: _source(json['source']),
       items: rawItems is List
           ? rawItems
                 .whereType<Map>()
@@ -108,8 +116,11 @@ final class QueueJob {
   final int sortOrder;
   final String createdAt;
   final String updatedAt;
+  final String source;
   final List<JobItem>? items;
   final int? itemsTotal;
+
+  bool get isFfn => source == 'ffn';
 
   QueueJob copyWithItems(List<JobItem> items, {int? itemsTotal}) {
     return QueueJob(
@@ -127,6 +138,7 @@ final class QueueJob {
       sortOrder: sortOrder,
       createdAt: createdAt,
       updatedAt: updatedAt,
+      source: source,
       items: items,
       itemsTotal: itemsTotal ?? this.itemsTotal,
     );
@@ -200,4 +212,10 @@ String? _asString(Object? value) {
 List<String> _stringList(Object? value) {
   if (value is! List) return const [];
   return value.map((item) => '$item').toList(growable: false);
+}
+
+
+String _source(Object? value) {
+  final text = '${value ?? ''}'.trim().toLowerCase();
+  return text.isEmpty ? 'ao3' : text;
 }

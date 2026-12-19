@@ -55,9 +55,17 @@ final class SearchFilters {
 
   factory SearchFilters.empty() => SearchFilters._(_defaults());
 
+  factory SearchFilters.ffnEmpty() {
+    final data = _defaults();
+    data['_source'] = 'ffn';
+    return SearchFilters._(data);
+  }
+
   factory SearchFilters.fromJson(Map<String, dynamic>? raw) {
     final data = _defaults();
     if (raw == null) return SearchFilters._(data);
+    final source = '${raw['source'] ?? ''}'.trim().toLowerCase();
+    data['_source'] = source;
 
     for (final key in scalarFilterKeys) {
       final value = raw[key];
@@ -80,6 +88,42 @@ final class SearchFilters {
     for (final key in listFilterKeys) {
       data[key] = _asList(raw[key]);
     }
+    data['_genre_names'] = _asList(raw['genre_names']);
+    data['_exclude_genre_names'] = _asList(raw['exclude_genre_names']);
+    final isFfn = source == 'ffn' ||
+        raw.containsKey('category_id') ||
+        raw.containsKey('category_path') ||
+        raw.containsKey('format_filter');
+    if (isFfn) {
+      String text(String key, [String fallback = '']) {
+        final value = raw[key];
+        if (value == null) return fallback;
+        final result = '$value'.trim();
+        return result;
+      }
+
+      data['_source'] = 'ffn';
+      data['_ffn_query'] = text('query');
+      data['_ffn_category_id'] = text('category_id');
+      data['_ffn_category_path'] = text('category_path');
+      data['_ffn_match'] = text('match', 'any');
+      if (!const ['any', 'title', 'summary'].contains(data['_ffn_match'])) {
+        data['_ffn_match'] = 'any';
+      }
+      data['_ffn_language_id'] = text('language_id');
+      data['_ffn_rating'] = text('rating');
+      data['_ffn_status'] = text('status');
+      data['_ffn_words'] = text('words');
+      data['_ffn_sort'] = text('sort');
+      data['_ffn_format_filter'] = text('format_filter', 'any');
+      if (!const ['any', 'crossovers', 'no_crossovers'].contains(data['_ffn_format_filter'])) {
+        data['_ffn_format_filter'] = 'any';
+      }
+      data['_ffn_genres'] = _asList(raw['genres']);
+      data['_ffn_exclude_genres'] = _asList(raw['exclude_genres']);
+      data['_ffn_character_ids'] = _asList(raw['character_ids']);
+      data['_ffn_fandom_names'] = _asList(raw['fandom_names']);
+    }
     return SearchFilters._(data);
   }
 
@@ -90,6 +134,23 @@ final class SearchFilters {
       for (final key in scalarFilterKeys) key: '',
       'single_chapter': false,
       'page': 1,
+      '_source': '',
+      '_ffn_query': '',
+      '_ffn_category_id': '',
+      '_ffn_category_path': '',
+      '_ffn_match': 'any',
+      '_ffn_language_id': '',
+      '_ffn_rating': '',
+      '_ffn_status': '',
+      '_ffn_words': '',
+      '_ffn_sort': '',
+      '_ffn_format_filter': 'any',
+      '_ffn_genres': <String>[],
+      '_ffn_exclude_genres': <String>[],
+      '_ffn_character_ids': <String>[],
+      '_ffn_fandom_names': <String>[],
+      '_genre_names': <String>[],
+      '_exclude_genre_names': <String>[],
       for (final key in listFilterKeys) key: <String>[],
     };
   }
@@ -128,12 +189,75 @@ final class SearchFilters {
   String get ratingId => scalar('rating_id');
   String get sortColumn => scalar('sort_column');
   String get sortDirection => scalar('sort_direction');
+  String get source => scalar('_source');
+  bool get isFfn => source == 'ffn';
+
+  List<String> get genreNames => List.unmodifiable(
+    (_data['_genre_names'] as List?)?.cast<String>() ?? const [],
+  );
+  List<String> get excludeGenreNames => List.unmodifiable(
+    (_data['_exclude_genre_names'] as List?)?.cast<String>() ?? const [],
+  );
+
+  String ffnScalar(String key) => '${_data[key] ?? ''}';
+  List<String> ffnList(String key) =>
+      List.unmodifiable((_data[key] as List?)?.cast<String>() ?? const []);
+  String get ffnQuery => ffnScalar('_ffn_query');
+  String get ffnCategoryId => ffnScalar('_ffn_category_id');
+  String get ffnCategoryPath => ffnScalar('_ffn_category_path');
+  String get ffnMatch => ffnScalar('_ffn_match').isEmpty ? 'any' : ffnScalar('_ffn_match');
+  String get ffnLanguageId => ffnScalar('_ffn_language_id');
+  String get ffnRating => ffnScalar('_ffn_rating');
+  String get ffnStatus => ffnScalar('_ffn_status');
+  String get ffnWords => ffnScalar('_ffn_words');
+  String get ffnSort => ffnScalar('_ffn_sort');
+  String get ffnFormatFilter =>
+      ffnScalar('_ffn_format_filter').isEmpty ? 'any' : ffnScalar('_ffn_format_filter');
+  List<String> get ffnGenres => ffnList('_ffn_genres');
+  List<String> get ffnCharacterIds => ffnList('_ffn_character_ids');
 
   SearchFilters withPage(int page) {
     return SearchFilters._({..._data, 'page': page < 1 ? 1 : page});
   }
 
+  SearchFilters withSource(String source) {
+    final normalized = source.trim().toLowerCase();
+    final data = {..._data, '_source': normalized};
+    if (normalized == 'ffn') {
+      data['_ffn_match'] = (data['_ffn_match'] as String?)?.isNotEmpty == true
+          ? data['_ffn_match']
+          : 'any';
+      data['_ffn_format_filter'] = (data['_ffn_format_filter'] as String?)?.isNotEmpty == true
+          ? data['_ffn_format_filter']
+          : 'any';
+    }
+    return SearchFilters._(data);
+  }
+
+  int get ffnActiveFilterCount {
+    var count = 0;
+    for (final key in const [
+      '_ffn_query',
+      '_ffn_category_id',
+      '_ffn_category_path',
+      '_ffn_language_id',
+      '_ffn_rating',
+      '_ffn_status',
+      '_ffn_words',
+      '_ffn_sort',
+    ]) {
+      if (ffnScalar(key).isNotEmpty) count += 1;
+    }
+    if (ffnMatch != 'any') count += 1;
+    if (ffnFormatFilter != 'any') count += 1;
+    for (final key in const ['_ffn_genres', '_ffn_exclude_genres', '_ffn_character_ids']) {
+      if (ffnList(key).isNotEmpty) count += 1;
+    }
+    return count;
+  }
+
   int get activeFilterCount {
+    if (isFfn) return ffnActiveFilterCount;
     var count = 0;
     const excluded = {'sort_column', 'sort_direction', 'page', 'format'};
     for (final key in scalarFilterKeys) {
@@ -143,15 +267,42 @@ final class SearchFilters {
     for (final key in listFilterKeys) {
       if (list(key).isNotEmpty) count += 1;
     }
+    if (genreNames.isNotEmpty) count += 1;
+    if (excludeGenreNames.isNotEmpty) count += 1;
     return count;
   }
 
   Map<String, dynamic> toJson() {
-    return {
+    final json = <String, dynamic>{
       for (final key in scalarFilterKeys) key: scalar(key),
       'single_chapter': singleChapter,
       'page': page,
       for (final key in listFilterKeys) key: [...list(key)],
+    };
+    if (source.isNotEmpty) json['source'] = source;
+    if (genreNames.isNotEmpty) json['genre_names'] = [...genreNames];
+    if (excludeGenreNames.isNotEmpty) json['exclude_genre_names'] = [...excludeGenreNames];
+    return json;
+  }
+
+  Map<String, dynamic> toFfnJson() {
+    return {
+      'source': 'ffn',
+      'query': ffnQuery,
+      'category_id': ffnCategoryId,
+      'category_path': ffnCategoryPath,
+      'fandom_names': [...ffnList('_ffn_fandom_names')],
+      'match': ffnMatch,
+      'genres': [...ffnGenres],
+      'exclude_genres': [...ffnList('_ffn_exclude_genres')],
+      'language_id': ffnLanguageId,
+      'rating': ffnRating,
+      'status': ffnStatus,
+      'words': ffnWords,
+      'sort': ffnSort,
+      'character_ids': [...ffnCharacterIds],
+      'format_filter': ffnFormatFilter,
+      'page': page,
     };
   }
 }

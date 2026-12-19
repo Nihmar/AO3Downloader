@@ -22,10 +22,16 @@ import '../library/library_providers.dart';
 import 'reader_providers.dart';
 
 final class ReaderScreen extends ConsumerStatefulWidget {
-  const ReaderScreen({required this.workId, this.initialFormat = 'html', super.key});
+  const ReaderScreen({
+    required this.workId,
+    this.initialFormat = 'html',
+    this.source = 'ao3',
+    super.key,
+  });
 
   final int workId;
   final String initialFormat;
+  final String source;
 
   @override
   ConsumerState<ReaderScreen> createState() => _ReaderScreenState();
@@ -49,6 +55,11 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   late final LibraryRefreshNotifier _libraryRefresh;
   final Map<String, Future<String>> _imageFutures = {};
   int _pdfInitialPage = 1;
+
+  String get _source {
+    final normalized = widget.source.trim().toLowerCase();
+    return normalized.isEmpty ? 'ao3' : normalized;
+  }
 
   @override
   void initState() {
@@ -102,6 +113,7 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
           chapterIndex: index,
           scrollPercent: percent,
           chapterTitle: title,
+          source: _source,
         ),
       );
     } else {
@@ -112,6 +124,7 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
           chapterIndex: index,
           scrollPercent: percent,
           chapterTitle: title,
+          source: _source,
         ),
       );
     }
@@ -125,10 +138,11 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     });
     try {
       if (_format == 'pdf') {
-        _pdfInitialPage = (_preferences.getReaderProgress(widget.workId, 'pdf')?.chapterIndex ?? 1)
+        _pdfInitialPage = (_preferences.getReaderProgress(widget.workId, 'pdf', source: _source)?.chapterIndex ?? 1)
             .clamp(1, 100000);
         final path = await _repository.ensurePdfFile(
               widget.workId,
+              source: _source,
               onProgress: (progress) {
                 if (mounted) setState(() => _downloadProgress = progress);
               },
@@ -144,11 +158,12 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       if (_format == 'epub') {
         book = await _repository.openEpubBook(
           widget.workId,
+          source: _source,
           onProgress: (progress) {
             if (mounted) setState(() => _downloadProgress = progress);
           },
         );
-        final local = _preferences.getReaderProgress(widget.workId, 'epub');
+        final local = _preferences.getReaderProgress(widget.workId, 'epub', source: _source);
         if (local != null) {
           book = book.withProgress(
             ReadingProgress(
@@ -160,7 +175,7 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
           );
         }
       } else {
-        book = await _repository.fetchHtmlBook(widget.workId);
+        book = await _repository.fetchHtmlBook(widget.workId, source: _source);
       }
       if (!mounted) return;
       if (book.chapters.isEmpty) {
@@ -366,7 +381,10 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   }
 
   Future<String> _localImage(String src) {
-    return _imageFutures.putIfAbsent(src, () => _repository.ensureReaderImage(widget.workId, src));
+    return _imageFutures.putIfAbsent(
+      src,
+      () => _repository.ensureReaderImage(widget.workId, src, source: _source),
+    );
   }
 
   Widget _imageBuilder(BuildContext context, MarkdownImageConfig config) {
@@ -381,7 +399,7 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         errorBuilder: _imageError,
       );
     }
-    if (uri.path.contains('/api/library/works/${widget.workId}/reader/image')) {
+    if (uri.path.endsWith('/reader/image')) {
       final src = uri.queryParameters['src'];
       if (src != null && src.isNotEmpty) {
         return FutureBuilder<String>(

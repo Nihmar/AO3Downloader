@@ -2786,3 +2786,40 @@ details.job-details[open] summary::before {
     scroll-behavior: auto !important;
   }
 }
+
+
+/* Multi-source UI */
+.source-switch {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.source-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.source-filter .select {
+  width: auto;
+  min-width: 132px;
+  max-width: 190px;
+  padding-top: 0.28rem;
+  padding-bottom: 0.28rem;
+}
+.source-badge {
+  font-size: 0.66rem;
+  padding: 2px 6px;
+  line-height: 1.2;
+  vertical-align: middle;
+  flex: none;
+}
+@media (max-width: 640px) {
+  .source-filter {
+    width: 100%;
+  }
+  .source-filter .select {
+    flex: 1;
+    max-width: none;
+  }
+}

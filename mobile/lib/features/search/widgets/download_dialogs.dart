@@ -77,19 +77,31 @@ Future<SubmittedJob?> showSingleDownloadDialog(
   required int workId,
   String? title,
   required ServerMeta meta,
+  String source = 'ao3',
 }) {
   return showDialog<SubmittedJob>(
     context: context,
-    builder: (context) => _SingleDownloadDialog(workId: workId, title: title, meta: meta),
+    builder: (context) => _SingleDownloadDialog(
+      workId: workId,
+      title: title,
+      meta: meta,
+      source: source,
+    ),
   );
 }
 
 final class _SingleDownloadDialog extends ConsumerStatefulWidget {
-  const _SingleDownloadDialog({required this.workId, this.title, required this.meta});
+  const _SingleDownloadDialog({
+    required this.workId,
+    this.title,
+    required this.meta,
+    this.source = 'ao3',
+  });
 
   final int workId;
   final String? title;
   final ServerMeta meta;
+  final String source;
 
   @override
   ConsumerState<_SingleDownloadDialog> createState() => _SingleDownloadDialogState();
@@ -111,6 +123,11 @@ final class _SingleDownloadDialogState extends ConsumerState<_SingleDownloadDial
     _load();
   }
 
+  String get _source {
+    final normalized = widget.source.trim().toLowerCase();
+    return normalized.isEmpty ? 'ao3' : normalized;
+  }
+
   Future<void> _load() async {
     setState(() {
       _loading = true;
@@ -118,10 +135,17 @@ final class _SingleDownloadDialogState extends ConsumerState<_SingleDownloadDial
       _errorStatus = null;
     });
     try {
-      final details = await ref.read(searchRepositoryProvider).fetchAo3Work(widget.workId);
+      final details = await ref
+          .read(searchRepositoryProvider)
+          .fetchWork(widget.workId, source: _source);
       if (!mounted) return;
       final available = details.formats;
-      final base = widget.meta.formats.isNotEmpty ? widget.meta.formats : const ['html', 'epub', 'pdf', 'mobi', 'azw3'];
+      final sourceMeta = widget.meta.sourceById(_source);
+      final base = sourceMeta != null && sourceMeta.formats.isNotEmpty
+          ? sourceMeta.formats
+          : (_source == 'ffn'
+              ? const ['html']
+              : (widget.meta.formats.isNotEmpty ? widget.meta.formats : const ['html', 'epub', 'pdf', 'mobi', 'azw3']));
       var formats = base.where((format) => format == 'html' || available.contains(format)).toList();
       if (formats.isEmpty) {
         formats = available.isNotEmpty ? available : const ['html'];
@@ -129,9 +153,11 @@ final class _SingleDownloadDialogState extends ConsumerState<_SingleDownloadDial
       final selected = formats.contains('html') ? {'html'} : {formats.first};
       final descriptions = <String, String>{
         if (formats.contains('html'))
-          'html': available.contains('html')
-              ? 'Official AO3 HTML download'
-              : 'HTML saved from the full work page (official HTML not listed)',
+          'html': _source == 'ffn'
+              ? 'Assembled chapter-by-chapter HTML from FanFiction.Net'
+              : (available.contains('html')
+                  ? 'Official AO3 HTML download'
+                  : 'HTML saved from the full work page (official HTML not listed)'),
       };
       setState(() {
         _details = details;
@@ -172,6 +198,7 @@ final class _SingleDownloadDialogState extends ConsumerState<_SingleDownloadDial
       final job = await ref.read(searchRepositoryProvider).submitDownload(
         workIds: [widget.workId],
         formats: orderedFormats,
+        source: _source,
         titles: {
           '${widget.workId}': work?.title ?? widget.title ?? 'Work ${widget.workId}',
         },
@@ -212,7 +239,7 @@ final class _SingleDownloadDialogState extends ConsumerState<_SingleDownloadDial
                     children: [
                       SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
                       SizedBox(width: 12),
-                      Text('Checking available formats on AO3…'),
+                      Text('Checking available formats…'),
                     ],
                   ),
                 )
@@ -229,7 +256,7 @@ final class _SingleDownloadDialogState extends ConsumerState<_SingleDownloadDial
                       ),
                       child: Text(
                         '${_error ?? 'Could not load this work.'}'
-                        '${_errorStatus == 401 ? '\n\nLog in to AO3 in Settings to access restricted works.' : ''}',
+                        '${_errorStatus == 401 && _source == 'ao3' ? '\n\nLog in to AO3 in Settings to access restricted works.' : ''}',
                         style: TextStyle(color: scheme.onErrorContainer),
                       ),
                     ),
@@ -289,19 +316,31 @@ Future<SubmittedJob?> showBatchDownloadDialog(
   required List<int> workIds,
   required Map<String, String> titles,
   required ServerMeta meta,
+  String source = 'ao3',
 }) {
   return showDialog<SubmittedJob>(
     context: context,
-    builder: (context) => _BatchDownloadDialog(workIds: workIds, titles: titles, meta: meta),
+    builder: (context) => _BatchDownloadDialog(
+      workIds: workIds,
+      titles: titles,
+      meta: meta,
+      source: source,
+    ),
   );
 }
 
 final class _BatchDownloadDialog extends ConsumerStatefulWidget {
-  const _BatchDownloadDialog({required this.workIds, required this.titles, required this.meta});
+  const _BatchDownloadDialog({
+    required this.workIds,
+    required this.titles,
+    required this.meta,
+    this.source = 'ao3',
+  });
 
   final List<int> workIds;
   final Map<String, String> titles;
   final ServerMeta meta;
+  final String source;
 
   @override
   ConsumerState<_BatchDownloadDialog> createState() => _BatchDownloadDialogState();
@@ -318,7 +357,12 @@ final class _BatchDownloadDialogState extends ConsumerState<_BatchDownloadDialog
       setState(() => _error = 'Select at least one format.');
       return;
     }
-    final formats = widget.meta.formats.where(_selected.contains).toList();
+    final source = widget.source.trim().toLowerCase().isEmpty ? 'ao3' : widget.source.trim().toLowerCase();
+    final sourceMeta = widget.meta.sourceById(source);
+    final baseFormats = sourceMeta != null && sourceMeta.formats.isNotEmpty
+        ? sourceMeta.formats
+        : (source == 'ffn' ? const ['html'] : widget.meta.formats);
+    final formats = baseFormats.where(_selected.contains).toList();
     setState(() {
       _submitting = true;
       _error = null;
@@ -327,6 +371,7 @@ final class _BatchDownloadDialogState extends ConsumerState<_BatchDownloadDialog
       final job = await ref.read(searchRepositoryProvider).submitDownload(
         workIds: widget.workIds,
         formats: formats.isEmpty ? _selected.toList() : formats,
+        source: source,
         titles: widget.titles,
       );
       if (mounted) Navigator.of(context).pop(job);
@@ -352,8 +397,13 @@ final class _BatchDownloadDialogState extends ConsumerState<_BatchDownloadDialog
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final count = widget.workIds.length;
+    final source = widget.source.trim().toLowerCase().isEmpty ? 'ao3' : widget.source.trim().toLowerCase();
+    final sourceMeta = widget.meta.sourceById(source);
+    final baseFormats = sourceMeta != null && sourceMeta.formats.isNotEmpty
+        ? sourceMeta.formats
+        : (source == 'ffn' ? const ['html'] : widget.meta.formats);
     return AlertDialog(
-      title: Text('Download $count selected work${count == 1 ? '' : 's'}'),
+      title: Text('Download $count selected ${source == 'ffn' ? 'FanFiction.Net ' : ''}work${count == 1 ? '' : 's'}'),
       content: SizedBox(
         width: 430,
         child: SingleChildScrollView(
@@ -362,12 +412,14 @@ final class _BatchDownloadDialogState extends ConsumerState<_BatchDownloadDialog
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                'For each work AO3 will provide whichever selected formats it offers; HTML falls back to the full work page when needed.',
+                source == 'ffn'
+                    ? 'FanFiction.Net stories are downloaded as assembled HTML chapter by chapter with polite spacing.'
+                    : 'For each work AO3 will provide whichever selected formats it offers; HTML falls back to the full work page when needed.',
                 style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
               ),
               const SizedBox(height: 8),
               FormatSelector(
-                formats: widget.meta.formats,
+                formats: baseFormats,
                 selected: _selected,
                 onChanged: (value) => setState(() => _selected = value),
               ),
@@ -401,19 +453,31 @@ Future<SubmittedJob?> showBulkDownloadDialog(
   required SearchFilters filters,
   required int total,
   required ServerMeta meta,
+  String source = 'ao3',
 }) {
   return showDialog<SubmittedJob>(
     context: context,
-    builder: (context) => _BulkDownloadDialog(filters: filters, total: total, meta: meta),
+    builder: (context) => _BulkDownloadDialog(
+      filters: filters,
+      total: total,
+      meta: meta,
+      source: source,
+    ),
   );
 }
 
 final class _BulkDownloadDialog extends ConsumerStatefulWidget {
-  const _BulkDownloadDialog({required this.filters, required this.total, required this.meta});
+  const _BulkDownloadDialog({
+    required this.filters,
+    required this.total,
+    required this.meta,
+    this.source = 'ao3',
+  });
 
   final SearchFilters filters;
   final int total;
   final ServerMeta meta;
+  final String source;
 
   @override
   ConsumerState<_BulkDownloadDialog> createState() => _BulkDownloadDialogState();
@@ -434,6 +498,20 @@ final class _BulkDownloadDialogState extends ConsumerState<_BulkDownloadDialog> 
   }
 
   int get _bulkLimit => widget.meta.bulkLimit > 0 ? widget.meta.bulkLimit : 50;
+
+  String get _source {
+    final normalized = widget.source.trim().toLowerCase();
+    return normalized.isEmpty ? 'ao3' : normalized;
+  }
+
+  String get _sourceLabel => _source == 'ffn' ? 'FanFiction.Net' : 'AO3';
+
+  List<String> get _baseFormats {
+    final sourceMeta = widget.meta.sourceById(_source);
+    if (sourceMeta != null && sourceMeta.formats.isNotEmpty) return sourceMeta.formats;
+    if (_source == 'ffn') return const ['html'];
+    return widget.meta.formats;
+  }
 
   @override
   void initState() {
@@ -511,7 +589,7 @@ final class _BulkDownloadDialogState extends ConsumerState<_BulkDownloadDialog> 
     final count = widget.total > 0
         ? requestedCount.clamp(1, widget.total - start + 1)
         : requestedCount;
-    final formats = widget.meta.formats.where(_selected.contains).toList();
+    final formats = _baseFormats.where(_selected.contains).toList();
     setState(() {
       _submitting = true;
       _error = null;
@@ -519,6 +597,7 @@ final class _BulkDownloadDialogState extends ConsumerState<_BulkDownloadDialog> 
     try {
       final job = await ref.read(searchRepositoryProvider).submitBulk(
         filters: widget.filters.withPage(1),
+        source: _source,
         formats: formats.isEmpty ? _selected.toList() : formats,
         limit: count,
         offset: start - 1,
@@ -565,15 +644,16 @@ final class _BulkDownloadDialogState extends ConsumerState<_BulkDownloadDialog> 
                 ),
                 child: Text(
                   activeFilters > 0
-                      ? 'Using the current search filters ($activeFilters active). Results are fetched from AO3 in their current sort order.'
-                      : 'No search filters are applied. This will pull works from across all of AO3 — consider adding a fandom or other filter first.',
+                      ? 'Using the current search filters ($activeFilters active). Results are fetched from $_sourceLabel in their current sort order.'
+                      : 'No search filters are applied. This will pull works from across all of $_sourceLabel — consider adding a filter first.',
                   style: theme.textTheme.bodySmall,
                 ),
               ),
               const SizedBox(height: 8),
               Text(
                 'Collect work IDs once in chunks of up to ${_fmtNum(_chunkSize)} works, then queue download jobs as IDs arrive. '
-                'Up to ${_fmtNum(_collectMax)} results per bulk request.',
+                'Up to ${_fmtNum(_collectMax)} results per bulk request.'
+                '${_source == 'ffn' ? ' FanFiction.Net stories download chapter by chapter.' : ''}',
                 style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
               ),
               if (count.isNotEmpty) ...[
@@ -639,7 +719,7 @@ final class _BulkDownloadDialogState extends ConsumerState<_BulkDownloadDialog> 
               const SizedBox(height: 8),
               Text('Formats', style: theme.textTheme.labelLarge),
               FormatSelector(
-                formats: widget.meta.formats,
+                formats: _baseFormats,
                 selected: _selected,
                 onChanged: (value) => setState(() => _selected = value),
               ),

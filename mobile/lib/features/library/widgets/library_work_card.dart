@@ -37,6 +37,7 @@ final class LibraryWorkCard extends StatelessWidget {
     final canConvert = work.hasHtml && (!work.hasEpub || epub?.origin == 'converted');
     final tags = [
       ...item.fandoms.take(3),
+      ...item.genres.take(2),
       ...item.archiveWarnings.take(2),
       ...item.additionalTags.take(4),
     ];
@@ -83,6 +84,10 @@ final class LibraryWorkCard extends StatelessWidget {
                             color: scheme.onSurface,
                           ),
                         ),
+                      ),
+                      _Pill(
+                        text: item.isFfn ? 'FFN' : 'AO3',
+                        background: scheme.surfaceContainerHighest,
                       ),
                       if (item.restricted)
                         _Pill(text: 'Restricted', background: scheme.surfaceContainerHighest),

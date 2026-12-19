@@ -22,7 +22,7 @@ Future<void> showLibraryWorkDetails(
   required LibraryWork work,
   required ServerMeta meta,
   required ValueChanged<LibraryWork> onUpdated,
-  required ValueChanged<int> onDeleted,
+  required ValueChanged<LibraryWork> onDeleted,
   bool offline = false,
 }) {
   return showModalBottomSheet<void>(
@@ -54,7 +54,7 @@ final class _LibraryDetailsSheet extends ConsumerStatefulWidget {
   final LibraryWork work;
   final ServerMeta meta;
   final ValueChanged<LibraryWork> onUpdated;
-  final ValueChanged<int> onDeleted;
+  final ValueChanged<LibraryWork> onDeleted;
   final bool offline;
 
   @override
@@ -78,7 +78,9 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
 
   Future<void> _loadOffline() async {
     try {
-      final records = await ref.read(fileCacheProvider).listForWork(_work.id);
+      final records = await ref
+          .read(fileCacheProvider)
+          .listForWork(_work.id, source: _work.source);
       if (!mounted) return;
       setState(() {
         _offline
@@ -110,13 +112,16 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
     });
     try {
       if (file.format == 'html') {
-        await ref.read(readerRepositoryProvider).prefetchHtmlBook(_work.id);
+        await ref
+            .read(readerRepositoryProvider)
+            .prefetchHtmlBook(_work.id, source: _work.source);
       }
       final record = await ref
           .read(fileCacheProvider)
           .download(
             _work.id,
             file.format,
+            source: _work.source,
             version: '${file.size}:${file.downloadedAt}',
             onProgress: (received, total) {
               if (!mounted) return;
@@ -225,16 +230,22 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
       _error = null;
     });
     try {
-      await ref.read(libraryRepositoryProvider).deleteFile(_work.id, file.format);
-      await ref.read(fileCacheProvider).delete(_work.id, file.format);
+      await ref
+          .read(libraryRepositoryProvider)
+          .deleteFile(_work.id, file.format, source: _work.source);
+      await ref
+          .read(fileCacheProvider)
+          .delete(_work.id, file.format, source: _work.source);
       if (!mounted) return;
       _showMessage('Deleted ${file.format.toUpperCase()} file.');
       if (_work.files.length <= 1) {
-        widget.onDeleted(_work.id);
+        widget.onDeleted(_work);
         if (mounted) Navigator.of(context).pop();
         return;
       }
-      final refreshed = await ref.read(libraryRepositoryProvider).getWork(_work.id);
+      final refreshed = await ref
+          .read(libraryRepositoryProvider)
+          .getWork(_work.id, source: _work.source);
       if (!mounted) return;
       setState(() {
         _offline.remove(file.format);
@@ -257,7 +268,9 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
       _error = null;
     });
     try {
-      final updated = await ref.read(libraryRepositoryProvider).convertSingle(_work.id);
+      final updated = await ref
+          .read(libraryRepositoryProvider)
+          .convertSingle(_work.id, source: _work.source);
       if (!mounted) return;
       _setWork(updated);
       _showMessage('EPUB created.');
@@ -292,7 +305,9 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
       _error = null;
     });
     try {
-      final job = await ref.read(libraryRepositoryProvider).updateWorks([_work.id]);
+      final job = await ref.read(libraryRepositoryProvider).updateItems([
+        {'source': _work.source, 'id': _work.id},
+      ]);
       if (!mounted) return;
       _showMessage('Update queued for "${_work.title}" (job #${job.id}).');
     } on ApiException catch (error) {
@@ -325,8 +340,10 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
       _error = null;
     });
     try {
-      await ref.read(libraryRepositoryProvider).deleteWork(_work.id);
-      widget.onDeleted(_work.id);
+      await ref
+          .read(libraryRepositoryProvider)
+          .deleteWork(_work.id, source: _work.source);
+      widget.onDeleted(_work);
       if (mounted) Navigator.of(context).pop();
     } on ApiException catch (error) {
       if (mounted) setState(() => _error = error.message);
@@ -338,7 +355,7 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
   }
 
   Future<void> _openAo3() async {
-    final uri = Uri.tryParse(_work.work.ao3Href);
+    final uri = Uri.tryParse(_work.work.sourceHref);
     if (uri == null) return;
     await launchUrl(uri, mode: LaunchMode.externalApplication);
   }
@@ -368,7 +385,8 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      work.authors.isEmpty ? 'Anonymous' : work.authors.join(', '),
+                      '${work.source == 'ffn' ? 'FanFiction.Net' : 'AO3'} · '
+                      '${work.authors.isEmpty ? 'Anonymous' : work.authors.join(', ')}',
                       style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                     ),
                   ],
@@ -443,6 +461,7 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
               Text('Metadata', style: theme.textTheme.labelLarge),
               const SizedBox(height: 6),
               if (work.fandoms.isNotEmpty) _tagBlock(theme, 'Fandoms', work.fandoms),
+              if (work.genres.isNotEmpty) _tagBlock(theme, 'Genres', work.genres),
               if (work.archiveWarnings.isNotEmpty)
                 _tagBlock(theme, 'Archive warnings', work.archiveWarnings, warning: true),
               if (work.categories.isNotEmpty) _tagBlock(theme, 'Categories', work.categories),
@@ -463,10 +482,16 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
                         ? '—'
                         : '${work.chaptersCurrent}${work.chaptersTotal == null ? '' : '/${work.chaptersTotal}'}',
                   ),
-                  _Stat(label: 'Kudos', value: work.kudos?.toString() ?? '—'),
-                  _Stat(label: 'Hits', value: work.hits?.toString() ?? '—'),
-                  _Stat(label: 'Bookmarks', value: work.bookmarks?.toString() ?? '—'),
-                  _Stat(label: 'Comments', value: work.comments?.toString() ?? '—'),
+                  if (work.isFfn) ...[
+                    _Stat(label: 'Favorites', value: '${work.sourceMeta['favorites'] ?? '—'}'),
+                    _Stat(label: 'Follows', value: '${work.sourceMeta['follows'] ?? '—'}'),
+                    _Stat(label: 'Reviews', value: '${work.sourceMeta['reviews'] ?? '—'}'),
+                  ] else ...[
+                    _Stat(label: 'Kudos', value: work.kudos?.toString() ?? '—'),
+                    _Stat(label: 'Hits', value: work.hits?.toString() ?? '—'),
+                    _Stat(label: 'Bookmarks', value: work.bookmarks?.toString() ?? '—'),
+                    _Stat(label: 'Comments', value: work.comments?.toString() ?? '—'),
+                  ],
                   _Stat(label: 'Published', value: work.publishedAt ?? '—'),
                   _Stat(label: 'Updated', value: work.updatedAt ?? '—'),
                 ],
@@ -494,7 +519,7 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
               TextButton.icon(
                 onPressed: _openAo3,
                 icon: const Icon(Icons.open_in_new, size: 17),
-                label: const Text('AO3'),
+                label: Text(work.isFfn ? 'FanFiction.Net' : 'AO3'),
               ),
               OutlinedButton.icon(
                 onPressed: busy || widget.offline ? null : _addFormat,
@@ -569,7 +594,10 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
                   onPressed: () {
                     final router = GoRouter.of(context);
                     Navigator.of(context).pop();
-                    router.push('/read/${_work.id}?format=${file.format}');
+                    router.push(
+                      '/read/${_work.id}?format=${file.format}'
+                      '${_work.isFfn ? '&source=ffn' : ''}',
+                    );
                   },
                   icon: const Icon(Icons.menu_book, size: 17),
                   label: const Text('Read'),
@@ -680,12 +708,20 @@ final class _MoreFormatsSheetState extends ConsumerState<_MoreFormatsSheet> {
       _errorStatus = null;
     });
     try {
-      final details = await ref.read(searchRepositoryProvider).fetchAo3Work(widget.work.id);
+      final source = widget.work.source;
+      final details = await ref
+          .read(searchRepositoryProvider)
+          .fetchWork(widget.work.id, source: source);
       if (!mounted) return;
       final available = details.formats;
-      final base = widget.meta.formats.isNotEmpty
-          ? widget.meta.formats
-          : const ['html', 'epub', 'pdf', 'mobi', 'azw3'];
+      final sourceMeta = widget.meta.sourceById(source);
+      final base = sourceMeta != null && sourceMeta.formats.isNotEmpty
+          ? sourceMeta.formats
+          : (source == 'ffn'
+              ? const ['html']
+              : (widget.meta.formats.isNotEmpty
+                  ? widget.meta.formats
+                  : const ['html', 'epub', 'pdf', 'mobi', 'azw3']));
       final formats = base.where((format) => format == 'html' || available.contains(format)).toList();
       final existing = widget.work.files.map((file) => file.format).toSet();
       final missing = formats.where((format) => !existing.contains(format)).toList();
@@ -696,9 +732,11 @@ final class _MoreFormatsSheetState extends ConsumerState<_MoreFormatsSheet> {
         _loading = false;
         _descriptions = {
           if (formats.contains('html'))
-            'html': available.contains('html')
-                ? 'Official AO3 HTML download'
-                : 'HTML saved from the full work page (official HTML not listed)',
+            'html': source == 'ffn'
+                ? 'Assembled chapter-by-chapter HTML from FanFiction.Net'
+                : (available.contains('html')
+                    ? 'Official AO3 HTML download'
+                    : 'HTML saved from the full work page (official HTML not listed)'),
         };
       });
     } on ApiException catch (error) {
@@ -732,6 +770,7 @@ final class _MoreFormatsSheetState extends ConsumerState<_MoreFormatsSheet> {
       final job = await ref.read(searchRepositoryProvider).submitDownload(
         workIds: [widget.work.id],
         formats: formats,
+        source: widget.work.source,
         titles: {'${widget.work.id}': widget.work.title},
       );
       if (mounted) Navigator.of(context).pop(job);
@@ -800,7 +839,7 @@ final class _MoreFormatsSheetState extends ConsumerState<_MoreFormatsSheet> {
                   ),
                   child: Text(
                     '${_error ?? 'Could not load formats.'}'
-                    '${_errorStatus == 401 ? '\n\nLog in to AO3 in Settings to access restricted works.' : ''}',
+                    '${_errorStatus == 401 && widget.work.source == 'ao3' ? '\n\nLog in to AO3 in Settings to access restricted works.' : ''}',
                     style: TextStyle(color: scheme.onErrorContainer),
                   ),
                 ),

@@ -13,16 +13,23 @@ Flutter client for the local AO3 Downloader FastAPI server.
 - Typed API foundation and Drift/SQLite local cache foundation
 - Local preferences for server URL and theme
 - Search: full AO3 filter sheet (include/exclude/more/advanced), autocomplete
-  token inputs, presets load/save/delete, paste AO3 URL/search URL/work ID,
-  results with expandable cards, pagination, selection, single/batch/bulk
-  download dialogs (bulk includes **Skip works already in library**), offline
-  cached search fallback
+  token inputs, source-scoped presets load/save/delete, paste AO3 or
+  FanFiction.Net URL/search-recipe/work ID, source switcher (FanFiction.Net
+  shown when enabled on the server, with an FF.net keyword/category/genre/
+  rating/status/length/sort filter sheet), source badges, results with
+  expandable cards, pagination, selection, single/batch/bulk download dialogs
+  (bulk includes **Skip works already in library**), offline cached search
+  fallback
 - Queue: adaptive polling, cached offline snapshot, pause/resume all, per-job
-  pause/resume/cancel/reorder, lazy expandable per-work details
-- Library: full AO3-style filters/facets, pagination, selection, work details,
-  files, offline file download, update/delete, add formats, EPUB conversion,
-  cached library fallback when offline, and **Save to folder** export to a
-  user-chosen Android folder via the Storage Access Framework (SAF)
+  pause/resume/cancel/reorder, lazy expandable per-work details with FF.net
+  chapter progress messages
+- Library: source filter and badges, full AO3-style filters/facets (including
+  FF.net genres/source facets), source-aware mixed selection, pagination, work
+  details with source metadata (FF.net genres/favs/follows/reviews), files,
+  offline file download, update/delete, add formats, EPUB conversion, cached
+  library fallback when offline, and **Save to folder** export to a
+  user-chosen Android folder via the Storage Access Framework (SAF); FF.net
+  exports use an `FFN - ` prefix and source-isolated cache folders
 - Queue notifications: local notifications for finished jobs + WorkManager
   15-minute background checks; shared status snapshot avoids duplicates
 - Native reader (no WebView):
@@ -38,8 +45,10 @@ Flutter client for the local AO3 Downloader FastAPI server.
 
 - App launcher icon (red/open-book branding, adaptive + legacy PNGs)
 - Paginated/lazy-rendered job detail work lists for very large jobs
-- Runtime settings editor (with polite 5s/2s/1s request-spacing presets and
-  rate-limit warning) and AO3 account login/cookie/verify/logout in Settings
+- Runtime settings editor with separate AO3 and FanFiction.Net sections
+  (polite 5s/2s/1s request-spacing presets per source, workers, concurrency,
+  retries, timeout, shared User-Agent) and AO3 account login/cookie/verify/
+  logout in Settings
 - Reader image proxy/cache through the server, local reader image cache, offline
   HTML reader prefetch, anchor/endnote navigation improvements
 - Bounded/versioned offline file cache with LRU eviction, bounded response
@@ -55,6 +64,13 @@ Flutter client for the local AO3 Downloader FastAPI server.
   files already cached in the app or for cached/older offline copies if the
   server is unreachable. Exported files live outside the app cache and are not
   removed by **Clear cache** or uninstalling the app.
+
+Multi-source foundation: server metadata exposes source capabilities; models
+parse `source`/`source_meta`; source-aware API routes are used for FF.net while
+AO3 keeps legacy routes; Drift schema v4 stores source in cached works, pending
+progress, and offline files (existing AO3 cache rows migrate to `ao3`); the
+reader route accepts a `source` query/path; FF.net `/api/library/works/ffn/...`
+reader/image/files/progress routes and cache folders are source-scoped.
 
 Remaining: Android device QA over LAN/Tailscale and optional future polish
 (windowed reader renderer, smaller ABI-split release APKs). See

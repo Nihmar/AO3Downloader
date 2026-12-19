@@ -4,22 +4,24 @@ Guidance for AI coding agents working in this repository.
 
 ## Project
 
-AO3 Downloader is a local web app that searches/filters AO3, downloads works in
-AO3's available formats (HTML by default), and manages the downloaded library.
+AO3 Downloader is a local web app that searches/filters AO3 and (opt-in,
+`FFN_ENABLED=true`) FanFiction.Net, downloads works (HTML by default plus all
+AO3 formats), and manages the downloaded multi-source library.
 
 Stack:
 
 - Python 3.12+ (`uv sync`, `uv run ...`, `uv run pytest`, `uv run ruff ...`)
 - FastAPI + Uvicorn backend, SQLite (stdlib `sqlite3`), in-process job runner
 - `curl_cffi` (HTTP/2/TLS compatibility) + BeautifulSoup for all AO3 access,
-  isolated in `src/ao3downloader/ao3/`
+  isolated in `src/ao3downloader/ao3/`, and all FF.net access isolated in
+  `src/ao3downloader/sources/ffn/`
 - Vanilla JS/CSS SPA in `src/ao3downloader/static/` (no Node build step)
 
 ## Non-negotiable constraints
 
-- **Python server + Python AO3 client.** All interactions with AO3 (search,
-  filters, autocomplete, metadata, login, downloads) happen in Python. The
-  frontend must never call AO3 directly.
+- **Python server + Python source clients.** All interactions with AO3 and
+  FanFiction.Net (search, filters, autocomplete, metadata, login, downloads)
+  happen in Python. Web and mobile clients must never call those sites directly.
 - **`uv` is the package manager and runner.** Dependencies live in
   `pyproject.toml`/`uv.lock`; run commands with `uv sync` and `uv run ...`.
   Do not introduce Node/npm build requirements or external services.
@@ -27,14 +29,17 @@ Stack:
   binds `0.0.0.0` by default for LAN/Tailscale phone access (configurable via
   `AO3_HOST`), and there is no app-level login, so do not expose it to the
   public internet.
-- Be polite to AO3 and stay within AO3's Terms of Service / bot policy (see
-  `ACCEPTABLE_USE.md`): use the centralized rate limiter in `ao3/client.py`
-  (default 5s, minimum editable spacing 1s), retries/backoff, and an
-  identifiable configurable User-Agent. This is a personal, non-commercial
-  offline reader: never add features that host/paywall/redistribute AO3
-  content, commercialize scraping, collect content for commercial generative
-  AI, bypass logins/access controls/CAPTCHAs/proxies, or aggressively crawl
-  AO3. Keep the app private/local (no public deployment/auth).
+- Be polite to each source and stay within site Terms of Service / robots
+  rules (see `ACCEPTABLE_USE.md`): each source has its own `RateLimiter`
+  (default 5s per source, minimum editable spacing 1s, per-source priority
+  lanes), retries/backoff, and the shared identifiable User-Agent. FF.net is
+  opt-in (`FFN_ENABLED=true`, default false), public pages only (no account
+  login/cookie support), and uses 5s crawl-delay spacing; fail clearly on
+  blocks/challenges. This is a personal, non-commercial offline reader: never
+  add features that host/paywall/redistribute content, commercialize scraping,
+  collect content for commercial generative AI, bypass logins/access
+  controls/CAPTCHAs/proxies, or aggressively crawl sites. Keep the app
+  private/local (no public deployment/auth).
 - Do not commit secrets, AO3 session cookies, or downloaded works.
 - Only commit/push when the user asks; keep commits focused.
 
@@ -81,7 +86,9 @@ tests/
 
 - Python formatting/linting: `uv run ruff format .`, `uv run ruff check .`
   (E501 is intentionally ignored; target py312).
-- Keep AO3 parsing in `ao3/parsers.py` and cover changes with fixture tests.
+- Keep AO3 parsing in `ao3/parsers.py` and FF.net parsing in
+  `sources/ffn/parsers.py`; cover changes with fixture tests (never live site
+  requests in tests).
 - API routes are sync `def` (FastAPI runs them in a threadpool). Map AO3 errors
   to HTTP statuses via the handlers in `app.py`.
 - Filenames/folders are sanitized; any disk path built from DB/relative paths
@@ -103,8 +110,8 @@ tests/
   card lists use `content-visibility: auto`; mobile cards use a lighter
   `--shadow`. Avoid `backdrop-filter` on scrolling or fixed UI regions (mobile
   topbar/bottom nav/sticky toolbars) as it causes jank on some phones.
-- Tests use temporary data dirs and monkeypatched/fake AO3 clients; never make
-  live AO3 requests in tests.
+- Tests use temporary data dirs and monkeypatched/fake AO3/FF.net clients;
+  never make live AO3/FF.net requests in tests.
 - Run `uv run pytest` and `uv run ruff check .` before finishing.
 - Flutter client (`mobile/`): `flutter analyze`, `flutter test`, and
   `flutter build apk --debug`; Drift generated code is committed (regenerate
@@ -206,3 +213,34 @@ tests/
   files include `origin`. Reader hash route is `#/read/<work_id>`; it needs an
   HTML file record. Reader text is sanitized server-side; do not inject
   unsanitized HTML into the DOM.
+
+
+## Multi-source notes (FF.net + source-aware tables)
+
+- DB `PRAGMA user_version` is 2; composite keys `(source, id)` on works,
+  `(source, work_id, ...)` on tags/files/progress, source columns on
+  jobs/job_items/presets. `db.init_db()` migrates old AO3-only databases in a
+  transaction (backup `library.db.bak-multisource`) preserving IDs/paths/data.
+- Sources: `ao3` (always enabled, existing layout) and `ffn` (opt-in
+  `FFN_ENABLED=true`; independent session/limiter/worker pool; public pages
+  only; no challenge/login bypass). FF.net has no official combined download:
+  the client fetches one page per chapter and stores a self-contained assembled
+  HTML file; `sources/ffn/book.py` feeds the shared reader/EPUB model. FF.net
+  files use root folder `FanFiction.net/`, `origin = ffn`; formats are HTML +
+  local EPUB conversion. FF.net search requires keywords or a category URL
+  path/ID; autocomplete/auth are disabled.
+- Per-source runtime settings: AO3 legacy fields (`min_interval`,
+  `job_workers`, `concurrency`, `timeout`, `retries`, bulk limits) plus
+  `ffn_*` counterparts (also accepted as `source:ffn:<field>` aliases); User-Agent
+  is shared. Environment-only: `FFN_ENABLED`, `FFN_BASE_URL`.
+- API: `/api/meta` includes `sources` capability metadata; generic source-aware
+  routes (`/api/sources/{source}/work/{id}`, source-aware downloads/update
+  `source`/`items`, `/api/library/works/{source}/{work_id}...`, source-scoped
+  presets/auth, `/api/auth/{source}/...`) while AO3 legacy aliases/routes keep
+  the old response shapes. Job payloads keep legacy `payload.source = "bulk"`
+  marker for bulk children; actual site source is the `source` column.
+- Web/mobile source support: source switch, FF.net filter subset, source badges,
+  settings per source, library source filter/facets, source-scoped cache keys
+  (Drift schema v4; older AO3 cache rows migrate to `ao3`), reader route/source
+  propagation. Keep AO3 legacy routes/cache keys working for older mobile
+  clients.

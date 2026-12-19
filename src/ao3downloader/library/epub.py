@@ -516,6 +516,7 @@ def convert_work_to_epub(
     settings: Settings,
     work_id: int,
     *,
+    source: str = "ao3",
     skip_existing: bool = False,
     fetcher=None,
 ) -> dict:
@@ -525,10 +526,12 @@ def convert_work_to_epub(
     ``skipped=True`` when there is nothing to do (no HTML, or an EPUB already
     exists and is not being overwritten).
     """
+    source = str(source or "ao3").strip().lower()
     with db.connect(settings.db_path) as conn:
-        work = store.get_work(conn, work_id)
+        work = store.get_work(conn, source=source, work_id=work_id)
     if work is None:
         raise EpubConversionError("Work not found in the library.", 404, skipped=True)
+    source = work.get("source") or source
     files = work.get("files") or []
     html_file = next((f for f in files if f["format"] == "html"), None)
     epub_file = next((f for f in files if f["format"] == "epub"), None)
@@ -536,8 +539,9 @@ def convert_work_to_epub(
         if skip_existing:
             raise EpubConversionError("EPUB already exists.", 409, skipped=True)
         if epub_file.get("origin") != "converted":
+            source_name = "AO3" if source == "ao3" else "FanFiction.Net"
             raise EpubConversionError(
-                "This work already has an EPUB file from AO3; not overwriting it.",
+                f"This work already has an EPUB file from {source_name}; not overwriting it.",
                 409,
                 skipped=True,
             )
@@ -554,15 +558,28 @@ def convert_work_to_epub(
     if not html_path.is_file():
         raise EpubConversionError("The HTML file is missing from disk.", 404, skipped=True)
     html_text = html_path.read_text(encoding="utf-8", errors="replace")
-    book = parse_ao3_html(
-        html_text,
-        fallback_title=work.get("title") or "",
-        fallback_authors=work.get("authors") or [],
-        fallback_language=work.get("language_code") or work.get("language"),
-        fallback_source=work.get("url") or f"https://archiveofourown.org/works/{work_id}",
-        work_id=work_id,
-        reader_links=False,
-    )
+    if source == "ffn":
+        from ..sources.ffn.book import parse_ffn_html
+
+        book = parse_ffn_html(
+            html_text,
+            fallback_title=work.get("title") or "",
+            fallback_authors=work.get("authors") or [],
+            fallback_language=work.get("language_code") or work.get("language"),
+            fallback_source=work.get("url") or f"https://www.fanfiction.net/s/{work_id}/1/",
+            work_id=work_id,
+            reader_links=False,
+        )
+    else:
+        book = parse_ao3_html(
+            html_text,
+            fallback_title=work.get("title") or "",
+            fallback_authors=work.get("authors") or [],
+            fallback_language=work.get("language_code") or work.get("language"),
+            fallback_source=work.get("url") or f"https://archiveofourown.org/works/{work_id}",
+            work_id=work_id,
+            reader_links=False,
+        )
     if not book.chapters:
         raise EpubConversionError("Could not find readable chapters in the HTML file.", 400)
 
@@ -577,7 +594,7 @@ def convert_work_to_epub(
         if own_fetcher is not None:
             own_fetcher.close()
 
-    folder = work.get("folder") or folder_for_work(work)
+    folder = work.get("folder") or folder_for_work(work, source)
     relative = f"{folder}/{filename_for_format(work['title'], work_id, 'epub')}"
     destination = safe_join(settings.downloads_dir, relative)
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -592,10 +609,11 @@ def convert_work_to_epub(
     with db.connect(settings.db_path) as conn:
         store.record_file(
             conn,
-            work_id,
-            "epub",
-            relative,
-            len(data),
+            source=source,
+            work_id=work_id,
+            fmt="epub",
+            relative_path=relative,
+            size=len(data),
             origin="converted",
         )
-        return store.get_work(conn, work_id) or work
+        return store.get_work(conn, source=source, work_id=work_id) or work
