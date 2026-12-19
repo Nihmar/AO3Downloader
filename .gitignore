@@ -9,3 +9,7 @@ __pycache__/
 *.db-shm
 .env
 dist/
+
+# Local reference downloads/exports (not part of the app)
+/*.epub
+/*.html

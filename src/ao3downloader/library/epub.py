@@ -15,13 +15,14 @@ import hashlib
 import io
 import os
 import re
+import unicodedata
 import uuid
 import zipfile
 from datetime import UTC, datetime
 from html import escape
 from urllib.parse import quote, unquote, urlsplit
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString, Tag
 from curl_cffi import requests as curl_requests
 
 from .. import db
@@ -29,7 +30,6 @@ from ..ao3.book import (
     Ao3Book,
     anchor_ids,
     parse_ao3_html,
-    serialize_soup,
     xml_safe,
 )
 from ..config import Settings
@@ -194,12 +194,221 @@ class _ImageStore:
         return key
 
 
+def _text_escape(value: object) -> str:
+    # Niman's XHTML output escapes double quotes even in text content.
+    return escape(xml_safe(str(value or "")), quote=False).replace('"', "&quot;")
+
+
+def _attrs_text(node: Tag) -> str:
+    parts: list[str] = []
+    for key, value in node.attrs.items():
+        if isinstance(value, (list, tuple)):
+            value = " ".join(str(item) for item in value)
+        parts.append(f' {key}="{escape(xml_safe(str(value)), quote=True)}"')
+    return "".join(parts)
+
+
+def _trim_text_edges(node: Tag) -> None:
+    texts = [item for item in node.descendants if isinstance(item, NavigableString)]
+    if not texts:
+        return
+    first = texts[0]
+    stripped = str(first).lstrip()
+    if stripped:
+        first.replace_with(stripped)
+    else:
+        first.extract()
+    texts = [item for item in node.descendants if isinstance(item, NavigableString)]
+    if not texts:
+        return
+    last = texts[-1]
+    stripped = str(last).rstrip()
+    if stripped:
+        last.replace_with(stripped)
+    else:
+        last.extract()
+
+
+def _unwrap_layout_tags(soup: BeautifulSoup, referenced_ids: set[str]) -> None:
+    for tag in list(soup.find_all(["div", "span"])):
+        if tag.parent is None:
+            continue
+        if tag.get("id"):
+            if str(tag.get("id")) not in referenced_ids and not tag.get_text(strip=True):
+                tag.decompose()
+                continue
+            # Keep anchor ids; a span/div with only an id is a stable anchor.
+            continue
+        tag.unwrap()
+
+
+def _split_br_paragraphs(soup: BeautifulSoup) -> None:
+    for paragraph in list(soup.find_all("p")):
+        if paragraph.parent is None:
+            continue
+        if not paragraph.find("br", recursive=False):
+            continue
+        parent = paragraph.parent
+        index = list(parent.children).index(paragraph)
+        segments: list[list[object]] = []
+        current: list[object] = []
+        for child in list(paragraph.children):
+            if isinstance(child, Tag) and child.name == "br":
+                segments.append(current)
+                current = []
+            else:
+                current.append(child.extract())
+        segments.append(current)
+        original_attrs = dict(paragraph.attrs)
+        paragraph.extract()
+        offset = 0
+        for seg_index, segment in enumerate(segments):
+            while (
+                segment and isinstance(segment[0], NavigableString) and not str(segment[0]).strip()
+            ):
+                segment.pop(0)
+            if segment and isinstance(segment[0], NavigableString):
+                leading = str(segment[0]).lstrip()
+                if leading:
+                    segment[0] = NavigableString(leading)
+                else:
+                    segment.pop(0)
+            while (
+                segment
+                and isinstance(segment[-1], NavigableString)
+                and not str(segment[-1]).strip()
+            ):
+                segment.pop()
+            if segment and isinstance(segment[-1], NavigableString):
+                trailing = str(segment[-1]).rstrip()
+                if trailing:
+                    segment[-1] = NavigableString(trailing)
+                else:
+                    segment.pop()
+            if not segment or all(
+                isinstance(item, NavigableString) and not str(item).strip() for item in segment
+            ):
+                continue
+            new_paragraph = soup.new_tag("p")
+            if seg_index == 0:
+                for key, value in original_attrs.items():
+                    new_paragraph[key] = value
+            for item in segment:
+                new_paragraph.append(item)
+            parent.insert(index + offset, new_paragraph)
+            offset += 1
+
+
+def _clean_block_whitespace(soup: BeautifulSoup) -> None:
+    for text_node in list(soup.find_all(string=True)):
+        parent = text_node.parent
+        if isinstance(parent, Tag) and parent.name == "pre":
+            continue
+        collapsed = re.sub(r"\s+", " ", str(text_node))
+        if collapsed != str(text_node):
+            text_node.replace_with(collapsed)
+    for tag in soup.find_all(
+        ["blockquote", "ul", "ol", "li", "p", "h1", "h2", "h3", "h4", "h5", "h6"]
+    ):
+        if tag.name in {"blockquote", "ul", "ol"}:
+            for child in list(tag.children):
+                if isinstance(child, NavigableString) and not str(child).strip():
+                    child.extract()
+        elif tag.name in {"li", "p", "h1", "h2", "h3", "h4", "h5", "h6"}:
+            _trim_text_edges(tag)
+
+
+def _serialize_inline(node: object) -> str:
+    if isinstance(node, NavigableString):
+        return _text_escape(node)
+    if not isinstance(node, Tag):
+        return ""
+    name = node.name
+    if name == "br":
+        return ""
+    attrs = _attrs_text(node)
+    if name in {"img", "hr"}:
+        return f"<{name}{attrs} />"
+    inner = "".join(_serialize_inline(child) for child in node.children)
+    return f"<{name}{attrs}>{inner}</{name}>"
+
+
+def _serialize_block(node: object) -> str:
+    if isinstance(node, NavigableString):
+        text = str(node)
+        if not text.strip():
+            return ""
+        return _text_escape(text)
+    if not isinstance(node, Tag):
+        return ""
+    name = node.name
+    attrs = _attrs_text(node)
+    if name in {
+        "p",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "pre",
+        "figure",
+        "figcaption",
+        "table",
+        "thead",
+        "tbody",
+        "tfoot",
+        "tr",
+        "td",
+        "th",
+        "dl",
+        "dt",
+        "dd",
+    }:
+        return (
+            f"<{name}{attrs}>"
+            + "".join(_serialize_inline(child) for child in node.children)
+            + f"</{name}>"
+        )
+    if name == "hr":
+        return f"<hr{attrs} />"
+    if name in {"blockquote", "ul", "ol"}:
+        children: list[str] = []
+        for child in node.children:
+            if isinstance(child, NavigableString):
+                if str(child).strip():
+                    children.append(_text_escape(str(child).strip()))
+            elif isinstance(child, Tag):
+                if name in {"ul", "ol"} and child.name == "li":
+                    children.append(
+                        f"<li{_attrs_text(child)}>"
+                        + "".join(_serialize_inline(item) for item in child.children)
+                        + "</li>"
+                    )
+                else:
+                    rendered = _serialize_block(child)
+                    if rendered:
+                        children.append(rendered)
+        inner = "\n".join(children)
+        return f"<{name}{attrs}>\n{inner}\n</{name}>"
+    if name == "li":
+        return (
+            f"<li{attrs}>" + "".join(_serialize_inline(child) for child in node.children) + "</li>"
+        )
+    return (
+        f"<{name}{attrs}>"
+        + "".join(_serialize_inline(child) for child in node.children)
+        + f"</{name}>"
+    )
+
+
 def _process_fragment(
     html: str,
     *,
     current_file: str,
     anchor_map: dict[str, str],
     images: _ImageStore,
+    referenced_ids: set[str],
 ) -> str:
     soup = BeautifulSoup(html or "", "html.parser")
     local_ids = {str(tag.get("id")) for tag in soup.find_all(id=True) if tag.get("id")}
@@ -209,7 +418,7 @@ def _process_fragment(
         if key is None:
             img.decompose()
             continue
-        # Chapters live in OEBPS/text/, images in OEBPS/images/.
+        # Notes live in OEBPS/text/, images in OEBPS/images/.
         img["src"] = f"../{key}"
         img.attrs.pop("width", None)
         img.attrs.pop("height", None)
@@ -229,62 +438,31 @@ def _process_fragment(
             anchor["href"] = f"#{fragment}"
         else:
             anchor["href"] = f"{target_file}#{fragment}"
-    return serialize_soup(soup)
+
+    _unwrap_layout_tags(soup, referenced_ids)
+    _split_br_paragraphs(soup)
+    _clean_block_whitespace(soup)
+    lines: list[str] = []
+    for child in soup.children:
+        if isinstance(child, NavigableString):
+            if str(child).strip():
+                lines.append(_text_escape(str(child).strip()))
+        elif isinstance(child, Tag):
+            rendered = _serialize_block(child)
+            if rendered:
+                lines.append(rendered)
+    return "\n".join(lines)
 
 
-def _front_matter_section(book: Ao3Book, intro_html: str) -> str:
-    parts: list[str] = [f"<h1>{_xml_text(book.title)}</h1>"]
-    if book.authors:
-        byline = ", ".join(_xml_text(author) for author in book.authors)
-        parts.append(f'<p class="byline">by {byline}</p>')
-    rows: list[tuple[str, str]] = []
-    if book.fandoms:
-        rows.append(("Fandoms", ", ".join(book.fandoms)))
-    if book.rating:
-        rows.append(("Rating", ", ".join(book.rating)))
-    if book.warnings:
-        rows.append(("Archive Warnings", ", ".join(book.warnings)))
-    if book.categories:
-        rows.append(("Categories", ", ".join(book.categories)))
-    if book.relationships:
-        rows.append(("Relationships", ", ".join(book.relationships)))
-    if book.characters:
-        rows.append(("Characters", ", ".join(book.characters)))
-    if book.additional_tags:
-        rows.append(("Additional Tags", ", ".join(book.additional_tags)))
-    if book.series:
-        series = book.series
-        if book.series_index is not None:
-            series = f"Part {book.series_index} of {series}"
-        rows.append(("Series", series))
-    stats = []
-    if book.published:
-        stats.append(f"Published: {book.published}")
-    if book.updated:
-        stats.append(f"Updated: {book.updated}")
-    if book.words is not None:
-        stats.append(f"Words: {book.words:,}")
-    if stats:
-        rows.append(("Stats", " · ".join(stats)))
-    if book.source:
-        rows.append(("Source", book.source))
-    if rows:
-        parts.append('<dl class="metadata">')
-        for label, value in rows:
-            if label == "Source":
-                parts.append(
-                    f'<dt>{_xml_text(label)}</dt><dd><a href="{_xml_attr(value)}">'
-                    f"{_xml_text(value)}</a></dd>"
-                )
-            else:
-                parts.append(f"<dt>{_xml_text(label)}</dt><dd>{_xml_text(value)}</dd>")
-        parts.append("</dl>")
-    if intro_html:
-        parts.append(f'<section class="intro">{intro_html}</section>')
-    return "\n".join(parts)
+def _slugify(value: str) -> str:
+    text = unicodedata.normalize("NFKC", value or "").strip().lower()
+    text = re.sub(r"[^\w\s-]", "", text)
+    text = re.sub(r"[\s_]+", "-", text)
+    text = re.sub(r"-+", "-", text).strip("-")
+    return text or "title"
 
 
-def _chapter_xhtml(title: str, body: str, language: str) -> str:
+def _note_xhtml(title: str, body: str, language: str) -> str:
     return (
         '<?xml version="1.0" encoding="utf-8"?>\n'
         "<!DOCTYPE html>\n"
@@ -294,9 +472,10 @@ def _chapter_xhtml(title: str, body: str, language: str) -> str:
         '  <meta charset="utf-8" />\n'
         f"  <title>{_xml_text(title)}</title>\n"
         '  <link rel="stylesheet" type="text/css" href="../style.css" />\n'
+        '  <link rel="stylesheet" type="text/css" href="../fonts.css" />\n'
         "</head>\n"
         "<body>\n"
-        f'<article class="ao3-book">\n{body}\n</article>\n'
+        f'<article class="note">\n{body}\n</article>\n'
         "</body>\n"
         "</html>\n"
     )
@@ -304,7 +483,7 @@ def _chapter_xhtml(title: str, body: str, language: str) -> str:
 
 def _nav_xhtml(title: str, entries: list[tuple[str, str]], language: str) -> str:
     items = "\n".join(
-        f'      <li><a href="{_xml_attr(href)}">{_xml_text(label)}</a></li>'
+        f'        <li><a href="{_xml_attr(href)}">{_xml_text(label)}</a></li>'
         for label, href in entries
     )
     return (
@@ -329,31 +508,110 @@ def _nav_xhtml(title: str, entries: list[tuple[str, str]], language: str) -> str
     )
 
 
-STYLE_CSS = """\
-:root { color-scheme: light dark; }
-html { background: #ffffff; color: #1f1f1f; }
-@media (prefers-color-scheme: dark) {
-  html { background: #17191d; color: #e6e6e6; }
+STYLE_CSS = """:root {
+  color-scheme: light dark;
+  --text: #1f1f1f; --muted: #6b6b6b; --bg: #ffffff; --line: #e3e3e3;
+  --code-bg: #f5f5f4; --accent: #3b6fd4; --mark: #fff3a3;
 }
-body { margin: 0; padding: 1.2rem; line-height: 1.6; }
-article.ao3-book { max-width: 42rem; margin: 0 auto; overflow-wrap: break-word; }
-h1, h2, h3, h4, h5, h6 { line-height: 1.25; margin: 1.4em 0 0.6em; }
-h1 { font-size: 1.7em; }
-p { margin: 0 0 0.9em; }
-blockquote { margin: 0 0 0.9em; padding-left: 0.9em; border-left: 3px solid #b9c0ca; color: #5b6470; }
 @media (prefers-color-scheme: dark) {
-  blockquote { border-left-color: #465063; color: #aeb7c4; }
+  :root {
+    --text: #e6e6e6; --muted: #a0a0a0; --bg: #1b1b1b; --line: #3a3a3a;
+    --code-bg: #262626; --accent: #8fb0f5; --mark: #6b5a00;
+  }
 }
+html { background: var(--bg); color: var(--text); }
+body {
+  margin: 0; padding: 2rem 1rem;
+  font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans",
+    Ubuntu, Cantarell, sans-serif;
+}
+.note { max-width: 46rem; margin: 0 auto; overflow-wrap: break-word; }
+h1, h2, h3, h4, h5, h6 { line-height: 1.25; margin: 1.6em 0 0.6em; }
+h1 { font-size: 1.9em; } h2 { font-size: 1.5em; } h3 { font-size: 1.25em; }
+p, ul, ol, table, pre, blockquote, .callout, .math-block, .diagram,
+.todo-block {
+  margin: 0 0 1em; }
+a { color: var(--accent); }
+.wikilink { color: var(--accent); }
+a.wikilink { text-decoration: none; border-bottom: 1px solid currentColor; }
+.tag { color: var(--accent); }
+.embed { color: var(--muted); }
 img { max-width: 100%; height: auto; }
-hr { border: 0; border-top: 1px solid #c9ced6; margin: 1.6em 0; }
-a { color: #2d5aa8; }
-@media (prefers-color-scheme: dark) { a { color: #8fb0f5; } }
-dl.metadata { font-size: 0.9em; color: #5b6470; }
-dl.metadata dt { font-weight: 600; margin-top: 0.4em; }
-dl.metadata dd { margin: 0 0 0.2em; }
-p.byline { font-style: italic; color: #5b6470; }
-section.intro { margin: 1.2em 0; }
+mark { background: var(--mark); color: inherit; padding: 0 0.1em; }
+code, pre {
+  font-family: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas,
+    "DejaVu Sans Mono", monospace;
+  font-size: 0.9em;
+}
+:not(pre) > code { background: var(--code-bg); padding: 0.1em 0.3em;
+  border-radius: 4px; }
+pre { background: var(--code-bg); padding: 0.8em 1em; border-radius: 6px;
+  overflow-x: auto; line-height: 1.45; }
+blockquote { margin-left: 0; padding-left: 1em;
+  border-left: 3px solid var(--line); color: var(--muted); }
+hr { border: 0; border-top: 1px solid var(--line); margin: 2em 0; }
+table { border-collapse: collapse; display: block; overflow-x: auto; }
+th, td { border: 1px solid var(--line); padding: 0.35em 0.7em; }
+th { background: var(--code-bg); }
+li.task-list-item { list-style: none; }
+li.task-list-item input { margin: 0 0.5em 0 -1.4em; }
+svg.math { color: inherit; }
+.math-block { text-align: center; overflow-x: auto; }
+.math-block svg.math { display: inline-block; }
+.diagram { text-align: center; overflow-x: auto; }
+.diagram svg { display: inline-block; max-width: 100%; height: auto;
+  background: #fff; border-radius: 6px; }
+.callout { border-left: 4px solid var(--callout);
+  background: color-mix(in srgb, var(--callout) 10%, transparent);
+  border-radius: 4px; padding: 0.6em 1em; }
+.callout-title { color: var(--callout); font-weight: 600; }
+details.callout > summary { cursor: pointer; }
+.callout-body > :last-child { margin-bottom: 0; }
+.columns { display: flex; flex-wrap: wrap; gap: 1.5em; margin: 0 0 1em; }
+.column { flex: 1 1 0; min-width: min(16em, 100%); }
+.column > :last-child { margin-bottom: 0; }
+.column .columns { flex-direction: column; }
+.todo-block { border: 1px solid var(--line); border-radius: 6px;
+  padding: 0.4em 1em; }
+.todo-block.todo-failed { border-color: #e45649; }
+.todo-block p, .todo-block ul { margin: 0.4em 0; }
+.todo-head { color: var(--muted); }
+.todo-head strong { color: var(--text); }
+.todo-tasks, .todo-problems { list-style: none; padding: 0; }
+.todo-done { color: var(--muted); text-decoration: line-through; }
+.footnotes { font-size: 0.9em; color: var(--muted);
+  border-top: 1px solid var(--line); margin-top: 2em; }
+.hljs-comment, .hljs-quote { color: #a0a1a7; font-style: italic; }
+.hljs-keyword, .hljs-selector-tag, .hljs-doctag { color: #a626a4; }
+.hljs-string, .hljs-regexp, .hljs-addition, .hljs-attribute { color: #50a14f; }
+.hljs-number, .hljs-literal, .hljs-built_in, .hljs-type { color: #986801; }
+.hljs-title, .hljs-section, .hljs-name { color: #4078f2; }
+.hljs-variable, .hljs-template-variable, .hljs-attr { color: #e45649; }
+.hljs-meta, .hljs-symbol, .hljs-bullet, .hljs-link { color: #0184bb; }
+.hljs-deletion { color: #e45649; }
+@media (prefers-color-scheme: dark) {
+  .hljs-comment, .hljs-quote { color: #7f848e; }
+  .hljs-keyword, .hljs-selector-tag, .hljs-doctag { color: #c678dd; }
+  .hljs-string, .hljs-regexp, .hljs-addition, .hljs-attribute {
+    color: #98c379; }
+  .hljs-number, .hljs-literal, .hljs-built_in, .hljs-type { color: #d19a66; }
+  .hljs-title, .hljs-section, .hljs-name { color: #61afef; }
+  .hljs-variable, .hljs-template-variable, .hljs-attr { color: #e06c75; }
+  .hljs-meta, .hljs-symbol, .hljs-bullet, .hljs-link { color: #56b6c2; }
+}
+@media print {
+  @page { size: A4; margin: 18mm; }
+  :root { --text: #000; --bg: #fff; }
+  body { padding: 0; font-size: 11pt; }
+  .note { max-width: none; }
+  pre, blockquote, .callout, .math-block, .diagram, .todo-block, table, img {
+    break-inside: avoid; }
+  h1, h2, h3, h4, h5, h6 { break-after: avoid; }
+  a { color: inherit; }
+}
 """
+
+FONTS_CSS = ""
 
 
 def build_epub_bytes(
@@ -365,45 +623,50 @@ def build_epub_bytes(
 ) -> bytes:
     """Build an EPUB 3 file for ``book`` and return its bytes."""
     images = _ImageStore(fetcher)
-    single = len(book.chapters) == 1
-    chapter_files = [f"chapter-{i + 1:02d}.xhtml" for i in range(len(book.chapters))]
-    title_file = chapter_files[0] if single else "title.xhtml"
+    note_files = [f"note-{i + 1}.xhtml" for i in range(len(book.chapters) + 1)]
+    title_file = note_files[0]
+    chapter_files = note_files[1:]
+    loaded_parts = [
+        (book.intro_html, title_file),
+        *[(chapter.html, chapter_files[index]) for index, chapter in enumerate(book.chapters)],
+    ]
+    referenced_ids: set[str] = set()
+    for part_html, _file in loaded_parts:
+        part_soup = BeautifulSoup(part_html or "", "html.parser")
+        for anchor in part_soup.find_all("a"):
+            href = str(anchor.get("href") or "")
+            if href.startswith("#") and len(href) > 1:
+                referenced_ids.add(unquote(href[1:]))
     anchor_map: dict[str, str] = {}
     for index, chapter in enumerate(book.chapters):
         for anchor in anchor_ids(chapter.html):
             anchor_map.setdefault(anchor, chapter_files[index])
     for anchor in anchor_ids(book.intro_html):
         anchor_map.setdefault(anchor, title_file)
+
     intro_html = _process_fragment(
         book.intro_html,
         current_file=title_file,
         anchor_map=anchor_map,
         images=images,
+        referenced_ids=referenced_ids,
     )
-    chapters_payload: list[tuple[str, str, str]] = []
-    if single:
-        chapter = book.chapters[0]
-        front = _front_matter_section(book, intro_html)
+    title_heading = f'<h1 id="{_xml_attr(_slugify(book.title))}">{_xml_text(book.title)}</h1>'
+    title_body = title_heading
+    if intro_html:
+        title_body += "\n" + intro_html
+    payloads: list[tuple[str, str, str]] = [(book.title, title_file, title_body)]
+    for index, chapter in enumerate(book.chapters):
         body = _process_fragment(
             chapter.html,
-            current_file=chapter_files[0],
+            current_file=chapter_files[index],
             anchor_map=anchor_map,
             images=images,
+            referenced_ids=referenced_ids,
         )
-        heading = "" if chapter.title == book.title else f"<h1>{_xml_text(chapter.title)}</h1>"
-        content = f"{front}\n<hr />\n{heading}\n{body}" if body else front
-        chapters_payload.append((book.title, chapter_files[0], content))
-    else:
-        chapters_payload.append(("Title Page", title_file, _front_matter_section(book, intro_html)))
-        for index, chapter in enumerate(book.chapters):
-            body = _process_fragment(
-                chapter.html,
-                current_file=chapter_files[index],
-                anchor_map=anchor_map,
-                images=images,
-            )
-            content = f"<h1>{_xml_text(chapter.title)}</h1>\n{body}"
-            chapters_payload.append((chapter.title, chapter_files[index], content))
+        heading = f'<h2 id="chapter-{index + 1}">{_xml_text(chapter.title)}</h2>'
+        content = f"{heading}\n{body}" if body else heading
+        payloads.append((chapter.title, chapter_files[index], content))
 
     source = book.source or f"https://archiveofourown.org/works/{work_id}"
     identifier = f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, source)}"
@@ -412,10 +675,11 @@ def build_epub_bytes(
     manifest_items: list[str] = [
         '    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav" />',
         '    <item id="css" href="style.css" media-type="text/css" />',
+        '    <item id="fonts" href="fonts.css" media-type="text/css" />',
     ]
     spine_items: list[str] = []
     nav_entries: list[tuple[str, str]] = []
-    for index, (title, href, _content) in enumerate(chapters_payload, start=1):
+    for index, (title, href, _content) in enumerate(payloads, start=1):
         item_id = f"ch{index}"
         manifest_items.append(
             f'    <item id="{item_id}" href="text/{_xml_attr(href)}" '
@@ -445,11 +709,10 @@ def build_epub_bytes(
         dc_lines.append(f"    <dc:description>{_xml_text(book.summary)}</dc:description>")
     if book.published:
         dc_lines.append(f"    <dc:date>{_xml_text(book.published)}</dc:date>")
-    for subject in book.subjects[:50]:
-        if subject.strip():
+    for tag in book.additional_tags[:50]:
+        subject = str(tag or "").strip().lower()
+        if subject:
             dc_lines.append(f"    <dc:subject>{_xml_text(subject)}</dc:subject>")
-    if source:
-        dc_lines.append(f"    <dc:source>{_xml_text(source)}</dc:source>")
     if book.series:
         dc_lines.append(
             f'    <meta property="belongs-to-collection" id="series">{_xml_text(book.series)}</meta>'
@@ -494,21 +757,22 @@ def build_epub_bytes(
             container_xml,
             compress_type=zipfile.ZIP_DEFLATED,
         )
-        archive.writestr("OEBPS/content.opf", opf, compress_type=zipfile.ZIP_DEFLATED)
+        for key, (_name, data) in image_order:
+            archive.writestr(f"OEBPS/{key}", data, compress_type=zipfile.ZIP_STORED)
+        for title, href, content in payloads:
+            archive.writestr(
+                f"OEBPS/text/{href}",
+                _note_xhtml(title, content, language or "en"),
+                compress_type=zipfile.ZIP_DEFLATED,
+            )
+        archive.writestr("OEBPS/style.css", STYLE_CSS, compress_type=zipfile.ZIP_DEFLATED)
+        archive.writestr("OEBPS/fonts.css", FONTS_CSS, compress_type=zipfile.ZIP_DEFLATED)
         archive.writestr(
             "OEBPS/nav.xhtml",
             _nav_xhtml(book.title, nav_entries, language or "en"),
             compress_type=zipfile.ZIP_DEFLATED,
         )
-        archive.writestr("OEBPS/style.css", STYLE_CSS, compress_type=zipfile.ZIP_DEFLATED)
-        for title, href, content in chapters_payload:
-            archive.writestr(
-                f"OEBPS/text/{href}",
-                _chapter_xhtml(title, content, language or "en"),
-                compress_type=zipfile.ZIP_DEFLATED,
-            )
-        for key, (_name, data) in image_order:
-            archive.writestr(f"OEBPS/{key}", data, compress_type=zipfile.ZIP_STORED)
+        archive.writestr("OEBPS/content.opf", opf, compress_type=zipfile.ZIP_DEFLATED)
     return buf.getvalue()
 
 
@@ -518,6 +782,7 @@ def convert_work_to_epub(
     *,
     source: str = "ao3",
     skip_existing: bool = False,
+    force: bool = False,
     fetcher=None,
 ) -> dict:
     """Convert a library work's HTML file to EPUB and register it.
@@ -536,8 +801,6 @@ def convert_work_to_epub(
     html_file = next((f for f in files if f["format"] == "html"), None)
     epub_file = next((f for f in files if f["format"] == "epub"), None)
     if epub_file is not None:
-        if skip_existing:
-            raise EpubConversionError("EPUB already exists.", 409, skipped=True)
         if epub_file.get("origin") != "converted":
             source_name = "AO3" if source == "ao3" else "FanFiction.Net"
             raise EpubConversionError(
@@ -545,6 +808,8 @@ def convert_work_to_epub(
                 409,
                 skipped=True,
             )
+        if skip_existing and not force:
+            raise EpubConversionError("EPUB already exists.", 409, skipped=True)
     if html_file is None:
         raise EpubConversionError(
             "No HTML file is available to convert. Download the HTML format first.",

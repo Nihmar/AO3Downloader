@@ -128,8 +128,10 @@ void main() {
 
   test('sends library mutations and parses conversion results', () async {
     final requests = <String>[];
+    final bodies = <Map<String, dynamic>>[];
     adapter.handler = (options, body) {
       requests.add('${options.method} ${options.path}');
+      if (body is Map) bodies.add(Map<String, dynamic>.from(body));
       return switch (options.path) {
         '/api/library/update' => _json({'id': 21, 'kind': 'update', 'status': 'queued', 'total': 1}),
         '/api/library/works/1001/files/html' => _json({'deleted': true}),
@@ -155,8 +157,10 @@ void main() {
     final converted = await repository.convertSingle(1001);
     expect(converted.hasEpub, isTrue);
     expect(converted.files.single.origin, 'converted');
-    final bulkJob = await repository.convertBulk(all: true);
+    final bulkJob = await repository.convertBulk(all: true, force: true);
     expect(bulkJob.id, 22);
+    expect(bodies.last['all'], isTrue);
+    expect(bodies.last['force'], isTrue);
     expect(requests, [
       'POST /api/library/update',
       'DELETE /api/library/works/1001/files/html',

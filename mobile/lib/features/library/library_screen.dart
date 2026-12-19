@@ -359,20 +359,22 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
     );
   }
 
-  Future<void> _convertSelected() async {
+  Future<void> _convertSelected({bool force = false}) async {
     if (_selected.isEmpty || _fromCache) return;
     final selected = _selectedWorks();
     if (selected.isEmpty) return;
     try {
       final job = await ref.read(libraryRepositoryProvider).convertBulk(
+        force: force,
         items: [
           for (final work in selected) {'source': work.source, 'id': work.id},
         ],
       );
       if (!mounted) return;
       setState(() => _selected.clear());
+      final actionLabel = force ? 'force reconversion' : 'conversion';
       _showMessage(
-        'Queued EPUB conversion for ${selected.length} work${selected.length == 1 ? '' : 's'} (job #${job.id}).',
+        'Queued EPUB $actionLabel for ${selected.length} work${selected.length == 1 ? '' : 's'} (job #${job.id}).',
         action: _queueAction(),
       );
     } on ApiException catch (error) {
@@ -382,29 +384,35 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
     }
   }
 
-  Future<void> _convertAll() async {
+  Future<void> _convertAll({bool force = false}) async {
     if (_fromCache) return;
     final total = _response?.total ?? 0;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Convert whole library to EPUB?'),
+        title: Text(force ? 'Force reconvert all works to EPUB?' : 'Convert whole library to EPUB?'),
         content: Text(
-          'Queue EPUB conversion for every work in your library that has HTML but no EPUB yet'
-          '${total > 0 ? ' ($total works in library)' : ''}. Existing EPUBs are never overwritten.',
+          force
+              ? 'Queue EPUB reconversion for every work in your library that has HTML'
+                  '${total > 0 ? ' ($total works in library)' : ''}. Converted EPUBs will be rebuilt from HTML; official AO3 EPUBs are never overwritten.'
+              : 'Queue EPUB conversion for every work in your library that has HTML but no EPUB yet'
+                  '${total > 0 ? ' ($total works in library)' : ''}. Existing EPUBs are never overwritten.',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.of(context).pop(true), child: const Text('Convert library')),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: Text(force ? 'Force reconvert' : 'Convert library'),
+          ),
         ],
       ),
     );
     if (confirmed != true || !mounted) return;
     try {
-      final job = await ref.read(libraryRepositoryProvider).convertBulk(all: true);
+      final job = await ref.read(libraryRepositoryProvider).convertBulk(all: true, force: force);
       if (!mounted) return;
       _showMessage(
-        'EPUB conversion queued (job #${job.id}).',
+        'EPUB ${force ? 'force reconversion' : 'conversion'} queued (job #${job.id}).',
         action: _queueAction(),
       );
     } on ApiException catch (error) {
@@ -527,6 +535,11 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
                         onPressed: _fromCache ? null : _convertAll,
                         icon: const Icon(Icons.menu_book_outlined, size: 18),
                         label: const Text('Convert all to EPUB'),
+                      ),
+                      TextButton.icon(
+                        onPressed: _fromCache ? null : () => _convertAll(force: true),
+                        icon: const Icon(Icons.replay_outlined, size: 18),
+                        label: const Text('Force reconvert all'),
                       ),
                       IconButton(
                         tooltip: 'Refresh library',
@@ -661,6 +674,11 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
                             onPressed: _fromCache ? null : _convertSelected,
                             icon: const Icon(Icons.menu_book_outlined, size: 18),
                             label: Text('Convert selected (${_selected.length})'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: _fromCache ? null : () => _convertSelected(force: true),
+                            icon: const Icon(Icons.replay_outlined, size: 18),
+                            label: Text('Force reconvert (${_selected.length})'),
                           ),
                           OutlinedButton.icon(
                             onPressed: _fromCache ? null : () => _updateWorks(_selectedWorks()),

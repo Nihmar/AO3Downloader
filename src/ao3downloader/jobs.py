@@ -174,16 +174,12 @@ class DownloadManager:
         if "ffn" in self.clients:
             self._pool_targets["ffn"] = max(1, min(32, int(settings.ffn_job_workers)))
             self._spawn_pool_threads("ffn", self._pool_targets["ffn"])
+        # EPUB conversion runs in its own always-available utility pool so it
+        # is not blocked by download/update workers or the global queue pause.
+        self._pool_targets["local"] = 1
+        self._spawn_pool_threads("local", 1)
         self._queue_paused = self._read_queue_paused()
         self._prepare_pending_jobs()
-        with db.connect(self.db_path) as conn:
-            pending_local = conn.execute(
-                "SELECT 1 FROM jobs WHERE source = 'local' "
-                "AND status IN ('queued', 'running', 'paused') LIMIT 1"
-            ).fetchone()
-        if pending_local is not None:
-            self._pool_targets.setdefault("local", 1)
-            self._spawn_pool_threads("local", 1)
         self._target_workers = max(1, min(32, int(settings.job_workers)))
         self.set_job_workers(self._target_workers)
 
@@ -203,7 +199,7 @@ class DownloadManager:
         with db.connect(self.db_path) as conn:
             conn.execute(
                 "UPDATE jobs SET status = 'paused', pause_requested = 0, updated_at = ? "
-                "WHERE status = 'queued' AND cancel_requested = 0",
+                "WHERE status = 'queued' AND cancel_requested = 0 AND source != 'local'",
                 (db.utcnow(),),
             )
 
@@ -313,10 +309,13 @@ class DownloadManager:
             return 50 if query else 25
         return 20
 
-    def _finish_job_insert(self, conn, job_id: int) -> bool:
+    def _finish_job_insert(self, conn, job_id: int, source: str = "ao3") -> bool:
         """Assign queue order and paused state to a newly inserted job."""
         conn.execute("UPDATE jobs SET sort_order = ? WHERE id = ?", (job_id, job_id))
-        paused = self._queue_paused or store.get_setting(conn, QUEUE_PAUSED_SETTING) == "1"
+        # Local conversion jobs are independent from the download queue pause.
+        paused = source != "local" and (
+            self._queue_paused or store.get_setting(conn, QUEUE_PAUSED_SETTING) == "1"
+        )
         if paused:
             conn.execute(
                 "UPDATE jobs SET status = 'paused', updated_at = ? WHERE id = ?",
@@ -379,7 +378,7 @@ class DownloadManager:
                     for wid in ids
                 ],
             )
-            queued = self._finish_job_insert(conn, job_id)
+            queued = self._finish_job_insert(conn, job_id, source)
         if queued:
             self._notify_workers()
         return get_job(self.db_path, job_id)
@@ -436,6 +435,7 @@ class DownloadManager:
         self,
         items: list[dict],
         titles: dict[str, str] | None = None,
+        force: bool = False,
     ) -> dict:
         entry_rows: list[tuple[int, str, str | None]] = []
         seen: set[tuple[str, int]] = set()
@@ -468,7 +468,12 @@ class DownloadManager:
             cursor = conn.execute(
                 "INSERT INTO jobs (source, kind, status, total, payload, message, created_at, updated_at) "
                 "VALUES ('local', 'convert', 'queued', ?, ?, NULL, ?, ?)",
-                (len(filled), db.json_dumps({"formats": ["epub"]}), now, now),
+                (
+                    len(filled),
+                    db.json_dumps({"formats": ["epub"], "force": bool(force)}),
+                    now,
+                    now,
+                ),
             )
             job_id = cursor.lastrowid
             conn.executemany(
@@ -476,7 +481,7 @@ class DownloadManager:
                 "VALUES (?, ?, ?, ?, ?, 'queued', ?)",
                 [(job_id, source, wid, title, fmts, ts) for wid, source, title, fmts, ts in filled],
             )
-            queued = self._finish_job_insert(conn, job_id)
+            queued = self._finish_job_insert(conn, job_id, "local")
         if queued:
             with self._worker_lock:
                 self._pool_targets.setdefault("local", 1)
@@ -489,6 +494,7 @@ class DownloadManager:
         work_ids: list[int],
         titles: dict[str, str] | None = None,
         source: str | None = None,
+        force: bool = False,
     ) -> dict:
         ids: list[int] = []
         for raw in work_ids:
@@ -522,7 +528,7 @@ class DownloadManager:
                         "title": title_map.get(str(wid)),
                     }
                 )
-        return self.submit_convert_items(items)
+        return self.submit_convert_items(items, force=force)
 
     def submit_bulk(
         self,
@@ -566,7 +572,7 @@ class DownloadManager:
                 ),
             )
             job_id = cursor.lastrowid
-            queued = self._finish_job_insert(conn, job_id)
+            queued = self._finish_job_insert(conn, job_id, source)
         if queued:
             self._notify_workers()
         return get_job(self.db_path, job_id)
@@ -605,7 +611,7 @@ class DownloadManager:
                 "VALUES (?, ?, ?, ?, ?, 'queued', ?)",
                 [(job_id, source, wid, title, fmts, ts) for wid, title, fmts, ts in items],
             )
-            queued = self._finish_job_insert(conn, job_id)
+            queued = self._finish_job_insert(conn, job_id, source)
         if queued:
             self._notify_workers()
         return get_job(self.db_path, job_id)
@@ -640,12 +646,12 @@ class DownloadManager:
             store.set_setting(conn, QUEUE_PAUSED_SETTING, "1")
             conn.execute(
                 "UPDATE jobs SET status = 'paused', pause_requested = 0, updated_at = ? "
-                "WHERE status = 'queued' AND cancel_requested = 0",
+                "WHERE status = 'queued' AND cancel_requested = 0 AND source != 'local'",
                 (now,),
             )
             conn.execute(
                 "UPDATE jobs SET pause_requested = 1, updated_at = ? "
-                "WHERE status = 'running' AND cancel_requested = 0",
+                "WHERE status = 'running' AND cancel_requested = 0 AND source != 'local'",
                 (now,),
             )
         self._queue_paused = True
@@ -1288,7 +1294,7 @@ class DownloadManager:
             if kind == "update":
                 result = self._update_one(item_source, item, payload, progress=report_progress)
             elif kind == "convert":
-                result = self._convert_one(item)
+                result = self._convert_one(item, payload)
             else:
                 result = self._download_one(
                     item_source, item["work_id"], item["formats"], progress=report_progress
@@ -1542,14 +1548,21 @@ class DownloadManager:
             "warnings": warnings,
         }
 
-    def _convert_one(self, item: dict) -> dict:
+    def _convert_one(self, item: dict, payload: dict | None = None) -> dict:
         from .library.epub import EpubConversionError, convert_work_to_epub
 
         work_id = int(item["work_id"])
         source = str(item.get("source") or "ao3").lower()
+        force = bool((payload or {}).get("force"))
         try:
             with self._locked_work(source, work_id):
-                convert_work_to_epub(self.settings, work_id, source=source, skip_existing=True)
+                convert_work_to_epub(
+                    self.settings,
+                    work_id,
+                    source=source,
+                    skip_existing=True,
+                    force=force,
+                )
             return {"status": "done", "files": ["epub"], "warnings": []}
         except EpubConversionError as exc:
             if exc.skipped:

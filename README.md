@@ -40,9 +40,10 @@ The UI is responsive (desktop and mobile) with dark and light themes.
     AO3 work IDs, then queue download jobs **by those exact IDs** in chunks of
     `AO3_BULK_MAX` (default 200 works), so the batch stays stable even if search
     results change while it runs
-  - Optional **Skip works already in library** for bulk collection: works that
-    already have all selected formats on disk are skipped during ID collection,
-    without fetching their AO3 work page or files
+  - **Skip works already in library** is checked by default for bulk
+    collection: works that already have all selected formats on disk are
+    skipped during ID collection, without fetching their work page or files
+    (uncheck it to re-download/refresh existing works)
   - Each ID chunk is queued as soon as it is collected, and the default two
     job workers let ID collection and download jobs run concurrently
   - Background queue with progress, per-work status, pause/resume all or
@@ -71,17 +72,24 @@ The UI is responsive (desktop and mobile) with dark and light themes.
 - **Convert to EPUB**
   - Per book, for selected library works, or for the whole library (all works
     that have HTML but no EPUB yet), with background jobs for selection/library
-    conversions
-  - Tuned specifically for AO3 HTML downloads (inspired by Niman's AO3 HTML
-    handling): preface metadata, chapters split on AO3 chapter headings,
-    chapter notes/endnotes kept with their chapter, summary/notes front matter,
-    internal endnote links rewritten across XHTML files
+    conversions; **Force reconvert** actions rebuild already-converted EPUBs
+    from HTML for selected or all works
+  - Tuned specifically for AO3 HTML downloads and matched to Niman's EPUB writer
+    (the reference export): `note-1.xhtml` is a title page (`<h1>` with slug
+    id), each chapter is a subsequent `note-N.xhtml` with an `<h2 id="chapter-N">`
+    heading, `<article class="note">` bodies, Niman's CSS plus an empty
+    `fonts.css`, OPF metadata/nav, and well-formed XHTML; `<br>` splits
+    paragraphs, layout divs/spans are unwrapped, whitespace is normalized,
+    quotes are escaped as `&quot;`, and chapter notes/endnotes stay with their
+    chapter (summary/notes front matter and internal endnote links are
+    rewritten across XHTML files)
   - Produces EPUB 3 (stored `mimetype`, `container.xml`, OPF metadata, nav, CSS,
     well-formed XHTML, embedded images); data-URI images are embedded, remote
     images are fetched best-effort (bounded) and omitted if unavailable
   - Converted EPUBs are marked with `origin = converted`; official AO3 EPUB
-    files are never overwritten; per-book re-conversion of a converted EPUB is
-    allowed
+    files are never overwritten even with force. Background conversion jobs run
+    in their own local utility pool independently of download/update jobs and
+    are not paused by the global download-queue pause
 - **FanFiction.Net search and downloads (opt-in)**
   - Disabled by default; enable with `FFN_ENABLED=true` and restart. Public
     works only (no FF.net account login/cookie support and no bypass of age,
@@ -307,7 +315,9 @@ keys, and verifies foreign keys; existing AO3 data and paths are preserved.
   background jobs managed in-process. Works/files/tags/progress/presets/jobs
   carry a `source` column with composite keys so AO3 and FF.net numeric IDs can
   coexist. Each enabled source has its own client, limiter, and worker pool;
-  local EPUB conversion uses a small separate utility pool.
+  local EPUB conversion uses its own always-available utility pool/queue, so
+  conversion jobs run independently from source download/update jobs and are
+  not paused by the global download-queue pause.
 - **AO3 client:** `src/ao3downloader/ao3/` uses `curl_cffi` for HTTP/2/TLS
   compatibility with AO3's web frontend and BeautifulSoup for parsing. It
   builds AO3 search URLs directly from the filter object, parses AO3
@@ -337,7 +347,9 @@ keys, and verifies foreign keys; existing AO3 data and paths are preserved.
   afterword shape, chapter notes/endnotes placement, chapter headings, internal
   anchors), and `src/ao3downloader/library/epub.py` builds the EPUB container.
   This follows the AO3-specific approach in Niman's `html_book_ao3.dart` and
-  EPUB writer.
+  EPUB writer (verified against Niman's reference export: `note-N.xhtml`
+  layout, title/chapter headings, `.note` article, CSS/fonts, whitespace/BR
+  normalization, quoted-text escaping, OPF metadata and nav).
 - **Frontend:** vanilla JS single-page app in `src/ao3downloader/static/`
   (hash routing, token inputs with autocomplete, modals, toasts, polling queue,
   reader and library selection). No external CDN or build toolchain.
@@ -413,11 +425,11 @@ spacing, public pages only, and stopping on blocks/challenges.
   and file downloads aren't starved by collection. A collector occupies one job
   worker until it finishes; set `AO3_JOB_WORKERS=1` if you want strictly
   sequential jobs.
-- **Skipping already-downloaded works:** enable **Skip works already in
-  library** in the bulk download dialog to avoid re-fetching AO3 work pages and
-  files for works that already have every selected format on disk. Works
-  missing a selected format are still queued. Leave it off if you want to
-  re-download/refresh existing works in the range.
+- **Skipping already-downloaded works:** **Skip works already in library** is
+  enabled by default in the bulk download dialog. It avoids re-fetching work
+  pages and files for works that already have every selected format on disk;
+  works missing a selected format are still queued. Uncheck it if you want to
+  re-download or refresh existing works in the range.
 - **Spacing quickly:** Settings → Download & AO3 settings shows safe presets for
   AO3 request spacing. Lower spacing speeds up both ID collection and downloads
   proportionally (all AO3 requests still share the global limiter), but raises

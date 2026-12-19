@@ -226,9 +226,11 @@ def test_build_epub_structure_metadata_images_and_xhtml():
         assert "OEBPS/content.opf" in names
         assert "OEBPS/nav.xhtml" in names
         assert "OEBPS/style.css" in names
-        assert "OEBPS/text/title.xhtml" in names
-        assert "OEBPS/text/chapter-01.xhtml" in names
-        assert "OEBPS/text/chapter-02.xhtml" in names
+        assert "OEBPS/fonts.css" in names
+        assert archive.read("OEBPS/fonts.css") == b""
+        assert "OEBPS/text/note-1.xhtml" in names
+        assert "OEBPS/text/note-2.xhtml" in names
+        assert "OEBPS/text/note-3.xhtml" in names
         image_names = [name for name in names if name.startswith("OEBPS/images/")]
         assert len(image_names) == 2
         for info in infos:
@@ -243,12 +245,15 @@ def test_build_epub_structure_metadata_images_and_xhtml():
         assert "<dc:creator>Author One</dc:creator>" in opf
         assert "<dc:language>en</dc:language>" in opf
         assert "<dc:description>Short summary.</dc:description>" in opf
-        assert "<dc:source>https://archiveofourown.org/works/9001</dc:source>" in opf
+        assert "<dc:source>" not in opf
+        assert "<dc:subject>fluff</dc:subject>" in opf
+        assert "<dc:subject>found family</dc:subject>" in opf
         assert "urn:uuid:" in opf and "dcterms:modified" in opf
         assert 'property="belongs-to-collection" id="series">Test Saga</meta>' in opf
         assert 'property="group-position">2</meta>' in opf
         assert 'properties="nav"' in opf
         assert 'media-type="image/png"' in opf
+        assert names.index("OEBPS/text/note-3.xhtml") < names.index("OEBPS/style.css")
         # Stable identifier across rebuilds.
         data2 = build_epub_bytes(book, work_id=9001, language="en", fetcher=fetch)
         with zipfile.ZipFile(io.BytesIO(data2)) as archive2:
@@ -259,21 +264,25 @@ def test_build_epub_structure_metadata_images_and_xhtml():
 
         nav = archive.read("OEBPS/nav.xhtml").decode("utf-8")
         parse_xml(nav)
-        assert 'href="text/title.xhtml"' in nav
-        assert 'href="text/chapter-01.xhtml"' in nav
+        assert 'href="text/note-1.xhtml"' in nav
+        assert 'href="text/note-2.xhtml"' in nav
+        assert 'href="text/note-3.xhtml"' in nav
+        assert "Test Work" in nav
         assert "Chapter 1: Start" in nav and "Chapter 2: Finish" in nav
 
-        title = archive.read("OEBPS/text/title.xhtml").decode("utf-8")
-        assert "Test Work" in title and "Author One" in title
+        title = archive.read("OEBPS/text/note-1.xhtml").decode("utf-8")
+        parse_xml(title)
+        assert '<article class="note">' in title
+        assert '<h1 id="test-work">Test Work</h1>' in title
+        assert "Author One" not in title and "Test Fandom" not in title
         assert "Short summary." in title and "Work notes here." in title
-        assert "Test Saga" in title and "Test Fandom" in title
 
-        first = archive.read("OEBPS/text/chapter-01.xhtml").decode("utf-8")
+        first = archive.read("OEBPS/text/note-2.xhtml").decode("utf-8")
         parse_xml(first)
-        assert "Chapter 1: Start" in first
-        assert "Chapter notes" not in first  # heading already carries the title
+        assert '<h2 id="chapter-1">Chapter 1: Start</h2>' in first
+        assert "Chapter notes" not in first
         assert "First chapter note." in first
-        assert "First line." in first
+        assert "First line." in first and "Second line" in first
         assert "End note text." in first
         assert 'src="../images/image-' in first
         assert 'href="#endnotes1"' in first
@@ -281,13 +290,14 @@ def test_build_epub_structure_metadata_images_and_xhtml():
         assert "alert(" not in first and "onclick" not in first
         assert 'href="https://example.org/out"' in first
 
-        second = archive.read("OEBPS/text/chapter-02.xhtml").decode("utf-8")
+        second = archive.read("OEBPS/text/note-3.xhtml").decode("utf-8")
         parse_xml(second)
+        assert '<h2 id="chapter-2">Chapter 2: Finish</h2>' in second
         assert "Final chapter text" in second
         assert "Work end note." in second
         assert "Inspired Work" in second
         # A link into the first chapter points at that file and its anchor.
-        assert 'href="chapter-01.xhtml#endnotes1"' in second
+        assert 'href="note-2.xhtml#endnotes1"' in second
         # Both images are embedded in chapter files.
         assert second.count("../images/image-") == 1
 
@@ -299,25 +309,27 @@ def test_build_epub_without_fetcher_drops_remote_image_but_keeps_data_image():
         names = archive.namelist()
         images = [name for name in names if name.startswith("OEBPS/images/")]
         assert len(images) == 1
-        second = archive.read("OEBPS/text/chapter-02.xhtml").decode("utf-8")
+        second = archive.read("OEBPS/text/note-3.xhtml").decode("utf-8")
         assert "Remote pixel" not in second
         assert "example.org/pixel.png" not in second
 
 
-def test_build_epub_single_chapter_has_no_separate_title_page():
+def test_build_epub_single_chapter_keeps_title_note_and_chapter_note():
     book = parse_ao3_html(fixture(), work_id=9001)
     book.chapters = book.chapters[:1]
     data = build_epub_bytes(book, work_id=9001, language="en", fetcher=None)
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         names = archive.namelist()
-        assert "OEBPS/text/title.xhtml" not in names
-        assert "OEBPS/text/chapter-01.xhtml" in names
-        chapter = archive.read("OEBPS/text/chapter-01.xhtml").decode("utf-8")
-        assert "Short summary." in chapter
-        assert "Work notes here." in chapter
+        assert "OEBPS/text/note-1.xhtml" in names
+        assert "OEBPS/text/note-2.xhtml" in names
+        assert "OEBPS/text/note-3.xhtml" not in names
+        title = archive.read("OEBPS/text/note-1.xhtml").decode("utf-8")
+        assert "Short summary." in title
+        assert "Work notes here." in title
+        chapter = archive.read("OEBPS/text/note-2.xhtml").decode("utf-8")
         assert "First line." in chapter
         nav = archive.read("OEBPS/nav.xhtml").decode("utf-8")
-        assert nav.count("<li>") == 1
+        assert nav.count("<li>") == 2
 
 
 def test_build_epub_rewrites_links_from_and_to_front_matter():
@@ -328,16 +340,16 @@ def test_build_epub_rewrites_links_from_and_to_front_matter():
     book.chapters[1].html += '<p><a href="#intro-anchor">Back to intro</a></p>'
     data = build_epub_bytes(book, work_id=9001, language="en", fetcher=None)
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        title = archive.read("OEBPS/text/title.xhtml").decode("utf-8")
+        title = archive.read("OEBPS/text/note-1.xhtml").decode("utf-8")
         parse_xml(title)
         assert 'id="intro-anchor"' in title
-        assert 'href="chapter-01.xhtml#endnotes1"' in title
-        first = archive.read("OEBPS/text/chapter-01.xhtml").decode("utf-8")
+        assert 'href="note-2.xhtml#endnotes1"' in title
+        first = archive.read("OEBPS/text/note-2.xhtml").decode("utf-8")
         parse_xml(first)
         assert 'href="#endnotes1"' in first
-        second = archive.read("OEBPS/text/chapter-02.xhtml").decode("utf-8")
+        second = archive.read("OEBPS/text/note-3.xhtml").decode("utf-8")
         parse_xml(second)
-        assert 'href="title.xhtml#intro-anchor"' in second
+        assert 'href="note-1.xhtml#intro-anchor"' in second
 
     single = parse_ao3_html(fixture(), work_id=9001)
     single.chapters = single.chapters[:1]
@@ -348,10 +360,13 @@ def test_build_epub_rewrites_links_from_and_to_front_matter():
     single.chapters[0].html += '<p><a href="#intro-anchor">Back to intro</a></p>'
     data = build_epub_bytes(single, work_id=9001, language="en", fetcher=None)
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        chapter = archive.read("OEBPS/text/chapter-01.xhtml").decode("utf-8")
+        title = archive.read("OEBPS/text/note-1.xhtml").decode("utf-8")
+        parse_xml(title)
+        assert 'href="note-2.xhtml#endnotes1"' in title
+        chapter = archive.read("OEBPS/text/note-2.xhtml").decode("utf-8")
         parse_xml(chapter)
         assert 'href="#endnotes1"' in chapter
-        assert 'href="#intro-anchor"' in chapter
+        assert 'href="note-1.xhtml#intro-anchor"' in chapter
 
 
 def test_build_epub_strips_xml_illegal_control_characters():
@@ -374,5 +389,24 @@ def test_build_epub_strips_xml_illegal_control_characters():
         opf = archive.read("OEBPS/content.opf").decode("utf-8")
         assert "<dc:title>Test Work</dc:title>" in opf
         assert "Short summary." in opf
-        first = archive.read("OEBPS/text/chapter-01.xhtml").decode("utf-8")
+        first = archive.read("OEBPS/text/note-2.xhtml").decode("utf-8")
         assert "First line." in first
+
+
+def test_build_epub_niman_whitespace_br_quotes_and_empty_anchor_normalization():
+    book = parse_ao3_html(fixture(), work_id=9001)
+    book.intro_html = ""
+    book.chapters = book.chapters[:1]
+    book.chapters[0].html = (
+        '<h2 id="chapter-1">Chapter 1: Start</h2>'
+        '<div class="meta" id="unused-anchor"></div>'
+        '<div class="userstuff"><p>"Quoted"  text<br />Next line.</p>'
+        '<blockquote class="userstuff"><p>Quote</p></blockquote></div>'
+    )
+    data = build_epub_bytes(book, work_id=9001, language="en", fetcher=None)
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        first = archive.read("OEBPS/text/note-2.xhtml").decode("utf-8")
+    assert "<p>&quot;Quoted&quot; text</p>\n<p>Next line.</p>" in first
+    assert '<blockquote class="userstuff">\n<p>Quote</p>\n</blockquote>' in first
+    assert "<div" not in first and "<span" not in first
+    assert "unused-anchor" not in first

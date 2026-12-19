@@ -173,7 +173,7 @@ final class SearchRepository {
     required List<String> formats,
     required int limit,
     required int offset,
-    bool skipExisting = false,
+    bool skipExisting = true,
     String source = 'ao3',
   }) async {
     final resolved = _resolveSource(source);

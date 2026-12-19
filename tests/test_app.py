@@ -1246,6 +1246,118 @@ def test_convert_selection_and_whole_library_jobs(env, monkeypatch):
     assert empty.status_code == 400
 
 
+def test_convert_force_reconvert_rebuilds_converted_epub_only(env, monkeypatch):
+    api, _app, _fake, settings = env
+    monkeypatch.setattr(epub_lib.EpubImageFetcher, "fetch", lambda self, url: None)
+    seed_html_work(settings, 1001)
+    seed_html_work(settings, 1002)
+    seed_html_work(settings, 1003)
+    with db.connect(settings.db_path) as conn:
+        store.record_file(conn, 1003, "epub", "somewhere/official.epub", 10, origin="ao3")
+
+    # First conversion creates EPUBs for 1001 and 1002, leaving official 1003 alone.
+    response = api.post("/api/library/convert-epub", json={"all": True})
+    job = wait_job(api, response.json()["id"])
+    assert job["status"] == "completed"
+    assert sorted(item["work_id"] for item in job["items"]) == [1001, 1002]
+
+    with db.connect(settings.db_path) as conn:
+        epub_file = next(
+            f
+            for f in store.get_work(conn, source="ao3", work_id=1001)["files"]
+            if f["format"] == "epub"
+        )
+    epub_path = safe_join(settings.downloads_dir, epub_file["relative_path"])
+    epub_path.write_bytes(b"stale converted epub")
+
+    # Without force, an existing converted EPUB is skipped.
+    response = api.post(
+        "/api/library/convert-epub", json={"items": [{"source": "ao3", "id": 1001}]}
+    )
+    job = wait_job(api, response.json()["id"])
+    assert job["status"] == "completed"
+    assert job["items"][0]["status"] == "skipped"
+    assert epub_path.read_bytes() == b"stale converted epub"
+
+    # Force rebuilds it from HTML.
+    response = api.post(
+        "/api/library/convert-epub",
+        json={"items": [{"source": "ao3", "id": 1001}], "force": True},
+    )
+    job = wait_job(api, response.json()["id"])
+    assert job["status"] == "completed"
+    assert job["items"][0]["status"] == "done"
+    assert epub_path.read_bytes()[:2] == b"PK"
+    assert epub_path.stat().st_size > 500
+
+    # Force whole-library rebuild targets converted EPUBs but not official ones.
+    response = api.post("/api/library/convert-epub", json={"all": True, "force": True})
+    job = wait_job(api, response.json()["id"])
+    assert job["status"] == "completed"
+    assert sorted(item["work_id"] for item in job["items"]) == [1001, 1002]
+
+    # Single-work force never overwrites an official EPUB either.
+    conflict = api.post("/api/library/works/1003/convert-epub", params={"force": "true"})
+    assert conflict.status_code == 409
+    assert "ao3" in conflict.json()["detail"].lower()
+
+
+def test_convert_job_runs_independently_from_download_workers_and_pause(env, monkeypatch):
+    api, app, _fake, settings = env
+    monkeypatch.setattr(epub_lib.EpubImageFetcher, "fetch", lambda self, url: None)
+    seed_html_work(settings, 1001)
+    seed_html_work(settings, 1002)
+    app.state.manager.set_job_workers(1)
+
+    started = threading.Event()
+    release = threading.Event()
+    original_download = app.state.client.download_to_path
+
+    def slow_download(url, destination, fmt, referer=None):
+        if "/1001/" in str(url) and fmt == "html":
+            started.set()
+            assert release.wait(timeout=10)
+        return original_download(url, destination, fmt, referer=referer)
+
+    monkeypatch.setattr(app.state.client, "download_to_path", slow_download)
+
+    download = api.post(
+        "/api/downloads",
+        json={"work_ids": [1001], "formats": ["html"]},
+    ).json()
+    assert started.wait(timeout=5)
+
+    # The single download worker is busy, yet conversion gets its own local
+    # worker and completes in parallel.
+    convert = api.post("/api/library/convert-epub", json={"work_ids": [1002]})
+    assert convert.status_code == 202
+    convert_job = wait_job(api, convert.json()["id"], timeout=5)
+    assert convert_job["status"] == "completed"
+    assert convert_job["source"] == "local"
+    assert convert_job["items"][0]["status"] == "done"
+
+    # A globally paused download queue also does not pause conversion jobs.
+    release.set()
+    assert wait_job(api, download["id"])["status"] == "completed"
+    assert api.post("/api/jobs/pause").json()["paused"] is True
+    paused_download = api.post(
+        "/api/downloads",
+        json={"work_ids": [1001], "formats": ["html"]},
+    ).json()
+    assert paused_download["status"] == "paused"
+    convert2 = api.post(
+        "/api/library/convert-epub",
+        json={"items": [{"source": "ao3", "id": 1002}], "force": True},
+    )
+    assert convert2.status_code == 202
+    convert_job2 = wait_job(api, convert2.json()["id"], timeout=5)
+    assert convert_job2["status"] == "completed"
+    assert convert_job2["items"][0]["status"] == "done"
+    assert api.get(f"/api/jobs/{paused_download['id']}").json()["status"] == "paused"
+    api.post("/api/jobs/resume")
+    assert wait_job(api, paused_download["id"])["status"] == "completed"
+
+
 def test_convert_job_skips_work_without_html(env, monkeypatch):
     api, _app, _fake, settings = env
     monkeypatch.setattr(epub_lib.EpubImageFetcher, "fetch", lambda self, url: None)

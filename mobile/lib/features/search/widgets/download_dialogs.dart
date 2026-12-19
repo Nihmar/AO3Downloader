@@ -487,7 +487,7 @@ final class _BulkDownloadDialogState extends ConsumerState<_BulkDownloadDialog> 
   late final TextEditingController _offsetController;
   late final TextEditingController _limitController;
   Set<String> _selected = {'html'};
-  bool _skipExisting = false;
+  bool _skipExisting = true;
   bool _submitting = false;
   String? _error;
 
@@ -554,9 +554,10 @@ final class _BulkDownloadDialogState extends ConsumerState<_BulkDownloadDialog> 
     if (count <= 0) return 'No results in that range.';
     final jobs = (count / _chunkSize).ceil();
     final over = count > _collectMax ? ' · over the ${_fmtNum(_collectMax)} limit' : '';
+    final skipNote = _skipExisting ? ' · works already in library skipped' : '';
     return 'Results ${_fmtNum(start)}–${_fmtNum(start + count - 1)} · '
         '${_fmtNum(count)} work${count == 1 ? '' : 's'} · '
-        '$jobs download job${jobs == 1 ? '' : 's'} after IDs are collected$over';
+        '$jobs download job${jobs == 1 ? '' : 's'} after IDs are collected$over$skipNote';
   }
 
   Future<void> _submit() async {
@@ -712,8 +713,8 @@ final class _BulkDownloadDialogState extends ConsumerState<_BulkDownloadDialog> 
                     ? null
                     : (value) => setState(() => _skipExisting = value ?? false),
                 title: const Text('Skip works already in library'),
-                subtitle: const Text(
-                  'Skips works that already have all selected formats, without fetching their AO3 page.',
+                subtitle: Text(
+                  'Skips works that already have all selected formats, without fetching their $_sourceLabel work page.',
                 ),
               ),
               const SizedBox(height: 8),

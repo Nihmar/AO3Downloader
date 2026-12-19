@@ -191,6 +191,7 @@ final class LibraryRepository {
   Future<SubmittedJob> convertBulk({
     List<int>? workIds,
     bool all = false,
+    bool force = false,
     String? source,
     List<Map<String, Object?>>? items,
   }) async {
@@ -201,6 +202,7 @@ final class LibraryRepository {
         if (items == null || items.isEmpty) 'work_ids': workIds,
         if (source != null && (items == null || items.isEmpty)) 'source': _normSource(source),
         'all': all,
+        'force': force,
       },
     );
     await _invalidateLibraryCache();

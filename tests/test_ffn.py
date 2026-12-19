@@ -243,12 +243,13 @@ def test_ffn_parsers_search_story_chapter_and_book():
 
     epub = build_epub_bytes(book, work_id=2001, language="en", fetcher=None)
     with zipfile.ZipFile(io.BytesIO(epub)) as archive:
-        first_chapter = archive.read("OEBPS/text/chapter-01.xhtml").decode("utf-8")
-        second_xhtml = archive.read("OEBPS/text/chapter-02.xhtml").decode("utf-8")
+        first_chapter = archive.read("OEBPS/text/note-2.xhtml").decode("utf-8")
+        second_xhtml = archive.read("OEBPS/text/note-3.xhtml").decode("utf-8")
         opf = archive.read("OEBPS/content.opf").decode("utf-8")
     assert "First chapter text" in first_chapter
     assert "Second chapter text" in second_xhtml
-    assert "https://www.fanfiction.net/s/2001/1/Test-Story" in opf
+    assert "<dc:title>Test Story</dc:title>" in opf
+    assert "<dc:source>" not in opf
 
 
 def test_ffn_client_search_fetch_download_and_errors(tmp_path):

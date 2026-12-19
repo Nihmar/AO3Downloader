@@ -2662,7 +2662,7 @@ function openBulkDownloadModal() {
       </div>
       <p class="hint" style="margin-top:8px">The selected range is scraped <strong>once</strong> to collect ${workSource === 'ffn' ? 'FanFiction.Net story' : 'AO3 work'} IDs, so the batch stays stable even if search results change. Each chunk of up to ${fmtNum(chunkSize)} IDs is queued as its own download job as soon as it is collected, so downloads can start while collection is still running (up to ${fmtNum(collectMax)} results per bulk request). ${esc(label)} is rate-limited politely; large batches can be followed or cancelled in the Queue.${workSource === 'ffn' ? ' FF.net stories download chapter by chapter, so multi-chapter works take many spaced requests.' : ''}</p>
       <label class="check-row" for="bulk-skip-existing" style="margin-top:10px">
-        <input type="checkbox" id="bulk-skip-existing" />
+        <input type="checkbox" id="bulk-skip-existing" checked />
         <span>Skip works already in library with all selected formats (no ${esc(label)} work-page or file request for them)</span>
       </label>
       <p class="field-label" style="margin-top:14px">Formats</p>
@@ -2931,7 +2931,9 @@ function renderLibraryResults() {
       </div>
       <div class="results-actions">
         <button type="button" class="btn btn-sm" data-action="convert-selected" ${selectedCount ? '' : 'disabled'}>Convert selected${selectedCount ? ` (${selectedCount})` : ''}</button>
+        <button type="button" class="btn btn-sm btn-secondary" data-action="convert-selected-force" ${selectedCount ? '' : 'disabled'}>Force reconvert${selectedCount ? ` (${selectedCount})` : ''}</button>
         <button type="button" class="btn btn-sm" data-action="convert-all">Convert all to EPUB</button>
+        <button type="button" class="btn btn-sm btn-secondary" data-action="convert-all-force">Force reconvert all</button>
         <button type="button" class="btn btn-sm" data-action="refresh-library">${ICONS.refresh} Refresh</button>
       </div>
     </div>`;
@@ -3032,10 +3034,12 @@ function updateLibrarySelectionUi() {
     const card = checkbox.closest('.work-card');
     if (card) card.classList.toggle('selected', checked);
   });
-  const button = container.querySelector('[data-action="convert-selected"]');
-  if (button) {
+  for (const action of ['convert-selected', 'convert-selected-force']) {
+    const button = container.querySelector(`[data-action="${action}"]`);
+    if (!button) continue;
     button.disabled = lib.selected.size === 0;
-    button.textContent = `Convert selected${lib.selected.size ? ` (${lib.selected.size})` : ''}`;
+    const label = action === 'convert-selected' ? 'Convert selected' : 'Force reconvert';
+    button.textContent = `${label}${lib.selected.size ? ` (${lib.selected.size})` : ''}`;
   }
   const selectAll = container.querySelector('#library-select-all');
   if (selectAll) {
@@ -3112,7 +3116,7 @@ async function convertSingleWorkEpub(workId, button = null, source = 'ao3') {
   }
 }
 
-async function queueLibraryConversion(workKeys) {
+async function queueLibraryConversion(workKeys, { force = false } = {}) {
   const items = [];
   const seen = new Set();
   for (const raw of workKeys) {
@@ -3138,11 +3142,12 @@ async function queueLibraryConversion(workKeys) {
   try {
     await api('/api/library/convert-epub', {
       method: 'POST',
-      body: { items },
+      body: { items, force },
     });
     state.library.selected.clear();
     if (state.view === 'library') updateLibrarySelectionUi();
-    toast(`Queued EPUB conversion for ${items.length} work${items.length === 1 ? '' : 's'}.`, 'success', {
+    const actionLabel = force ? 'force reconversion' : 'conversion';
+    toast(`Queued EPUB ${actionLabel} for ${items.length} work${items.length === 1 ? '' : 's'}.`, 'success', {
       action: { label: 'View queue', run: () => navigate('queue') },
     });
     refreshJobs(false);
@@ -3151,20 +3156,23 @@ async function queueLibraryConversion(workKeys) {
   }
 }
 
-async function queueWholeLibraryConversion() {
+async function queueWholeLibraryConversion({ force = false } = {}) {
   const total = Number(state.library.total || 0);
+  const totalNote = total ? ` (${fmtNum(total)} works total in library)` : '';
   const ok = await confirmDialog({
-    title: 'Convert whole library to EPUB?',
-    message: `Queue EPUB conversion for every work in your library that has HTML but no EPUB yet${total ? ` (${fmtNum(total)} works total in library)` : ''}. Existing EPUBs are never overwritten. This runs in the background and may take a while for a large library.`,
-    confirmLabel: 'Convert library',
+    title: force ? 'Force reconvert all works to EPUB?' : 'Convert whole library to EPUB?',
+    message: force
+      ? `Queue EPUB reconversion for every work in your library that has HTML${totalNote}. Converted EPUBs will be rebuilt from HTML; official AO3 EPUBs are never overwritten. This runs in the background and may take a while for a large library.`
+      : `Queue EPUB conversion for every work in your library that has HTML but no EPUB yet${totalNote}. Existing EPUBs are never overwritten. This runs in the background and may take a while for a large library.`,
+    confirmLabel: force ? 'Force reconvert' : 'Convert library',
   });
   if (!ok) return;
   try {
     const job = await api('/api/library/convert-epub', {
       method: 'POST',
-      body: { all: true },
+      body: { all: true, force },
     });
-    toast(`EPUB conversion queued for ${job.total ?? 'the'} works.`, 'success', {
+    toast(`EPUB ${force ? 'force reconversion' : 'conversion'} queued for ${job.total ?? 'the'} works.`, 'success', {
       action: { label: 'View queue', run: () => navigate('queue') },
     });
     refreshJobs(false);
@@ -3216,8 +3224,16 @@ async function onLibraryResultsClick(event) {
     queueLibraryConversion([...lib.selected]);
     return;
   }
+  if (action === 'convert-selected-force') {
+    queueLibraryConversion([...lib.selected], { force: true });
+    return;
+  }
   if (action === 'convert-all') {
     queueWholeLibraryConversion();
+    return;
+  }
+  if (action === 'convert-all-force') {
+    queueWholeLibraryConversion({ force: true });
     return;
   }
   if (action === 'convert-epub') {

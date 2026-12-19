@@ -121,6 +121,7 @@ class ConvertRequest(BaseModel):
     items: list[DownloadItemRequest] | None = None
     source: str | None = None
     all: bool = False
+    force: bool = False
 
 
 class ProgressRequest(BaseModel):
@@ -847,9 +848,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 chapter_title=title,
             )
 
-    def _convert_one_response(source: str, work_id: int) -> dict:
+    def _convert_one_response(source: str, work_id: int, force: bool = False) -> dict:
         try:
-            work = convert_work_to_epub(settings, work_id, source=source)
+            work = convert_work_to_epub(settings, work_id, source=source, force=force)
         except EpubConversionError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
         return {"work": _public_work(work), "converted": True}
@@ -909,8 +910,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return _progress_response("ao3", work_id, payload)
 
     @app.post("/api/library/works/{work_id}/convert-epub")
-    def library_convert_epub_one(work_id: int):
-        return _convert_one_response("ao3", work_id)
+    def library_convert_epub_one(work_id: int, force: bool = False):
+        return _convert_one_response("ao3", work_id, force=force)
 
     @app.get("/api/library/works/{work_id}/files/{fmt}")
     def library_file(work_id: int, fmt: str, download: bool = False):
@@ -942,8 +943,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return _progress_response(_lib_source(source), work_id, payload)
 
     @app.post("/api/library/works/{source}/{work_id}/convert-epub")
-    def library_convert_epub_one_source(source: str, work_id: int):
-        return _convert_one_response(_lib_source(source), work_id)
+    def library_convert_epub_one_source(source: str, work_id: int, force: bool = False):
+        return _convert_one_response(_lib_source(source), work_id, force=force)
 
     @app.get("/api/library/works/{source}/{work_id}/files/{fmt}")
     def library_file_source(source: str, work_id: int, fmt: str, download: bool = False):
@@ -966,19 +967,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             if payload.all:
                 with db.connect(settings.db_path) as conn:
-                    rows = conn.execute(
-                        "SELECT w.source AS source, w.id AS id, w.title AS title FROM works w "
-                        "WHERE EXISTS (SELECT 1 FROM files f WHERE f.source = w.source "
-                        "AND f.work_id = w.id AND f.format = 'html') "
-                        "AND NOT EXISTS (SELECT 1 FROM files f WHERE f.source = w.source "
-                        "AND f.work_id = w.id AND f.format = 'epub') "
-                        "ORDER BY w.source, w.id"
-                    ).fetchall()
+                    if payload.force:
+                        # Rebuild converted EPUBs too, but never overwrite an
+                        # official source EPUB.
+                        rows = conn.execute(
+                            "SELECT w.source AS source, w.id AS id, w.title AS title FROM works w "
+                            "WHERE EXISTS (SELECT 1 FROM files f WHERE f.source = w.source "
+                            "AND f.work_id = w.id AND f.format = 'html') "
+                            "AND NOT EXISTS (SELECT 1 FROM files f WHERE f.source = w.source "
+                            "AND f.work_id = w.id AND f.format = 'epub' "
+                            "AND COALESCE(f.origin, 'ao3') != 'converted') "
+                            "ORDER BY w.source, w.id"
+                        ).fetchall()
+                    else:
+                        rows = conn.execute(
+                            "SELECT w.source AS source, w.id AS id, w.title AS title FROM works w "
+                            "WHERE EXISTS (SELECT 1 FROM files f WHERE f.source = w.source "
+                            "AND f.work_id = w.id AND f.format = 'html') "
+                            "AND NOT EXISTS (SELECT 1 FROM files f WHERE f.source = w.source "
+                            "AND f.work_id = w.id AND f.format = 'epub') "
+                            "ORDER BY w.source, w.id"
+                        ).fetchall()
                 if not rows:
-                    raise HTTPException(
-                        status_code=400,
-                        detail="No works with HTML need EPUB conversion.",
+                    detail = (
+                        "No works with HTML need EPUB conversion."
+                        if not payload.force
+                        else "No works with HTML can be force-reconverted."
                     )
+                    raise HTTPException(status_code=400, detail=detail)
                 items = [
                     {
                         "source": row["source"] or "ao3",
@@ -987,7 +1003,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     }
                     for row in rows
                 ]
-                return manager.submit_convert_items(items)
+                return manager.submit_convert_items(items, force=payload.force)
             if payload.items:
                 items = []
                 for entry in payload.items:
@@ -997,11 +1013,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if item.get("id") is None:
                         item["id"] = item.get("work_id")
                     items.append(item)
-                return manager.submit_convert_items(items)
+                return manager.submit_convert_items(items, force=payload.force)
             ids = [int(wid) for wid in (payload.work_ids or [])]
             if not ids:
                 raise HTTPException(status_code=400, detail="No works selected.")
-            return manager.submit_convert(ids, {}, source=payload.source)
+            return manager.submit_convert(ids, {}, source=payload.source, force=payload.force)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
