@@ -10,8 +10,10 @@ from .base import SourceCapabilities, SourceClient
 from .ffn import FFNClient
 from .ffn.filters import FFN_FORMATS
 from .ffn.filters import option_metadata as ffn_option_metadata
+from .wattpad import WATTPAD_FORMATS, WattpadClient
+from .wattpad.filters import option_metadata as wattpad_option_metadata
 
-SOURCE_IDS = ("ao3", "ffn")
+SOURCE_IDS = ("ao3", "ffn", "wattpad")
 
 
 class SourceNotAvailableError(ValueError):
@@ -30,9 +32,14 @@ class SourceRegistry:
         self.settings = settings
         self.ao3 = AO3SourceClient(settings)
         self.ffn: FFNClient | None = FFNClient(settings) if settings.ffn_enabled else None
+        self.wattpad: WattpadClient | None = (
+            WattpadClient(settings) if getattr(settings, "wattpad_enabled", True) else None
+        )
         self.clients: dict[str, SourceClient] = {"ao3": self.ao3}
         if self.ffn is not None:
             self.clients["ffn"] = self.ffn
+        if self.wattpad is not None:
+            self.clients["wattpad"] = self.wattpad
         self.entries: dict[str, dict] = {
             "ao3": {
                 "id": "ao3",
@@ -57,12 +64,27 @@ class SourceRegistry:
                 "capabilities": {
                     "search": True,
                     "bulk": True,
-                    "autocomplete": False,
+                    "autocomplete": True,
                     "auth": False,
                     "chapter_progress": True,
                 },
                 "default_formats": ["html"],
                 "filter_options": ffn_option_metadata(),
+            },
+            "wattpad": {
+                "id": "wattpad",
+                "name": "Wattpad",
+                "enabled": bool(getattr(settings, "wattpad_enabled", True)),
+                "formats": list(WATTPAD_FORMATS),
+                "capabilities": {
+                    "search": True,
+                    "bulk": True,
+                    "autocomplete": False,
+                    "auth": False,
+                    "chapter_progress": True,
+                },
+                "default_formats": ["html"],
+                "filter_options": wattpad_option_metadata(),
             },
         }
 
@@ -88,7 +110,11 @@ class SourceRegistry:
             return client.capabilities
         source = normalize_source_id(source)
         return SourceCapabilities(
-            search=True, bulk=True, autocomplete=False, auth=False, formats=tuple(FFN_FORMATS)
+            search=True,
+            bulk=True,
+            autocomplete=False,
+            auth=False,
+            formats=tuple(WATTPAD_FORMATS if source == "wattpad" else FFN_FORMATS),
         )
 
     def metadata(self) -> list[dict]:
@@ -106,7 +132,7 @@ class SourceRegistry:
                         "job_workers": settings.job_workers,
                     }
                 )
-            else:
+            elif source == "ffn":
                 base.update(
                     {
                         "min_interval": settings.ffn_min_interval,
@@ -114,6 +140,16 @@ class SourceRegistry:
                         "retries": settings.ffn_retries,
                         "concurrency": settings.ffn_concurrency,
                         "job_workers": settings.ffn_job_workers,
+                    }
+                )
+            else:
+                base.update(
+                    {
+                        "min_interval": settings.wattpad_min_interval,
+                        "timeout": settings.wattpad_timeout,
+                        "retries": settings.wattpad_retries,
+                        "concurrency": settings.wattpad_concurrency,
+                        "job_workers": settings.wattpad_job_workers,
                     }
                 )
             base.update(

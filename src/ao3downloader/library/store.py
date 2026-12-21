@@ -15,7 +15,7 @@ from ..ao3.filters import (
 )
 
 _LANGUAGE_NAMES = {item["code"]: item["name"] for item in LANGUAGES}
-SOURCE_IDS = {"ao3", "ffn"}
+SOURCE_IDS = {"ao3", "ffn", "wattpad"}
 
 WORK_COLUMNS = [
     "source",

@@ -230,6 +230,7 @@ void main() {
     final ffn = SearchFilters.fromJson({
       'source': 'ffn',
       'query': 'harry',
+      'fandom_names': ['Harry Potter'],
       'category_id': '224',
       'category_path': '/book/Harry-Potter/',
       'match': 'title',
@@ -246,10 +247,12 @@ void main() {
     expect(ffn.isFfn, isTrue);
     expect(ffn.ffnQuery, 'harry');
     expect(ffn.ffnCategoryId, '224');
+    expect(ffn.ffnList('_ffn_fandom_names'), ['Harry Potter']);
     expect(ffn.ffnActiveFilterCount, greaterThan(5));
     final json = ffn.toFfnJson();
     expect(json['source'], 'ffn');
     expect(json['query'], 'harry');
+    expect(json['fandom_names'], ['Harry Potter']);
     expect(json['genres'], ['Fantasy', 'Adventure']);
     expect(json['page'], 2);
     final roundTrip = SearchFilters.fromJson(json);

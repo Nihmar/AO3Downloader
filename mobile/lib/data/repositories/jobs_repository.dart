@@ -17,11 +17,11 @@ final class JobsRepository {
     return '${_client.baseUrl}|$method|$path$suffix';
   }
 
-  Future<JobsListResponse> listJobs({int limit = 100}) async {
-    final query = {'limit': limit};
+  Future<JobsListResponse> listJobs({int limit = 100, int offset = 0}) async {
+    final query = <String, dynamic>{'limit': limit, if (offset > 0) 'offset': offset};
     final key = _cacheKey('GET', '/api/jobs', query);
     try {
-      final json = await _client.getJson('/api/jobs', query: {'limit': limit});
+      final json = await _client.getJson('/api/jobs', query: query);
       await _cache.putResponse(key, json);
       return JobsListResponse.fromJson(json);
     } on ApiException catch (error) {
@@ -31,6 +31,29 @@ final class JobsRepository {
       }
       rethrow;
     }
+  }
+
+  Future<JobsListResponse> listAllJobs({int pageSize = 200}) async {
+    final jobs = <QueueJob>[];
+    var paused = false;
+    var fromCache = false;
+    var offset = 0;
+    for (var page = 0; page < 100; page += 1) {
+      final data = await listJobs(limit: pageSize, offset: offset);
+      jobs.addAll(data.jobs);
+      paused = data.paused;
+      fromCache = fromCache || data.fromCache;
+      final total = data.total;
+      if (total == null || data.jobs.isEmpty || jobs.length >= total) break;
+      if (data.fromCache) break;
+      offset += data.jobs.length;
+    }
+    return JobsListResponse(
+      jobs: List.unmodifiable(jobs),
+      paused: paused,
+      total: jobs.length,
+      fromCache: fromCache,
+    );
   }
 
   Future<QueueJob> getJob(int jobId, {int? offset, int? limit}) async {

@@ -979,9 +979,11 @@ final class _SourceLabel extends StatelessWidget {
     final normalized = source.trim().toLowerCase();
     final label = normalized == 'ffn'
         ? 'FFN'
-        : normalized == 'local'
-            ? 'LOCAL'
-            : 'AO3';
+        : normalized == 'wattpad'
+            ? 'WP'
+            : normalized == 'local'
+                ? 'LOCAL'
+                : 'AO3';
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
       decoration: BoxDecoration(

@@ -17,6 +17,7 @@ from ao3downloader.sources.ffn import (
     FFNBlockedError,
     FFNClient,
     build_assembled_html,
+    parse_category_catalog,
     parse_ffn_html,
 )
 from ao3downloader.sources.ffn import filters as ffn_filters
@@ -250,6 +251,70 @@ def test_ffn_parsers_search_story_chapter_and_book():
     assert "Second chapter text" in second_xhtml
     assert "<dc:title>Test Story</dc:title>" in opf
     assert "<dc:source>" not in opf
+
+
+def test_ffn_category_catalog_parsing_and_fandom_search(tmp_path):
+    catalog = parse_category_catalog(fixture("ffn_category_popup.html"))
+    assert [item["id"] for item in catalog] == [
+        "3211",
+        "545",
+        "224",
+        "999",
+        "600",
+        "1495",
+        "15528",
+        "1059",
+        "28",
+    ]
+    assert catalog[0] == {"id": "3211", "name": "+Anima", "section": "Anime/Manga"}
+    assert catalog[4] == {"id": "600", "name": "Harry Potter & Co", "section": "Books"}
+    assert {item["name"] for item in catalog if item["id"] in {"1495", "1059"}} == {"Young Justice"}
+
+    popup_requests = 0
+
+    def handler(req):
+        nonlocal popup_requests
+        if req["path"] == "/search/" and req["query"].get("popup") == ["1"]:
+            popup_requests += 1
+            return 200, {"Content-Type": "text/html"}, fixture("ffn_category_popup.html")
+        if req["path"] == "/search/":
+            return 200, {"Content-Type": "text/html"}, fixture("ffn_search.html")
+        return 404, {}, "not found"
+
+    with ffn_server(handler) as srv:
+        client = make_ffn_client(tmp_path, srv.base_url)
+        results = client.autocomplete("fandom", "young")
+        assert results == ["Young Justice (Cartoons)", "Young Justice (Comics)"]
+        assert client.autocomplete("fandom", "") == []
+        assert client.autocomplete("character", "young") == []
+        assert popup_requests == 1
+
+        found = client.search({"query": "test", "fandom_names": ["Example Fandom"]})
+        assert found["filters"]["category_id"] == "999"
+        assert found["filters"]["fandom_names"] == ["Example Fandom"]
+        assert popup_requests == 1
+        search_req = next(
+            req
+            for req in srv.requests
+            if req["path"] == "/search/" and req["query"].get("keywords")
+        )
+        assert search_req["query"]["categoryid"] == ["999"]
+        assert search_req["query"]["keywords"] == ["test"]
+
+        category_only = client.search({"fandom_names": ["Harry Potter"]})
+        assert category_only["filters"]["category_id"] == "224"
+        category_req = next(
+            req
+            for req in srv.requests
+            if req["path"] == "/search/"
+            and req["query"].get("categoryid") == ["224"]
+            and "keywords" not in req["query"]
+        )
+        assert category_req["query"]["type"] == ["story"]
+
+        with pytest.raises(ValueError, match="Unknown FanFiction.Net fandom"):
+            client.search({"query": "x", "fandom_names": ["Not A Real Fandom"]})
+        client.close()
 
 
 def test_ffn_client_search_fetch_download_and_errors(tmp_path):

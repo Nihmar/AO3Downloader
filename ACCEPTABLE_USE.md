@@ -1,10 +1,10 @@
 # Acceptable Use and Source Terms
 
 AO3Downloader is an **unofficial**, personal-use offline reader for Archive of
-Our Own (AO3) and, when explicitly enabled, FanFiction.Net (FF.net). It is not
+Our Own (AO3), FanFiction.Net (FF.net, opt-in), and Wattpad. It is not
 affiliated with, endorsed by, or sponsored by AO3, the Organization for
-Transformative Works (OTW), or FanFiction.Net. Site names are used only to
-refer to the services this tool works with.
+Transformative Works (OTW), FanFiction.Net, or Wattpad. Site names are used
+only to refer to the services this tool works with.
 
 This document is a practical summary, **not legal advice**. Site policies can
 change, and you are responsible for reading and following the current official
@@ -75,6 +75,20 @@ or other block. Multi-chapter stories are fetched one chapter page per request,
 so they are intentionally slow. No FF.net account login/cookie support is
 provided.
 
+## Wattpad notes
+
+Wattpad support uses only Wattpad's public web/API responses for stories and
+chapters that the user explicitly requests. It has its own conservative rate
+limiter (default 5 seconds, minimum 1 second), retries/backoff, retry caps, and
+stops with a clear error on challenges, HTTP blocks, or rate limits. It does
+not support account login, private stories, paywalled/paid content, or bypassing
+age/access controls, CAPTCHAs, or anti-bot protections. Review Wattpad's
+current Terms of Service and robots policies before use; you can disable the
+source by setting `WATTPAD_ENABLED=false` and restarting the server. Downloaded
+stories keep only public cover/inline image URLs in the assembled HTML, and the
+reader/EPUB fetch those images best-effort with the same bounded, polite
+behavior.
+
 ## Intended use of this project
 
 This project is meant for **one person downloading works for their own offline
@@ -93,7 +107,9 @@ already allowed to access.
 - For AO3, log in with your own account or your own session cookie if you need
   restricted works. Do not share cookies or credentials.
 - For FF.net, enable `FFN_ENABLED=true` only if you understand the site terms
-  and intend low-volume personal use; keep the default 5-second spacing.
+  and intend low-volume personal use; keep the default 5-second spacing. For
+  Wattpad, keep the default 5-second spacing and disable it with
+  `WATTPAD_ENABLED=false` if you do not want the source available.
 - Stop using the tool (or reduce load/disable bulk jobs) if a site rate-limits,
   blocks, or asks you to stop.
 - Respect authors and copyright. Downloaded works are for your personal
@@ -122,8 +138,8 @@ already allowed to access.
   small background jobs and run slowly by design; users can cancel them at any
   time.
 - `curl_cffi` is used for HTTP/2/TLS compatibility with the sites' web
-  frontends. Requests still send an identifying User-Agent configured in
-  settings by default (`... AO3Downloader/0.1 (+repo URL)`). The clients do not
+  frontends (and Wattpad's public API/CDN). Requests still send an identifying
+  User-Agent configured in settings by default (`... AO3Downloader/0.1 (+repo URL)`). The clients do not
   solve challenges, rotate proxies, or bypass authentication; when a site
   returns 429, 503, login pages, anti-bot challenges, or errors, the app retries
   modestly and/or reports the failure.
@@ -132,6 +148,9 @@ already allowed to access.
   spacing, then assembles one local HTML file for the reader/EPUB conversion.
   It never accesses robots-disallowed paths and does not support FF.net login,
   mature/login-only works, or challenge bypass.
+- Wattpad downloads preserve public cover/inline image URLs in the assembled
+  story HTML; the reader image proxy and EPUB conversion fetch them
+  best-effort (bounded per work) using the same User-Agent/network behavior.
 - The repository contains no downloaded works, no user cookies, and no
   credentials. Downloaded files, the SQLite database, and AO3 session cookies
   stay in your local data directory (`~/.local/share/ao3downloader` by default)

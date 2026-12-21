@@ -86,7 +86,9 @@ final class LibraryWorkCard extends StatelessWidget {
                         ),
                       ),
                       _Pill(
-                        text: item.isFfn ? 'FFN' : 'AO3',
+                        text: item.isFfn
+                            ? 'FFN'
+                            : item.isWattpad ? 'Wattpad' : 'AO3',
                         background: scheme.surfaceContainerHighest,
                       ),
                       if (item.restricted)

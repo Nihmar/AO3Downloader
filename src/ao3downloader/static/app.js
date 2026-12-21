@@ -222,8 +222,58 @@ function countFFNFilters(filters) {
   if (f.words) count += 1;
   if (f.sort) count += 1;
   if (f.format_filter && f.format_filter !== 'any') count += 1;
-  for (const key of ['genres', 'exclude_genres', 'character_ids']) if (f[key].length) count += 1;
+  for (const key of ['fandom_names', 'genres', 'exclude_genres', 'character_ids']) if (f[key].length) count += 1;
   return count;
+}
+
+function emptyWattpadFilters() {
+  return {
+    source: 'wattpad',
+    query: '',
+    category_id: '',
+    page: 1,
+  };
+}
+
+function normalizeWattpadFilters(raw) {
+  const f = emptyWattpadFilters();
+  if (!raw || typeof raw !== 'object') return f;
+  f.query = String(raw.query ?? raw.keywords ?? '').trim();
+  let category = raw.category_id ?? raw.category ?? raw.categoryid ?? '';
+  if (Array.isArray(category)) category = category[0] ?? '';
+  f.category_id = String(category ?? '').trim();
+  const page = Number(raw.page);
+  f.page = Number.isFinite(page) && page >= 1 ? Math.floor(page) : 1;
+  return f;
+}
+
+function countWattpadFilters(filters) {
+  const f = normalizeWattpadFilters(filters);
+  let count = 0;
+  if (f.query) count += 1;
+  if (f.category_id) count += 1;
+  return count;
+}
+
+function emptySearchFilters(source) {
+  const id = String(source || 'ao3').toLowerCase();
+  if (id === 'ffn') return emptyFFNFilters();
+  if (id === 'wattpad') return emptyWattpadFilters();
+  return emptyFilters();
+}
+
+function normalizeSearchFilters(source, raw) {
+  const id = String(source || 'ao3').toLowerCase();
+  if (id === 'ffn') return normalizeFFNFilters(raw);
+  if (id === 'wattpad') return normalizeWattpadFilters(raw);
+  return normalizeFilters(raw);
+}
+
+function countSearchFilters(source, filters) {
+  const id = String(source || 'ao3').toLowerCase();
+  if (id === 'ffn') return countFFNFilters(filters);
+  if (id === 'wattpad') return countWattpadFilters(filters);
+  return countActiveFilters(filters);
 }
 
 function isActiveJob(job) {
@@ -258,13 +308,23 @@ function sourceLabel(source) {
   const id = String(source || 'ao3').toLowerCase();
   const info = sourceInfo(id);
   if (id === 'ffn') return 'FanFiction.Net';
+  if (id === 'wattpad') return 'Wattpad';
   if (id === 'local') return 'Local';
   return (info && info.name) || 'AO3';
+}
+
+function sourceButtonLabel(source) {
+  const id = String(source || 'ao3').toLowerCase();
+  if (id === 'ffn') return 'FanFiction.Net';
+  if (id === 'wattpad') return 'Wattpad';
+  if (id === 'ao3') return 'AO3';
+  return sourceLabel(id);
 }
 
 function sourceBadge(source) {
   const id = String(source || 'ao3').toLowerCase();
   if (id === 'ffn') return '<span class="badge badge-outline source-badge" title="FanFiction.Net">FFN</span>';
+  if (id === 'wattpad') return '<span class="badge badge-outline source-badge" title="Wattpad">WP</span>';
   if (id === 'ao3') return '<span class="badge badge-outline source-badge" title="Archive of Our Own">AO3</span>';
   return '';
 }
@@ -273,7 +333,7 @@ function sourceFormats(source) {
   const id = String(source || 'ao3').toLowerCase();
   const info = sourceInfo(id);
   if (info && Array.isArray(info.formats) && info.formats.length) return info.formats;
-  return id === 'ffn' ? ['html'] : ((state.meta && state.meta.formats) || ['html', 'epub', 'pdf', 'mobi', 'azw3']);
+  return ['ffn', 'wattpad'].includes(id) ? ['html'] : ((state.meta && state.meta.formats) || ['html', 'epub', 'pdf', 'mobi', 'azw3']);
 }
 
 function sourceDefaults(source) {
@@ -677,7 +737,9 @@ function renderCurrentView() {
     renderReaderView(root, state.readerRouteWorkId, state.readerRouteSource || 'ao3');
   }
   document.title = `${({
-    search: state.search.source === 'ffn' ? 'Search FanFiction.Net' : 'Search AO3',
+    search: state.search.source === 'ffn'
+      ? 'Search FanFiction.Net'
+      : state.search.source === 'wattpad' ? 'Search Wattpad' : 'Search AO3',
     library: 'Library', queue: 'Queue', settings: 'Settings', read: 'Reader',
   })[state.view]} · AO3 Downloader`;
   updateChrome();
@@ -739,10 +801,12 @@ function suggestionsFor(kind, source, query) {
 }
 
 class TokenInput {
-  constructor({ field, kind, source, values, placeholder }) {
+  constructor({ field, kind, source, values, placeholder, maxValues = null, onChange = null }) {
     this.field = field;
     this.kind = kind;
     this.source = source;
+    this.maxValues = maxValues;
+    this.onChange = onChange;
     this.values = [];
     this.suggestions = [];
     this.activeIndex = -1;
@@ -794,6 +858,10 @@ class TokenInput {
     return [...this.values];
   }
 
+  notifyChange() {
+    if (typeof this.onChange === 'function') this.onChange(this.getValues());
+  }
+
   renderChips() {
     if (this.input.parentNode !== this.box) this.box.appendChild(this.input);
     this.box.querySelectorAll('.chip').forEach((chip) => chip.remove());
@@ -812,6 +880,7 @@ class TokenInput {
       remove.addEventListener('click', () => {
         this.values = this.values.filter((v) => v !== value);
         this.renderChips();
+        this.notifyChange();
         this.input.focus();
       });
       chip.appendChild(label);
@@ -824,10 +893,14 @@ class TokenInput {
   addValue(rawValue) {
     const text = String(rawValue ?? '').trim();
     if (!text) return;
+    if (this.maxValues && this.values.length >= this.maxValues) {
+      this.values = [];
+    }
     if (this.addInternal(text)) {
       this.input.value = '';
       this.renderChips();
       this.hideSuggestions();
+      this.notifyChange();
     } else {
       this.input.value = '';
       toast(`"${text}" is already selected.`, 'info', { duration: 2200 });
@@ -1464,6 +1537,7 @@ class FFNFiltersPanel {
     this.filters = normalizeFFNFilters(initialFilters);
     this.page = this.filters.page || 1;
     this.selectedPresetId = null;
+    this.tokenInputs = [];
     this.el = document.createElement('aside');
     this.el.className = 'filters-panel';
     this.el.id = 'ffn-filters-panel';
@@ -1521,7 +1595,11 @@ class FFNFiltersPanel {
             ${matches.map((item) => `<option value="${esc(item.value)}" ${f.match === item.value ? 'selected' : ''}>${esc(item.label)}</option>`).join('')}
           </select>
         </div>
-        <p class="hint">FanFiction.Net search needs keywords or a category URL path below (for example <span class="mono">/book/Harry-Potter/</span>). You can also paste a category URL in the URL bar above.</p>
+        <div class="field">
+          <label>Fandom</label>
+          <div data-ffn-token-field="fandom_names"></div>
+        </div>
+        <p class="hint">FanFiction.Net search needs keywords, a fandom, or a category URL path below (for example <span class="mono">/book/Harry-Potter/</span>). You can also paste a category URL in the URL bar above.</p>
       </div>
       <div class="filter-section filter-section-stack">
         <div class="field">
@@ -1615,6 +1693,26 @@ class FFNFiltersPanel {
     });
     this.el.querySelector('[data-preset-save]').addEventListener('click', () => this.savePresetDialog());
     this.el.querySelector('[data-preset-delete]').addEventListener('click', () => this.deleteSelectedPreset());
+    this.tokenInputs = [];
+    const fandomHost = this.el.querySelector('[data-ffn-token-field="fandom_names"]');
+    if (fandomHost) {
+      const fandomInput = new TokenInput({
+        field: 'fandom_names',
+        kind: 'fandom',
+        source: 'ffn',
+        values: f.fandom_names || [],
+        placeholder: 'Search FanFiction.Net fandom…',
+        maxValues: 1,
+        onChange: () => {
+          const idInput = this.el.querySelector('#ffn-category-id');
+          const pathInput = this.el.querySelector('#ffn-category-path');
+          if (idInput) idInput.value = '';
+          if (pathInput) pathInput.value = '';
+        },
+      });
+      fandomHost.appendChild(fandomInput.wrap);
+      this.tokenInputs.push(fandomInput);
+    }
   }
 
   values() {
@@ -1628,6 +1726,7 @@ class FFNFiltersPanel {
       }
     });
     f.genres = [...this.el.querySelectorAll('[data-ffn-genre]:checked')].map((el) => el.value);
+    f.fandom_names = this.tokenInputs.flatMap((token) => token.getValues());
     f.page = this.page || 1;
     return normalizeFFNFilters(f);
   }
@@ -1732,6 +1831,199 @@ class FFNFiltersPanel {
   }
 }
 
+class WattpadFiltersPanel {
+  constructor(initialFilters, { onApply, onReset }) {
+    this.onApply = onApply;
+    this.onReset = onReset;
+    this.filters = normalizeWattpadFilters(initialFilters);
+    this.page = this.filters.page || 1;
+    this.selectedPresetId = null;
+    this.el = document.createElement('aside');
+    this.el.className = 'filters-panel';
+    this.el.id = 'wattpad-filters-panel';
+    this.el.setAttribute('aria-label', 'Wattpad filters');
+    this.render();
+  }
+
+  setFilters(filters) {
+    this.filters = normalizeWattpadFilters(filters);
+    this.page = this.filters.page || 1;
+    this.render();
+  }
+
+  render() {
+    const f = this.filters;
+    const wpMeta = (sourceInfo('wattpad') && sourceInfo('wattpad').filter_options) || {};
+    const categories = wpMeta.categories || [];
+    const panelPresets = state.presets.filter((preset) => String(preset.source || 'ao3') === 'wattpad');
+    const presetOptions = panelPresets.map((preset) => (
+      `<option value="${preset.id}" ${String(preset.id) === String(this.selectedPresetId) ? 'selected' : ''}>${esc(preset.name)}</option>`
+    )).join('');
+    this.el.innerHTML = `
+      <div class="filters-mobile-head">
+        <span class="panel-title">Wattpad filters</span>
+        <button type="button" class="icon-btn" data-filter-close aria-label="Close filters">×</button>
+      </div>
+      <div class="filter-presets">
+        <select class="select" data-preset-select aria-label="Load preset">
+          <option value="">${panelPresets.length ? 'Presets…' : 'No saved presets'}</option>
+          ${presetOptions}
+        </select>
+        <button type="button" class="icon-btn" data-preset-save title="Save current filters as preset" aria-label="Save preset">${ICONS.book}</button>
+        <button type="button" class="icon-btn" data-preset-delete title="Delete selected preset" aria-label="Delete preset">${ICONS.trash}</button>
+      </div>
+      <div class="filter-section filter-section-stack">
+        <div class="field">
+          <label for="wattpad-query">Keywords</label>
+          <input class="input" id="wattpad-query" type="text" data-wattpad-filter="query" value="${esc(f.query)}" placeholder="Title, description, or tags…" />
+        </div>
+        <div class="field">
+          <label for="wattpad-category">Category</label>
+          <select class="select" id="wattpad-category" data-wattpad-filter="category_id">
+            <option value="">All categories</option>
+            ${categories.map((cat) => `<option value="${esc(cat.id)}" ${String(f.category_id) === String(cat.id) ? 'selected' : ''}>${esc(cat.name)}</option>`).join('')}
+          </select>
+        </div>
+        <p class="hint">Wattpad searches need keywords or a category. Downloaded stories include the cover and inline images for the reader and EPUB export.</p>
+      </div>
+      <div class="filter-actions">
+        <button type="button" class="btn btn-primary" data-filter-apply>Apply filters</button>
+        <button type="button" class="btn btn-secondary" data-filter-reset>Reset</button>
+      </div>`;
+    this.el.querySelector('[data-filter-apply]').addEventListener('click', () => this.apply());
+    this.el.querySelector('[data-filter-reset]').addEventListener('click', () => this.reset());
+    this.el.querySelectorAll('[data-filter-close]').forEach((btn) => btn.addEventListener('click', closeDrawer));
+    this.el.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && event.target.matches('input[data-wattpad-filter]')) {
+        event.preventDefault();
+        this.apply();
+      }
+    });
+    const presetSelect = this.el.querySelector('[data-preset-select]');
+    presetSelect.addEventListener('change', () => {
+      this.selectedPresetId = presetSelect.value || null;
+      if (!this.selectedPresetId) return;
+      const preset = state.presets.find((p) => String(p.id) === String(this.selectedPresetId));
+      if (!preset) return;
+      const loaded = normalizeWattpadFilters({ ...preset.filters, page: 1 });
+      this.filters = loaded;
+      this.page = 1;
+      this.render();
+      this.onApply(loaded);
+    });
+    this.el.querySelector('[data-preset-save]').addEventListener('click', () => this.savePresetDialog());
+    this.el.querySelector('[data-preset-delete]').addEventListener('click', () => this.deleteSelectedPreset());
+  }
+
+  values() {
+    const f = emptyWattpadFilters();
+    this.el.querySelectorAll('[data-wattpad-filter]').forEach((el) => {
+      f[el.dataset.wattpadFilter] = String(el.value || '').trim();
+    });
+    f.page = this.page || 1;
+    return normalizeWattpadFilters(f);
+  }
+
+  apply() {
+    const f = this.values();
+    f.page = 1;
+    this.filters = f;
+    this.page = 1;
+    closeDrawer();
+    this.onApply(f);
+  }
+
+  reset() {
+    const empty = emptyWattpadFilters();
+    this.filters = empty;
+    this.page = 1;
+    this.selectedPresetId = null;
+    this.render();
+    closeDrawer();
+    this.onReset(empty);
+  }
+
+  savePresetDialog() {
+    const filters = this.values();
+    filters.page = 1;
+    const modal = openModal({
+      title: 'Save Wattpad filter preset',
+      subtitle: 'Save these filters for reuse on Wattpad searches.',
+      bodyHtml: `
+        <div class="field">
+          <label for="preset-name-input">Preset name</label>
+          <input class="input" id="preset-name-input" type="text" maxlength="80" placeholder="e.g. Romantic fantasy" />
+        </div>
+        <div class="modal-note error hidden" data-preset-error style="margin-top:12px"></div>`,
+      footHtml: `<button type="button" class="btn" data-close>Cancel</button>
+        <button type="button" class="btn btn-primary" data-preset-submit>Save preset</button>`,
+    });
+    const input = modal.modalEl.querySelector('#preset-name-input');
+    const errorBox = modal.modalEl.querySelector('[data-preset-error]');
+    const submitBtn = modal.modalEl.querySelector('[data-preset-submit]');
+    const submit = async () => {
+      const name = input.value.trim();
+      if (!name) {
+        errorBox.textContent = 'Enter a name for the preset.';
+        errorBox.classList.remove('hidden');
+        input.focus();
+        return;
+      }
+      submitBtn.disabled = true;
+      errorBox.classList.add('hidden');
+      try {
+        const preset = await api('/api/presets', {
+          method: 'POST',
+          body: { name, filters, source: 'wattpad' },
+        });
+        state.presets.push(preset);
+        state.presets.sort((a, b) => a.name.localeCompare(b.name));
+        this.selectedPresetId = preset.id;
+        this.filters = filters;
+        this.page = 1;
+        this.render();
+        closeModal();
+        toast(`Preset "${preset.name}" saved.`, 'success');
+      } catch (err) {
+        errorBox.textContent = err.message;
+        errorBox.classList.remove('hidden');
+        submitBtn.disabled = false;
+      }
+    };
+    submitBtn.addEventListener('click', submit);
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') { event.preventDefault(); submit(); }
+    });
+  }
+
+  async deleteSelectedPreset() {
+    if (!this.selectedPresetId) {
+      toast('Select a preset from the dropdown first.', 'info');
+      return;
+    }
+    const preset = state.presets.find((p) => String(p.id) === String(this.selectedPresetId));
+    if (!preset) return;
+    const ok = await confirmDialog({
+      title: 'Delete preset?',
+      message: `Delete the saved preset "${preset.name}"? This does not affect downloads.`,
+      confirmLabel: 'Delete preset',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api(`/api/presets/${preset.id}`, { method: 'DELETE' });
+      state.presets = state.presets.filter((p) => p.id !== preset.id);
+      this.selectedPresetId = null;
+      this.filters = this.values();
+      this.page = this.filters.page || 1;
+      this.render();
+      toast(`Preset "${preset.name}" deleted.`, 'success');
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  }
+}
+
 /* ------------------------------------------------------------------------- *
  *  Work card rendering helpers
  * ------------------------------------------------------------------------- */
@@ -1779,7 +2071,9 @@ function searchWorkCard(work) {
   const authorHtml = authors.length
     ? authors.map((a) => `<span>${esc(a)}</span>`).join(', ')
     : '<em>Anonymous</em>';
-  const url = work.url || (source === 'ffn' ? `https://www.fanfiction.net/s/${work.id}/1/` : `https://archiveofourown.org/works/${work.id}`);
+  const url = work.url || (source === 'ffn'
+    ? `https://www.fanfiction.net/s/${work.id}/1/`
+    : source === 'wattpad' ? `https://www.wattpad.com/story/${work.id}` : `https://archiveofourown.org/works/${work.id}`);
   const selected = state.search.selected.has(work.id);
   const meta = workSourceMeta(work);
   const genres = work.genres || meta.genres || [];
@@ -1827,7 +2121,7 @@ function searchWorkCard(work) {
         <div class="work-foot">
           <div class="work-actions">
             <button type="button" class="btn btn-primary btn-sm" data-action="download-work" data-work-id="${work.id}" data-work-source="${esc(source)}" data-title="${esc(work.title)}">${ICONS.download} Download</button>
-            <a class="btn btn-ghost btn-sm" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${ICONS.external} ${esc(source === 'ffn' ? 'FanFiction.Net' : 'AO3')}</a>
+            <a class="btn btn-ghost btn-sm" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${ICONS.external} ${esc(sourceLabel(source))}</a>
           </div>
         </div>
       </div>
@@ -1954,7 +2248,7 @@ function setSearchSource(source) {
   if (s.source === id) return;
   s.source = id;
   try { localStorage.setItem('ao3-search-source', id); } catch (err) { /* ignore */ }
-  s.filters = id === 'ffn' ? emptyFFNFilters() : emptyFilters();
+  s.filters = emptySearchFilters(id);
   s.results = null;
   s.total = 0;
   s.page = 1;
@@ -1978,11 +2272,11 @@ function renderSearchView(root) {
   const info = sourceInfo(source);
   const label = sourceLabel(source);
   const isFFN = source === 'ffn';
-  if (isFFN && !(s.filters && s.filters.source === 'ffn')) s.filters = normalizeFFNFilters(s.filters);
-  if (!isFFN && s.filters && s.filters.source === 'ffn') s.filters = emptyFilters();
+  const isWattpad = source === 'wattpad';
+  if (!(s.filters && s.filters.source === source)) s.filters = normalizeSearchFilters(source, s.filters);
   const sourceButtons = enabled.length > 1
     ? `<div class="source-switch" role="group" aria-label="Search source">
-        ${enabled.map((entry) => `<button type="button" class="btn btn-sm ${entry.id === source ? 'btn-primary' : ''}" data-source-switch="${esc(entry.id)}">${esc(entry.id === 'ffn' ? 'FanFiction.Net' : 'AO3')}</button>`).join('')}
+        ${enabled.map((entry) => `<button type="button" class="btn btn-sm ${entry.id === source ? 'btn-primary' : ''}" data-source-switch="${esc(entry.id)}">${esc(sourceButtonLabel(entry.id))}</button>`).join('')}
       </div>`
     : '';
   const wrap = document.createElement('div');
@@ -1990,10 +2284,12 @@ function renderSearchView(root) {
   wrap.innerHTML = `
     <div class="page-header">
       <div>
-        <h1 class="page-title">${isFFN ? 'Search FanFiction.Net' : 'Search AO3'}</h1>
+        <h1 class="page-title">${isFFN ? 'Search FanFiction.Net' : isWattpad ? 'Search Wattpad' : 'Search AO3'}</h1>
         <p class="page-subtitle">${isFFN
           ? 'Find public stories on FanFiction.Net, filter by category/genre/status, and download them as assembled HTML.'
-          : 'Find works on Archive of Our Own, filter them like on AO3, and download in any available format.'}</p>
+          : isWattpad
+            ? 'Find public Wattpad stories, filter by category, and download them as assembled HTML with their cover and inline images.'
+            : 'Find works on Archive of Our Own, filter them like on AO3, and download in any available format.'}</p>
       </div>
       ${sourceButtons ? `<div class="page-actions">${sourceButtons}</div>` : ''}
     </div>
@@ -2002,7 +2298,9 @@ function renderSearchView(root) {
       <input class="input input-lg" id="search-url-input" type="text"
         placeholder="${isFFN
           ? 'Paste a FanFiction.Net story, category, or search link, or story ID…'
-          : 'Paste an AO3 work link, search URL, or work ID…'}"
+          : isWattpad
+            ? 'Paste a Wattpad story link or story ID…'
+            : 'Paste an AO3 work link, search URL, or work ID…'}"
         aria-label="${esc(label)} URL or work ID" />
       <button type="submit" class="btn btn-primary btn-lg">Open URL</button>
     </form>
@@ -2027,6 +2325,25 @@ function renderSearchView(root) {
         },
         onReset: (empty) => {
           s.filters = normalizeFFNFilters(empty);
+          s.page = 1;
+          s.results = null;
+          s.error = null;
+          s.total = 0;
+          s.pages = 0;
+          s.selected.clear();
+          s.selectedTitles.clear();
+          renderSearchResults();
+        },
+      });
+    } else if (isWattpad) {
+      panel = new WattpadFiltersPanel(s.filters, {
+        onApply: (filters) => {
+          s.filters = normalizeWattpadFilters({ ...filters, page: 1 });
+          s.page = 1;
+          runSearch({ resetPage: false, clearSelection: true });
+        },
+        onReset: (empty) => {
+          s.filters = normalizeWattpadFilters(empty);
           s.page = 1;
           s.results = null;
           s.error = null;
@@ -2085,7 +2402,9 @@ function renderSearchView(root) {
     try {
       const parsed = await api('/api/search/parse-url', { method: 'POST', body: { url: raw } });
       if (parsed.kind === 'work') {
-        const workSource = parsed.source || (String(raw).toLowerCase().includes('fanfiction.net') ? 'ffn' : 'ao3');
+        const rawLower = String(raw).toLowerCase();
+        const workSource = parsed.source
+          || (rawLower.includes('fanfiction.net') ? 'ffn' : rawLower.includes('wattpad.com') ? 'wattpad' : 'ao3');
         urlInput.value = '';
         openDownloadModal(workSource, parsed.work_id, `Work ${parsed.work_id}`);
         return;
@@ -2095,12 +2414,13 @@ function renderSearchView(root) {
       delete parsed.source;
       const targetInfo = sourceInfo(targetSource);
       if (!targetInfo || targetInfo.enabled === false) {
-        toast(`${sourceLabel(targetSource)} is not enabled on this server. Set FFN_ENABLED=true for FanFiction.Net.`, 'error');
+        const envHint = targetSource === 'ffn'
+          ? ' Set FFN_ENABLED=true for FanFiction.Net.'
+          : targetSource === 'wattpad' ? ' Set WATTPAD_ENABLED=true for Wattpad.' : '';
+        toast(`${sourceLabel(targetSource)} is not enabled on this server.${envHint}`, 'error');
         return;
       }
-      const filters = targetSource === 'ffn'
-        ? normalizeFFNFilters(parsed)
-        : normalizeFilters(parsed);
+      const filters = normalizeSearchFilters(targetSource, parsed);
       urlInput.value = '';
       if (targetSource !== s.source) {
         s.source = targetSource;
@@ -2196,8 +2516,10 @@ function renderSearchResults() {
         <div class="empty-icon">${ICONS.search}</div>
         <div class="empty-title">Find your next read</div>
         <div class="empty-text">${s.source === 'ffn'
-          ? 'Enter keywords or a category URL path, then press <strong>Apply filters</strong>. You can also paste a FanFiction.Net story, category, or search link above.'
-          : 'Pick a fandom or fill in any filters, then press <strong>Apply filters</strong>. You can also paste an AO3 search URL or work link above.'}</div>
+          ? 'Enter keywords, choose a fandom, or enter a category URL path, then press <strong>Apply filters</strong>. You can also paste a FanFiction.Net story, category, or search link above.'
+          : s.source === 'wattpad'
+            ? 'Enter keywords or choose a category, then press <strong>Apply filters</strong>. You can also paste a Wattpad story link above.'
+            : 'Pick a fandom or fill in any filters, then press <strong>Apply filters</strong>. You can also paste an AO3 search URL or work link above.'}</div>
       </div>`;
     return;
   }
@@ -2310,7 +2632,7 @@ async function runSearch({ resetPage = true, clearSelection = true } = {}) {
     s.pages = data.pages || 0;
     s.search_url = data.search_url || null;
     if (data.filters) {
-      s.filters = s.source === 'ffn' ? normalizeFFNFilters(data.filters) : normalizeFilters(data.filters);
+      s.filters = normalizeSearchFilters(s.source, data.filters);
     }
     s.error = null;
   } catch (err) {
@@ -2486,6 +2808,8 @@ function openDownloadModal(source, workId, title) {
     if (formats.includes('html')) {
       if (workSource === 'ffn') {
         descriptions.html = 'Assembled chapter-by-chapter HTML (no official download; one request per chapter)';
+      } else if (workSource === 'wattpad') {
+        descriptions.html = 'Assembled chapter-by-chapter HTML with cover and inline images (one API request per chapter)';
       } else {
         descriptions.html = available.includes('html')
           ? 'Official AO3 HTML download'
@@ -2504,7 +2828,7 @@ function openDownloadModal(source, workId, title) {
         <strong>${esc(work.title || title || `Work ${workId}`)}</strong><br />
         ${esc(authors)}${fandoms ? ` · ${esc(fandoms)}` : ''}
       </div>
-      <p class="hint">HTML is selected by default.${workSource === 'ao3' ? ' Pick one or more formats to download all of them in a single job.' : ' FanFiction.Net stories are assembled chapter by chapter with polite request spacing.'}</p>
+      <p class="hint">HTML is selected by default.${workSource === 'ao3' ? ' Pick one or more formats to download all of them in a single job.' : workSource === 'wattpad' ? ' Wattpad stories are assembled chapter by chapter with polite request spacing; cover and inline images are included in the HTML and EPUB.' : ' FanFiction.Net stories are assembled chapter by chapter with polite request spacing.'}</p>
       ${formatGridHtml({ formats, selected: ['html'], descriptions })}
       <div class="modal-note error hidden" data-modal-error style="margin-top:12px"></div>`;
     modal.foot.innerHTML = `<button type="button" class="btn" data-close>Cancel</button>
@@ -2576,7 +2900,9 @@ function openBatchDownloadModal(workIds, titles, source = 'ao3') {
     bodyHtml: `
       <div class="modal-note">Select the formats to request. ${workSource === 'ffn'
         ? 'FanFiction.Net stories are downloaded as assembled HTML chapter by chapter.'
-        : 'For each work AO3 will provide whichever of these formats it offers; HTML falls back to the full work page when needed.'}</div>
+        : workSource === 'wattpad'
+          ? 'Wattpad stories are downloaded as assembled HTML chapter by chapter with their cover and inline images.'
+          : 'For each work AO3 will provide whichever of these formats it offers; HTML falls back to the full work page when needed.'}</div>
       ${formatGridHtml({ formats, selected: ['html'] })}
       <div class="modal-note error hidden" data-modal-error style="margin-top:12px"></div>`,
     footHtml: `<button type="button" class="btn" data-close>Cancel</button>
@@ -2616,10 +2942,8 @@ function openBulkDownloadModal() {
   const s = state.search;
   const workSource = String(s.source || 'ao3').toLowerCase();
   const label = sourceLabel(workSource);
-  const filters = workSource === 'ffn'
-    ? normalizeFFNFilters({ ...s.filters, page: 1 })
-    : normalizeFilters({ ...s.filters, page: 1 });
-  const activeCount = workSource === 'ffn' ? countFFNFilters(filters) : countActiveFilters(filters);
+  const filters = normalizeSearchFilters(workSource, { ...s.filters, page: 1 });
+  const activeCount = countSearchFilters(workSource, filters);
   const formats = sourceFormats(workSource);
   const defaults = sourceDefaults(workSource);
   const total = Number.isFinite(s.total) && s.total > 0 ? s.total : 0;
@@ -2660,7 +2984,7 @@ function openBulkDownloadModal() {
         ${total ? `<button type="button" class="btn btn-sm" data-bulk-all>${esc(allLabel)}</button>` : ''}
         <span class="hint" data-bulk-summary></span>
       </div>
-      <p class="hint" style="margin-top:8px">The selected range is scraped <strong>once</strong> to collect ${workSource === 'ffn' ? 'FanFiction.Net story' : 'AO3 work'} IDs, so the batch stays stable even if search results change. Each chunk of up to ${fmtNum(chunkSize)} IDs is queued as its own download job as soon as it is collected, so downloads can start while collection is still running (up to ${fmtNum(collectMax)} results per bulk request). ${esc(label)} is rate-limited politely; large batches can be followed or cancelled in the Queue.${workSource === 'ffn' ? ' FF.net stories download chapter by chapter, so multi-chapter works take many spaced requests.' : ''}</p>
+      <p class="hint" style="margin-top:8px">The selected range is scraped <strong>once</strong> to collect ${workSource === 'ffn' ? 'FanFiction.Net story' : workSource === 'wattpad' ? 'Wattpad story' : 'AO3 work'} IDs, so the batch stays stable even if search results change. Each chunk of up to ${fmtNum(chunkSize)} IDs is queued as its own download job as soon as it is collected, so downloads can start while collection is still running (up to ${fmtNum(collectMax)} results per bulk request). ${esc(label)} is rate-limited politely; large batches can be followed or cancelled in the Queue.${workSource === 'ffn' ? ' FF.net stories download chapter by chapter, so multi-chapter works take many spaced requests.' : workSource === 'wattpad' ? ' Wattpad stories download chapter by chapter, so multi-chapter works take many spaced requests.' : ''}</p>
       <label class="check-row" for="bulk-skip-existing" style="margin-top:10px">
         <input type="checkbox" id="bulk-skip-existing" checked />
         <span>Skip works already in library with all selected formats (no ${esc(label)} work-page or file request for them)</span>
@@ -2908,20 +3232,21 @@ function renderLibraryResults() {
   const selectAllChecked = works.length > 0 && works.every((work) => lib.selected.has(libraryWorkKey(work)));
   const someSelected = works.some((work) => lib.selected.has(libraryWorkKey(work)));
   const sourceFilter = lib.filters.source || '';
-  const sourceOptions = sourceList().map((entry) => (
-    `<option value="${esc(entry.id)}" ${sourceFilter === entry.id ? 'selected' : ''}>${esc(entry.id === 'ao3' ? 'AO3' : (entry.id === 'ffn' ? 'FanFiction.Net' : entry.name))}</option>`
-  )).join('');
+  const librarySourceEntries = [
+    { id: '', label: 'All' },
+    ...sourceList().map((entry) => ({
+      id: entry.id,
+      label: sourceButtonLabel(entry.id),
+    })),
+  ];
+  const sourceSwitch = `<div class="source-switch library-source-switch" role="group" aria-label="Filter library by source">
+    ${librarySourceEntries.map((entry) => `<button type="button" class="btn btn-sm ${sourceFilter === entry.id ? 'btn-primary' : ''}" data-action="library-source" data-library-source="${esc(entry.id)}" aria-pressed="${sourceFilter === entry.id ? 'true' : 'false'}">${esc(entry.label)}</button>`).join('')}
+  </div>`;
   let html = `
     <div class="results-toolbar">
       <div class="results-meta">
         <button type="button" class="btn btn-sm btn-secondary mobile-filter-btn" data-action="open-filters">${ICONS.filter} Filters</button>
-        <label class="source-filter">
-          <span class="muted">Source</span>
-          <select class="select" id="library-source-filter" aria-label="Filter library by source">
-            <option value="" ${sourceFilter === '' ? 'selected' : ''}>All sources</option>
-            ${sourceOptions}
-          </select>
-        </label>
+        ${sourceSwitch}
         <label class="check-row" style="align-items:center">
           <input type="checkbox" id="library-select-all" ${selectAllChecked ? 'checked' : ''} ${works.length ? '' : 'disabled'} />
           <span>Select page</span>
@@ -3053,17 +3378,6 @@ function updateLibrarySelectionUi() {
 function onLibraryResultsChange(event) {
   const target = event.target;
   const lib = state.library;
-  if (target.id === 'library-source-filter') {
-    lib.filters.source = target.value || '';
-    lib.page = 1;
-    lib.selected.clear();
-    if (lib.panel) lib.panel.setFilters(lib.filters);
-    runLibrarySearch({ resetPage: false });
-    loadLibraryFacets().then(() => {
-      if (state.view === 'library' && lib.panel) lib.panel.setFilters(lib.filters);
-    });
-    return;
-  }
   if (target.matches('.library-select')) {
     const id = Number(target.dataset.workId);
     const source = target.dataset.workSource || 'ao3';
@@ -3220,6 +3534,19 @@ async function onLibraryResultsClick(event) {
     runLibrarySearch({ resetPage: false });
     return;
   }
+  if (action === 'library-source') {
+    const nextSource = target.dataset.librarySource || '';
+    if ((lib.filters.source || '') === nextSource) return;
+    lib.filters.source = nextSource;
+    lib.page = 1;
+    lib.selected.clear();
+    if (lib.panel) lib.panel.setFilters(lib.filters);
+    runLibrarySearch({ resetPage: false });
+    loadLibraryFacets().then(() => {
+      if (state.view === 'library' && lib.panel) lib.panel.setFilters(lib.filters);
+    });
+    return;
+  }
   if (action === 'convert-selected') {
     queueLibraryConversion([...lib.selected]);
     return;
@@ -3302,6 +3629,10 @@ function detailStatsHtml(work) {
     if (meta.favorites !== null && meta.favorites !== undefined) stats.push(['Favorites', fmtNum(meta.favorites)]);
     if (meta.follows !== null && meta.follows !== undefined) stats.push(['Follows', fmtNum(meta.follows)]);
     if (meta.reviews !== null && meta.reviews !== undefined) stats.push(['Reviews', fmtNum(meta.reviews)]);
+  } else if (source === 'wattpad') {
+    stats.push(['Reads', fmtNum(meta.reads ?? work.hits)]);
+    stats.push(['Votes', fmtNum(meta.votes ?? work.kudos)]);
+    stats.push(['Comments', fmtNum(meta.comments ?? work.comments)]);
   } else {
     stats.push(['Kudos', fmtNum(work.kudos)]);
     stats.push(['Hits', fmtNum(work.hits)]);
@@ -3339,7 +3670,9 @@ function openLibraryDetails(workId, source = 'ao3') {
     return;
   }
   const workSource = String(work.source || source || 'ao3').toLowerCase();
-  const url = work.url || (workSource === 'ffn' ? `https://www.fanfiction.net/s/${work.id}/1/` : `https://archiveofourown.org/works/${work.id}`);
+  const url = work.url || (workSource === 'ffn'
+    ? `https://www.fanfiction.net/s/${work.id}/1/`
+    : workSource === 'wattpad' ? `https://www.wattpad.com/story/${work.id}` : `https://archiveofourown.org/works/${work.id}`);
   const detailFiles = work.files || [];
   const htmlFile = detailFiles.find((file) => file.format === 'html');
   const epubFile = detailFiles.find((file) => file.format === 'epub');
@@ -3362,7 +3695,7 @@ function openLibraryDetails(workId, source = 'ao3') {
       ${work.folder ? `<div class="detail-section"><h4>Folder</h4><div class="folder-path mono">${esc(work.folder)}</div></div>` : ''}
       <div class="modal-note error hidden" data-detail-error style="margin-top:12px"></div>`,
     footHtml: `
-      <a class="btn btn-ghost" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${ICONS.external} Open on ${esc(workSource === 'ffn' ? 'FanFiction.Net' : 'AO3')}</a>
+      <a class="btn btn-ghost" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${ICONS.external} Open on ${esc(sourceLabel(workSource))}</a>
       <span class="spacer"></span>
       <button type="button" class="btn btn-danger" data-detail-delete-work>${ICONS.trash} Delete work</button>
       <button type="button" class="btn" data-detail-more-formats>Add format</button>
@@ -3442,6 +3775,8 @@ function openMoreFormatsModal(work) {
     if (formats.includes('html')) {
       if (workSource === 'ffn') {
         descriptions.html = 'Assembled chapter-by-chapter HTML from FanFiction.Net';
+      } else if (workSource === 'wattpad') {
+        descriptions.html = 'Assembled chapter-by-chapter HTML from Wattpad (includes cover and inline images)';
       } else {
         descriptions.html = available.includes('html')
           ? 'Official AO3 HTML download'
@@ -4086,7 +4421,9 @@ function jobItemHtml(item) {
   const sourceLink = item.work_id
     ? (source === 'ffn'
       ? `https://www.fanfiction.net/s/${item.work_id}/1/`
-      : `https://archiveofourown.org/works/${item.work_id}`)
+      : source === 'wattpad'
+        ? `https://www.wattpad.com/story/${item.work_id}`
+        : `https://archiveofourown.org/works/${item.work_id}`)
     : null;
   const title = item.title || (item.work_id ? `Work ${item.work_id}` : 'Work');
   return `<div class="job-item">
@@ -4326,7 +4663,23 @@ async function refreshJobs(notify = true) {
   if (document.hidden && notify) return;
   let data;
   try {
-    data = await api('/api/jobs', { params: { limit: 100 } });
+    const pageSize = 200;
+    const allJobs = [];
+    let offset = 0;
+    let total = null;
+    let paused = false;
+    for (let page = 0; page < 100; page += 1) {
+      const response = await api('/api/jobs', { params: { limit: pageSize, offset } });
+      paused = Boolean(response.paused);
+      const pageJobs = response.jobs || [];
+      allJobs.push(...pageJobs);
+      const responseTotal = Number(response.total);
+      if (!Number.isFinite(responseTotal)) break;
+      total = responseTotal;
+      offset += pageJobs.length;
+      if (!pageJobs.length || allJobs.length >= total) break;
+    }
+    data = { jobs: allJobs, paused, total };
   } catch (err) {
     return;
   }
@@ -4443,7 +4796,7 @@ function renderSettingsView(root) {
               <div class="info-row"><dt>Data directory</dt><dd class="mono">${esc(meta.data_dir)}</dd></div>
               <div class="info-row"><dt>Downloads folder</dt><dd class="mono">${esc(meta.downloads_dir)}</dd></div>
             </dl>
-            <p class="hint" style="margin-top:12px">Listen address, port, data directory, source base URLs, and <span class="mono">FFN_ENABLED</span> come from environment variables and need a restart to change. Per-source spacing, workers, concurrency, retries, bulk limits, and timeout are editable in the card on the left and apply immediately.</p>
+            <p class="hint" style="margin-top:12px">Listen address, port, data directory, source base URLs, and <span class="mono">FFN_ENABLED</span>/<span class="mono">WATTPAD_ENABLED</span> come from environment variables and need a restart to change. Per-source spacing, workers, concurrency, retries, bulk limits, and timeout are editable in the card on the left and apply immediately.</p>
           </section>
           <section class="card settings-card">
             <h2>Respectful use</h2>
@@ -4469,9 +4822,7 @@ function renderSettingsView(root) {
       }
       state.search.source = presetSource;
       try { localStorage.setItem('ao3-search-source', presetSource); } catch (err) { /* ignore */ }
-      state.search.filters = presetSource === 'ffn'
-        ? normalizeFFNFilters({ ...preset.filters, page: 1 })
-        : normalizeFilters({ ...preset.filters, page: 1 });
+      state.search.filters = normalizeSearchFilters(presetSource, { ...preset.filters, page: 1 });
       state.search.page = 1;
       state.search.panel = null;
       state.search.ensurePanel = null;
@@ -4531,12 +4882,14 @@ function renderSettingsSources() {
       </div>`;
   }).join('');
   const ffn = sourceInfo('ffn');
+  const wattpad = sourceInfo('wattpad');
   card.innerHTML = `
     <h2>Sources</h2>
-    <p class="hint">Each enabled source has its own HTTP session, request limiter, and worker pool, so AO3 and FanFiction.Net jobs can run concurrently.</p>
+    <p class="hint">Each enabled source has its own HTTP session, request limiter, and worker pool, so jobs from different sites can run concurrently.</p>
     <dl class="info-list" style="margin-top:10px">${rows}</dl>
-    ${ffn && !ffn.enabled ? '<p class="hint" style="margin-top:10px">FanFiction.Net support is disabled by default. Set <span class="mono">FFN_ENABLED=true</span> and restart the server to enable it.</p>' : ''}
-    <p class="hint" style="margin-top:10px">FanFiction.Net has no official combined download in this app: public stories are fetched one chapter page per request with polite spacing. The app does not bypass logins, age gates, CAPTCHAs, or Cloudflare challenges; blocked requests fail with a clear error.</p>`;
+    ${ffn && !ffn.enabled ? '<p class="hint" style="margin-top:10px">FanFiction.Net support is disabled. Set <span class="mono">FFN_ENABLED=true</span> and restart the server to enable it.</p>' : ''}
+    ${wattpad && !wattpad.enabled ? '<p class="hint" style="margin-top:10px">Wattpad support is disabled. Set <span class="mono">WATTPAD_ENABLED=true</span> and restart the server to enable it.</p>' : ''}
+    <p class="hint" style="margin-top:10px">FanFiction.Net and Wattpad have no official combined download in this app: public stories are fetched one chapter request at a time with polite spacing, and Wattpad stories include their cover and inline images. The app does not bypass logins, age gates, CAPTCHAs, or Cloudflare challenges; blocked requests fail with a clear error.</p>`;
 }
 
 function renderSettingsRuntime() {
@@ -4566,6 +4919,23 @@ function renderSettingsRuntime() {
         <button type="button" class="btn btn-sm" data-ffn-spacing-preset="1">1s fast</button>
       </div>
       <p class="hint" style="margin-top:4px">FanFiction.Net stories download chapter by chapter, so keeping polite spacing is especially important. The minimum is 1s; 5s is recommended.</p>`;
+  const wattpadInfo = sourceInfo('wattpad');
+  const wattpadFields = `
+      <div class="filter-section-title" style="margin-top:16px">Wattpad${wattpadInfo && !wattpadInfo.enabled ? ' (disabled via WATTPAD_ENABLED)' : ''}</div>
+      <div class="form-grid">
+        ${numField('wattpad_job_workers', 'Parallel Wattpad background jobs', 1, 32)}
+        ${numField('wattpad_concurrency', 'Parallel Wattpad works per job', 1, 32)}
+        ${numField('wattpad_min_interval', 'Wattpad request spacing (seconds, min 1)', 1, 300, 0.5)}
+        ${numField('wattpad_timeout', 'Wattpad request timeout (seconds)', 1, 600, 1)}
+        ${numField('wattpad_retries', 'Wattpad retries on rate limit / errors', 0, 10)}
+      </div>
+      <div class="form-row" style="margin-top:8px;align-items:center">
+        <span class="hint">Wattpad spacing presets:</span>
+        <button type="button" class="btn btn-sm" data-wattpad-spacing-preset="5">5s recommended</button>
+        <button type="button" class="btn btn-sm" data-wattpad-spacing-preset="2">2s balanced</button>
+        <button type="button" class="btn btn-sm" data-wattpad-spacing-preset="1">1s fast</button>
+      </div>
+      <p class="hint" style="margin-top:4px">Wattpad stories download chapter by chapter, so keeping polite spacing is especially important. The minimum is 1s; 5s is recommended.</p>`;
   card.innerHTML = `
     <h2>Download &amp; source settings</h2>
     <p class="hint">Saved locally and applied immediately to new requests and jobs. Listener address, port, data directory, and enabled sources are environment-only and need a restart.</p>
@@ -4589,8 +4959,9 @@ function renderSettingsRuntime() {
       </div>
       <p class="hint" style="margin-top:4px">Lower spacing speeds up ID collection and downloads proportionally, but also increases the request rate to AO3. Keep 5s unless you have a reason to change it; use 2s/1s only if AO3 is not rate-limiting you. The minimum is 1s.</p>
       ${ffnFields}
+      ${wattpadFields}
       <div class="field" style="margin-top:10px">
-        <label for="setting-user_agent">User-Agent (shared by both sources)</label>
+        <label for="setting-user_agent">User-Agent (shared by all sources)</label>
         <input class="input" id="setting-user_agent" data-setting="user_agent" type="text" maxlength="500" value="${esc(meta.user_agent || '')}" />
       </div>
       <p class="hint" style="margin-top:8px">AO3 effective parallel work slots: <strong data-runtime-slots>${esc(meta.job_workers * meta.concurrency)}</strong> (parallel jobs × works per job); each source has its own independent request-spacing limiter (minimum 1s; 5s recommended).</p>
@@ -4618,6 +4989,15 @@ function renderSettingsRuntime() {
       const input = form.querySelector('[data-setting="ffn_min_interval"]');
       if (input) {
         input.value = btn.dataset.ffnSpacingPreset || '5';
+        input.focus();
+      }
+    });
+  });
+  card.querySelectorAll('[data-wattpad-spacing-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const input = form.querySelector('[data-setting="wattpad_min_interval"]');
+      if (input) {
+        input.value = btn.dataset.wattpadSpacingPreset || '5';
         input.focus();
       }
     });

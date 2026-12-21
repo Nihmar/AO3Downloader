@@ -23,6 +23,7 @@ def sanitize_component(value: str | None, fallback: str, max_length: int = MAX_C
 
 SOURCE_ROOTS = {
     "ffn": "FanFiction.net",
+    "wattpad": "Wattpad",
 }
 
 

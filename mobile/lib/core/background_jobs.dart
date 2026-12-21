@@ -27,13 +27,24 @@ void backgroundJobCallbackDispatcher() {
       if (normalized == null) return true;
       final client = ApiClient(baseUrl: normalized);
       try {
-        final json = await client.getJson('/api/jobs', query: {'limit': 100});
-        final response = JobsListResponse.fromJson(json);
+        final jobs = <QueueJob>[];
+        var offset = 0;
+        for (var page = 0; page < 100; page += 1) {
+          final json = await client.getJson(
+            '/api/jobs',
+            query: {'limit': 200, if (offset > 0) 'offset': offset},
+          );
+          final response = JobsListResponse.fromJson(json);
+          jobs.addAll(response.jobs);
+          final total = response.total;
+          offset += response.jobs.length;
+          if (total == null || response.jobs.isEmpty || jobs.length >= total) break;
+        }
         final notifications = JobNotificationService(shared);
         await notifications.initialize();
         final finished = await notifications.recordAndFindFinished(
           normalized,
-          response.jobs,
+          jobs,
         );
         await notifications.notifyFinished(finished);
       } finally {

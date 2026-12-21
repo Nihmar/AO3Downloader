@@ -1,20 +1,21 @@
 # AO3 Downloader
 
-A local web app for searching [Archive of Our Own (AO3)](https://archiveofourown.org)
-and optionally [FanFiction.Net](https://www.fanfiction.net), downloading works
-(HTML by default, plus every format AO3 offers), and managing a local library
-with AO3-style filters. Each source has its own polite rate limiter and worker
-pool so AO3 and FanFiction.Net jobs can run concurrently.
+A local web app for searching [Archive of Our Own (AO3)](https://archiveofourown.org),
+[FanFiction.Net](https://www.fanfiction.net) (opt-in), and [Wattpad](https://www.wattpad.com),
+downloading works (HTML by default, plus every format AO3 offers), and managing
+a local library with AO3-style filters. Each source has its own polite rate
+limiter and worker pool so jobs from different sites can run concurrently.
 
 Built with Python + FastAPI, managed and run with [`uv`](https://docs.astral.sh/uv/).
 The UI is responsive (desktop and mobile) with dark and light themes.
 
-> **Unofficial project:** not affiliated with or endorsed by AO3, the OTW, or
-> FanFiction.Net. Intended for personal, non-commercial offline reading only;
-> do not deploy it publicly or use it to host, redistribute, or commercialize
-> content. See [ACCEPTABLE_USE.md](ACCEPTABLE_USE.md) and each site's Terms of
-> Service before use. FanFiction.Net support is opt-in (`FFN_ENABLED=true`) and
-> disabled by default.
+> **Unofficial project:** not affiliated with or endorsed by AO3, the OTW,
+> FanFiction.Net, or Wattpad. Intended for personal, non-commercial offline
+> reading only; do not deploy it publicly or use it to host, redistribute, or
+> commercialize content. See [ACCEPTABLE_USE.md](ACCEPTABLE_USE.md) and each
+> site's Terms of Service before use. FanFiction.Net support is opt-in
+> (`FFN_ENABLED=true`) and disabled by default; Wattpad support can be disabled
+> with `WATTPAD_ENABLED=false`.
 
 ## Features
 
@@ -48,7 +49,8 @@ The UI is responsive (desktop and mobile) with dark and light themes.
     job workers let ID collection and download jobs run concurrently
   - Background queue with progress, per-work status, pause/resume all or
     individual jobs, reordering of queued jobs, cancellation, history, and
-    on-demand work lists; paused/running jobs resume automatically after a
+    on-demand work lists; large queues are paged from the server so more than
+    100 pending jobs are shown; paused/running jobs resume automatically after a
     server restart
 - **Library manager**
   - Every downloaded work is stored with metadata (authors, fandoms, tags,
@@ -94,11 +96,11 @@ The UI is responsive (desktop and mobile) with dark and light themes.
   - Disabled by default; enable with `FFN_ENABLED=true` and restart. Public
     works only (no FF.net account login/cookie support and no bypass of age,
     login, CAPTCHA, or Cloudflare challenges).
-  - Search by keywords (match any/title/summary) with or without a category
-    (paste a category URL such as `/book/Harry-Potter/`, or enter a category
-    ID/path), plus genre, rating, language, status, length, sort, crossover, and
-    character ID filters; paste a FanFiction.Net story/category/search URL or
-    story ID to open/download directly.
+  - Search by keywords (match any/title/summary) with or without a fandom
+    (autocomplete backed by FF.net's public category picker, plus manual
+    category ID/path for advanced use), plus genre, rating, language, status,
+    length, sort, crossover, and character ID filters; paste a FanFiction.Net
+    story/category/search URL or story ID to open/download directly.
   - Stories are fetched chapter by chapter with polite spacing (no official
     combined download exists) and stored as one self-contained HTML file; the
     reader and local EPUB conversion work on the assembled file without
@@ -110,11 +112,25 @@ The UI is responsive (desktop and mobile) with dark and light themes.
   - Library records store the source and source-specific metadata (genres,
     favorites/follows/reviews, pairing format, etc.); FF.net files live under
     `downloads/FanFiction.net/...` and numeric ID collisions with AO3 are safe.
+- **Wattpad search and downloads**
+  - Search public Wattpad stories by keywords or one of Wattpad's categories
+    (`Romance`, `Fantasy`, `Fanfiction`, etc.), with presets and source-aware
+    library filters; paste a Wattpad story URL or story ID to open/download it.
+  - Chapters are fetched one API request at a time with polite spacing and
+    assembled into one self-contained HTML file. The story cover and inline
+    chapter images are preserved in the HTML, shown in the in-app reader (via
+    the server-side image cache), and embedded in converted EPUBs.
+  - Wattpad files live under `downloads/Wattpad/...`; per-source limiter,
+    worker pool, runtime settings, bulk collection, updates, and EPUB
+    conversion work like the other sources. Account login and challenge bypass
+    are not supported.
 - **Saved filter presets** scoped to their source (AO3 presets remain AO3)
 - **Editable settings in the web app** (Settings → Download & AO3 settings):
   request spacing (with 5s/2s/1s presets and rate-limit warning), workers,
   concurrency, timeout, retries, bulk limits, and User-Agent apply immediately
   and persist locally; one click resets them to environment defaults
+- **Library source filter:** a compact segmented source switch (`All`, `AO3`,
+  `FanFiction.Net`/`FFN`, `Wattpad`) instead of a cramped dropdown.
 - **AO3 account support**
   - Log in with username/email + password (form) for restricted works
   - Or paste a browser `Cookie` header from a logged-in AO3 session
@@ -128,7 +144,8 @@ The UI is responsive (desktop and mobile) with dark and light themes.
 - **Prebuilt server binaries:** Linux x64 or Windows x64 (no Python install needed)
 - **Running from source:** Linux (or macOS) with [`uv`](https://docs.astral.sh/uv/getting-started/installation/)
 - **Android client:** Android 13+ (prebuilt APK)
-- Internet access to `archiveofourown.org` (and `fanfiction.net` if enabled)
+- Internet access to `archiveofourown.org` (plus `fanfiction.net` if enabled, and
+  `wattpad.com` unless disabled)
 
 ## Using the GitHub Releases
 
@@ -242,13 +259,13 @@ the Python server.
 
 Most download, worker, bulk, timeout, and User-Agent settings can be changed at
 runtime in the web app under **Settings → Download & source settings**, with
-separate sections for AO3 and FanFiction.Net. Changes are saved in `library.db`,
-apply immediately to new requests/jobs, and override the environment values
-below; **Reset to env defaults** restores the environment values. Request
-spacing is editable from 1 to 300 seconds per source (default and recommended:
-5 seconds; minimum 1 second). Listener address, port, data directory, source
-base URLs, and `FFN_ENABLED` are read-only in the UI and still require editing
-the environment and restarting.
+separate sections for AO3, FanFiction.Net, and Wattpad. Changes are saved in
+`library.db`, apply immediately to new requests/jobs, and override the
+environment values below; **Reset to env defaults** restores the environment
+values. Request spacing is editable from 1 to 300 seconds per source (default
+and recommended: 5 seconds; minimum 1 second). Listener address, port, data
+directory, source base URLs, `FFN_ENABLED`, and `WATTPAD_ENABLED` are read-only
+in the UI and still require editing the environment and restarting.
 
 Set environment variables before running (all optional):
 
@@ -274,6 +291,13 @@ Set environment variables before running (all optional):
 | `FFN_TIMEOUT` | `40.0` | FanFiction.Net HTTP timeout in seconds |
 | `FFN_RETRIES` | `2` | FanFiction.Net retries for rate limits/transient errors |
 | `FFN_BASE_URL` | `https://www.fanfiction.net` | FanFiction.Net base URL (for tests/mirrors) |
+| `WATTPAD_ENABLED` | `true` | Enable Wattpad support (set `false` to hide/disable) |
+| `WATTPAD_MIN_INTERVAL` | `5.0` | Minimum seconds between Wattpad requests (independent limiter; minimum 1.0) |
+| `WATTPAD_JOB_WORKERS` | `2` | Wattpad background jobs processed simultaneously |
+| `WATTPAD_CONCURRENCY` | `2` | Wattpad stories downloaded in parallel inside each job |
+| `WATTPAD_TIMEOUT` | `40.0` | Wattpad HTTP timeout in seconds |
+| `WATTPAD_RETRIES` | `2` | Wattpad retries for rate limits/transient errors |
+| `WATTPAD_BASE_URL` | `https://www.wattpad.com` | Wattpad base URL (for tests/mirrors) |
 
 Editable in the web app: per-source request spacing, timeout, retries,
 background jobs, works per job (plus AO3 bulk default/max/collect limits), and
@@ -295,6 +319,12 @@ the shared User-Agent. Environment-only (requires restart): `AO3_HOST`,
     FanFiction.net/              # FF.net (distinct root to avoid collisions)
       <Fandom>/
         <Author(s)>/
+          <Title> (<story-id>)/
+            <Title>.html
+            <Title>.epub
+    Wattpad/                     # Wattpad
+      <Category>/
+        <Author>/
           <Title> (<story-id>)/
             <Title>.html
             <Title>.epub
@@ -341,7 +371,10 @@ keys, and verifies foreign keys; existing AO3 data and paths are preserved.
   assembled-HTML book parser. FF.net has no official combined download, so the
   client fetches the story/chapter pages with its own limiter and assembles one
   self-contained HTML file; reader/EPUB dispatch parses that file without
-  re-fetching.
+  re-fetching. The Wattpad adapter uses Wattpad's public v3 story/search
+  endpoints and `apiv2/storytext` chapter HTML with its own limiter/backoff,
+  preserving cover and inline `<img>` URLs; the shared reader image cache and
+  EPUB image fetcher download them (bounded) for display/embedding.
 - **AO3 HTML book model and EPUB:** `src/ao3downloader/ao3/book.py` parses AO3
   HTML downloads into sanitized chapters/metadata (AO3 preface/chapters/
   afterword shape, chapter notes/endnotes placement, chapter headings, internal

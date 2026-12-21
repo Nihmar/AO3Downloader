@@ -61,6 +61,12 @@ final class SearchFilters {
     return SearchFilters._(data);
   }
 
+  factory SearchFilters.wattpadEmpty() {
+    final data = _defaults();
+    data['_source'] = 'wattpad';
+    return SearchFilters._(data);
+  }
+
   factory SearchFilters.fromJson(Map<String, dynamic>? raw) {
     final data = _defaults();
     if (raw == null) return SearchFilters._(data);
@@ -90,10 +96,19 @@ final class SearchFilters {
     }
     data['_genre_names'] = _asList(raw['genre_names']);
     data['_exclude_genre_names'] = _asList(raw['exclude_genre_names']);
+    if (source == 'wattpad') {
+      final query = '${raw['query'] ?? raw['keywords'] ?? ''}'.trim();
+      final category = raw['category_id'] ?? raw['category'] ?? raw['categoryid'] ?? '';
+      data['_source'] = 'wattpad';
+      data['_wattpad_query'] = query;
+      data['_wattpad_category_id'] = '$category'.trim();
+      return SearchFilters._(data);
+    }
     final isFfn = source == 'ffn' ||
-        raw.containsKey('category_id') ||
-        raw.containsKey('category_path') ||
-        raw.containsKey('format_filter');
+        (source != 'wattpad' &&
+            (raw.containsKey('category_id') ||
+                raw.containsKey('category_path') ||
+                raw.containsKey('format_filter')));
     if (isFfn) {
       String text(String key, [String fallback = '']) {
         final value = raw[key];
@@ -149,6 +164,8 @@ final class SearchFilters {
       '_ffn_exclude_genres': <String>[],
       '_ffn_character_ids': <String>[],
       '_ffn_fandom_names': <String>[],
+      '_wattpad_query': '',
+      '_wattpad_category_id': '',
       '_genre_names': <String>[],
       '_exclude_genre_names': <String>[],
       for (final key in listFilterKeys) key: <String>[],
@@ -191,6 +208,7 @@ final class SearchFilters {
   String get sortDirection => scalar('sort_direction');
   String get source => scalar('_source');
   bool get isFfn => source == 'ffn';
+  bool get isWattpad => source == 'wattpad';
 
   List<String> get genreNames => List.unmodifiable(
     (_data['_genre_names'] as List?)?.cast<String>() ?? const [],
@@ -215,6 +233,8 @@ final class SearchFilters {
       ffnScalar('_ffn_format_filter').isEmpty ? 'any' : ffnScalar('_ffn_format_filter');
   List<String> get ffnGenres => ffnList('_ffn_genres');
   List<String> get ffnCharacterIds => ffnList('_ffn_character_ids');
+  String get wattpadQuery => ffnScalar('_wattpad_query');
+  String get wattpadCategoryId => ffnScalar('_wattpad_category_id');
 
   SearchFilters withPage(int page) {
     return SearchFilters._({..._data, 'page': page < 1 ? 1 : page});
@@ -250,14 +270,27 @@ final class SearchFilters {
     }
     if (ffnMatch != 'any') count += 1;
     if (ffnFormatFilter != 'any') count += 1;
-    for (final key in const ['_ffn_genres', '_ffn_exclude_genres', '_ffn_character_ids']) {
+    for (final key in const [
+      '_ffn_fandom_names',
+      '_ffn_genres',
+      '_ffn_exclude_genres',
+      '_ffn_character_ids',
+    ]) {
       if (ffnList(key).isNotEmpty) count += 1;
     }
     return count;
   }
 
+  int get wattpadActiveFilterCount {
+    var count = 0;
+    if (wattpadQuery.isNotEmpty) count += 1;
+    if (wattpadCategoryId.isNotEmpty) count += 1;
+    return count;
+  }
+
   int get activeFilterCount {
     if (isFfn) return ffnActiveFilterCount;
+    if (isWattpad) return wattpadActiveFilterCount;
     var count = 0;
     const excluded = {'sort_column', 'sort_direction', 'page', 'format'};
     for (final key in scalarFilterKeys) {
@@ -283,6 +316,15 @@ final class SearchFilters {
     if (genreNames.isNotEmpty) json['genre_names'] = [...genreNames];
     if (excludeGenreNames.isNotEmpty) json['exclude_genre_names'] = [...excludeGenreNames];
     return json;
+  }
+
+  Map<String, dynamic> toWattpadJson() {
+    return {
+      'source': 'wattpad',
+      'query': wattpadQuery,
+      'category_id': wattpadCategoryId,
+      'page': page,
+    };
   }
 
   Map<String, dynamic> toFfnJson() {

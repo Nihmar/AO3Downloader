@@ -550,6 +550,26 @@ def test_job_detail_items_pagination(env):
     assert api.get(f"/api/jobs/{job['id']}", params={"item_limit": 0}).status_code == 422
 
 
+def test_jobs_list_supports_more_than_100_with_pagination(env):
+    api, _app, _fake, _settings = env
+    assert api.post("/api/jobs/pause").json()["paused"] is True
+    for _ in range(105):
+        response = api.post("/api/downloads", json={"work_ids": [1001]})
+        assert response.status_code == 202
+        assert response.json()["status"] == "paused"
+
+    first = api.get("/api/jobs", params={"limit": 100}).json()
+    assert first["total"] == 105
+    assert len(first["jobs"]) == 100
+    second = api.get("/api/jobs", params={"limit": 100, "offset": 100}).json()
+    assert second["total"] == 105
+    assert len(second["jobs"]) == 5
+    all_page = api.get("/api/jobs", params={"limit": 500}).json()
+    assert all_page["total"] == 105
+    assert len(all_page["jobs"]) == 105
+    api.post("/api/jobs/resume")
+
+
 def test_jobs_cancel_and_clear(env):
     api, _app, _fake, _settings = env
     response = api.post("/api/downloads", json={"work_ids": [1001]})

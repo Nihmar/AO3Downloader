@@ -42,6 +42,11 @@ final class RuntimeSettings {
     this.ffnRetries = 2,
     this.ffnConcurrency = 2,
     this.ffnJobWorkers = 2,
+    this.wattpadMinInterval = 5,
+    this.wattpadTimeout = 40,
+    this.wattpadRetries = 2,
+    this.wattpadConcurrency = 2,
+    this.wattpadJobWorkers = 2,
   });
 
   factory RuntimeSettings.fromJson(Map<String, dynamic> json) {
@@ -73,6 +78,11 @@ final class RuntimeSettings {
       ffnRetries: intValue('ffn_retries', 2),
       ffnConcurrency: intValue('ffn_concurrency', 2),
       ffnJobWorkers: intValue('ffn_job_workers', 2),
+      wattpadMinInterval: doubleValue('wattpad_min_interval', 5),
+      wattpadTimeout: doubleValue('wattpad_timeout', 40),
+      wattpadRetries: intValue('wattpad_retries', 2),
+      wattpadConcurrency: intValue('wattpad_concurrency', 2),
+      wattpadJobWorkers: intValue('wattpad_job_workers', 2),
     );
   }
 
@@ -90,6 +100,11 @@ final class RuntimeSettings {
   final int ffnRetries;
   final int ffnConcurrency;
   final int ffnJobWorkers;
+  final double wattpadMinInterval;
+  final double wattpadTimeout;
+  final int wattpadRetries;
+  final int wattpadConcurrency;
+  final int wattpadJobWorkers;
 }
 
 final class SettingsRepository {

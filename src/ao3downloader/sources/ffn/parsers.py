@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime
+from html import unescape
 from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup, Tag
@@ -20,6 +21,7 @@ from .filters import (
 __all__ = [
     "category_id_from_html",
     "extract_storytext_html",
+    "parse_category_catalog",
     "parse_chapter_page",
     "parse_search_page",
     "parse_story_page",
@@ -28,6 +30,62 @@ __all__ = [
 
 def collapse(text: str | None) -> str:
     return re.sub(r"\s+", " ", (text or "")).strip()
+
+
+_FFN_MAIN_CATEGORIES = {
+    "201": "Anime/Manga",
+    "202": "Books",
+    "203": "Cartoons",
+    "204": "Comics",
+    "205": "Movies",
+    "207": "Plays/Musicals",
+    "208": "TV Shows",
+    "209": "Games",
+    "211": "Misc",
+}
+_OPTION_RE = re.compile(r"<option\b([^>]*)>([^<]*)", re.I)
+_OPTION_VALUE_RE = re.compile(r"\bvalue\s*=\s*['\"]?(\d+)", re.I)
+_MAIN_SELECT_RE = re.compile(
+    r"<select\b[^>]*\bid\s*=\s*['\"]?pcategoryid['\"]?[^>]*>(.*?)</select>",
+    re.I | re.S,
+)
+_CATEGORY_SELECT_RE = re.compile(
+    r"<div\b[^>]*\bid\s*=\s*['\"]?cat_(\d+)['\"]?[^>]*>(.*?)</select>",
+    re.I | re.S,
+)
+
+
+def _catalog_options(fragment: str) -> list[tuple[str, str]]:
+    options: list[tuple[str, str]] = []
+    for attrs, label in _OPTION_RE.findall(fragment or ""):
+        value_match = _OPTION_VALUE_RE.search(attrs)
+        if not value_match:
+            continue
+        value = value_match.group(1)
+        name = collapse(unescape(label))
+        if value == "0" or not name or name.startswith("--"):
+            continue
+        options.append((value, name))
+    return options
+
+
+def parse_category_catalog(html: str) -> list[dict]:
+    """Parse FanFiction.Net's category picker into ``{id, name, section}`` entries."""
+    main_names = dict(_FFN_MAIN_CATEGORIES)
+    main_match = _MAIN_SELECT_RE.search(html or "")
+    if main_match:
+        for value, name in _catalog_options(main_match.group(1)):
+            main_names[value] = name
+    categories: list[dict] = []
+    seen: set[str] = set()
+    for section_id, block in _CATEGORY_SELECT_RE.findall(html or ""):
+        section = main_names.get(section_id, "")
+        for value, name in _catalog_options(block):
+            if value in seen:
+                continue
+            seen.add(value)
+            categories.append({"id": value, "name": name, "section": section})
+    return categories
 
 
 def text_of(node: Tag | None) -> str:

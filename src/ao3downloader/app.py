@@ -31,6 +31,7 @@ from .jobs import (
     DownloadManager,
     cancel_job,
     clear_finished_jobs,
+    count_jobs,
     get_job,
     list_jobs,
 )
@@ -41,6 +42,8 @@ from .library.reader_images import collect_image_sources, fetch_reader_image
 from .sources import SourceNotAvailableError, SourceRegistry, normalize_source_id
 from .sources.ffn.book import parse_ffn_html
 from .sources.ffn.filters import parse_url as parse_ffn_url
+from .sources.wattpad.book import parse_wattpad_html
+from .sources.wattpad.filters import parse_url as parse_wattpad_url
 
 logger = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).parent / "static"
@@ -147,6 +150,11 @@ class RuntimeSettingsRequest(BaseModel):
     ffn_retries: int | None = None
     ffn_concurrency: int | None = None
     ffn_job_workers: int | None = None
+    wattpad_min_interval: float | None = None
+    wattpad_timeout: float | None = None
+    wattpad_retries: int | None = None
+    wattpad_concurrency: int | None = None
+    wattpad_job_workers: int | None = None
 
 
 def _public_work(work: dict) -> dict:
@@ -288,6 +296,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "ffn_retries": settings.ffn_retries,
                 "ffn_concurrency": settings.ffn_concurrency,
                 "ffn_job_workers": settings.ffn_job_workers,
+                "wattpad_enabled": settings.wattpad_enabled,
+                "wattpad_min_interval": settings.wattpad_min_interval,
+                "wattpad_timeout": settings.wattpad_timeout,
+                "wattpad_retries": settings.wattpad_retries,
+                "wattpad_concurrency": settings.wattpad_concurrency,
+                "wattpad_job_workers": settings.wattpad_job_workers,
                 "sources": registry.metadata(),
             }
         )
@@ -301,6 +315,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             registry.ffn.base_headers["User-Agent"] = settings.user_agent
             registry.ffn.limiter.set_interval(settings.ffn_min_interval)
             manager.set_source_job_workers("ffn", settings.ffn_job_workers)
+        if registry.wattpad is not None:
+            registry.wattpad.base_headers["User-Agent"] = settings.user_agent
+            registry.wattpad.limiter.set_interval(settings.wattpad_min_interval)
+            manager.set_source_job_workers("wattpad", settings.wattpad_job_workers)
 
     def _persist_runtime_settings() -> None:
         with db.connect(settings.db_path) as conn:
@@ -325,6 +343,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "ao3_base_url": settings.ao3_base_url,
                 "ffn_enabled": settings.ffn_enabled,
                 "ffn_base_url": settings.ffn_base_url,
+                "wattpad_enabled": settings.wattpad_enabled,
+                "wattpad_base_url": settings.wattpad_base_url,
             },
         }
 
@@ -369,9 +389,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def _auth_client_or_400(source: str):
         source = normalize_source_id(source)
         if source != "ao3":
+            source_name = registry.entry(source).get("name") or source
             raise HTTPException(
                 status_code=400,
-                detail="FanFiction.Net account login/session support is not available.",
+                detail=f"{source_name} account login/session support is not available.",
             )
         return source, registry.get("ao3")
 
@@ -490,8 +511,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         )
 
+    def _looks_like_wattpad_url(raw: str) -> bool:
+        text = (raw or "").strip()
+        if not text:
+            return False
+        lowered = text.lower()
+        if "wattpad.com" in lowered:
+            return True
+        return bool(re.match(r"^/(?:story/\d+|search)(?:[/?#]|$)", text))
+
     @app.post("/api/search/parse-url")
     def search_parse_url(payload: UrlRequest):
+        if _looks_like_wattpad_url(payload.url):
+            return parse_wattpad_url(payload.url)
         if _looks_like_ffn_url(payload.url):
             return parse_ffn_url(payload.url)
         return parse_search_url(payload.url)
@@ -527,6 +559,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if source == "ffn":
             result["ffn_url"] = data.get("ffn_url")
             result["chapter_count"] = data.get("chapter_count", len(data.get("chapters") or []))
+        elif source == "wattpad":
+            result["wattpad_url"] = data.get("wattpad_url") or (data.get("work") or {}).get("url")
+            result["chapter_count"] = data.get("chapter_count", len(data.get("chapters") or []))
+            result["cover"] = data.get("cover") or (data.get("work") or {}).get("cover")
         else:
             result["ao3_url"] = data.get("ao3_url")
         return result
@@ -637,11 +673,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/jobs")
-    def jobs_list(limit: int = Query(default=20, ge=1, le=100)):
+    def jobs_list(
+        limit: int = Query(default=20, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ):
         # Job summaries only; fetch /api/jobs/{id} for the per-work item list.
         return {
-            "jobs": list_jobs(settings.db_path, limit=limit, include_items=False),
+            "jobs": list_jobs(
+                settings.db_path,
+                limit=limit,
+                include_items=False,
+                offset=offset,
+            ),
             "paused": manager.queue_paused,
+            "total": count_jobs(settings.db_path),
+            "limit": limit,
+            "offset": offset,
         }
 
     @app.delete("/api/jobs")
@@ -784,6 +831,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 fallback_authors=work.get("authors") or [],
                 fallback_language=work.get("language_code") or work.get("language"),
                 fallback_source=work.get("url") or f"https://www.fanfiction.net/s/{work_id}/1/",
+                work_id=work_id,
+                reader_links=True,
+            )
+        elif source == "wattpad":
+            book = parse_wattpad_html(
+                html_text,
+                fallback_title=work.get("title") or "",
+                fallback_authors=work.get("authors") or [],
+                fallback_language=work.get("language_code") or work.get("language"),
+                fallback_source=work.get("url") or f"https://www.wattpad.com/story/{work_id}",
                 work_id=work_id,
                 reader_links=True,
             )

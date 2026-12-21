@@ -16,6 +16,8 @@ final class TokenInputField extends ConsumerStatefulWidget {
     required this.onChanged,
     this.hint,
     this.suggest,
+    this.source = 'ao3',
+    this.maxValues,
     super.key,
   });
 
@@ -25,6 +27,8 @@ final class TokenInputField extends ConsumerStatefulWidget {
   final ValueChanged<List<String>> onChanged;
   final String? hint;
   final Future<List<String>> Function(String kind, String query)? suggest;
+  final String source;
+  final int? maxValues;
 
   @override
   ConsumerState<TokenInputField> createState() => _TokenInputFieldState();
@@ -67,7 +71,9 @@ final class _TokenInputFieldState extends ConsumerState<TokenInputField> {
       final suggest = widget.suggest;
       final results = suggest != null
           ? await suggest(widget.kind, term)
-          : await ref.read(searchRepositoryProvider).autocomplete(widget.kind, term);
+          : await ref
+                .read(searchRepositoryProvider)
+                .autocomplete(widget.kind, term, source: widget.source);
       if (!mounted || requestId != _requestId) return;
       setState(() {
         _suggestions = results;
@@ -90,7 +96,10 @@ final class _TokenInputFieldState extends ConsumerState<TokenInputField> {
   void _add(String raw) {
     final value = raw.trim();
     if (value.isEmpty) return;
-    if (!_contains(value)) {
+    final maxValues = widget.maxValues;
+    if (maxValues != null && maxValues > 0 && widget.values.length >= maxValues) {
+      widget.onChanged([value]);
+    } else if (!_contains(value)) {
       widget.onChanged([...widget.values, value]);
     }
     _controller.clear();

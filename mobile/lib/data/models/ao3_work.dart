@@ -100,6 +100,7 @@ final class Ao3Work {
   final Map<String, dynamic> sourceMeta;
 
   bool get isFfn => source == 'ffn';
+  bool get isWattpad => source == 'wattpad';
 
   List<String> get genres {
     final raw = sourceMeta['genres'];
@@ -110,6 +111,7 @@ final class Ao3Work {
   String get sourceHref {
     if (url.isNotEmpty) return url;
     if (source == 'ffn') return 'https://www.fanfiction.net/s/$id/1/';
+    if (source == 'wattpad') return 'https://www.wattpad.com/story/$id';
     return 'https://archiveofourown.org/works/$id';
   }
 
@@ -236,7 +238,9 @@ final class Preset {
         ? rawFilters.map((key, value) => MapEntry('$key', value))
         : <String, dynamic>{};
     final source = _normSource(json['source'] ?? filterMap['source']);
-    if (source == 'ffn' && filterMap['source'] == null) filterMap['source'] = 'ffn';
+    if ((source == 'ffn' || source == 'wattpad') && filterMap['source'] == null) {
+      filterMap['source'] = source;
+    }
     return Preset(
       id: _asInt(json['id']) ?? 0,
       name: '${json['name'] ?? ''}',

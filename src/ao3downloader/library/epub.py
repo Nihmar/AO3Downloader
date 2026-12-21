@@ -802,7 +802,11 @@ def convert_work_to_epub(
     epub_file = next((f for f in files if f["format"] == "epub"), None)
     if epub_file is not None:
         if epub_file.get("origin") != "converted":
-            source_name = "AO3" if source == "ao3" else "FanFiction.Net"
+            source_name = {
+                "ao3": "AO3",
+                "ffn": "FanFiction.Net",
+                "wattpad": "Wattpad",
+            }.get(source, source)
             raise EpubConversionError(
                 f"This work already has an EPUB file from {source_name}; not overwriting it.",
                 409,
@@ -832,6 +836,18 @@ def convert_work_to_epub(
             fallback_authors=work.get("authors") or [],
             fallback_language=work.get("language_code") or work.get("language"),
             fallback_source=work.get("url") or f"https://www.fanfiction.net/s/{work_id}/1/",
+            work_id=work_id,
+            reader_links=False,
+        )
+    elif source == "wattpad":
+        from ..sources.wattpad.book import parse_wattpad_html
+
+        book = parse_wattpad_html(
+            html_text,
+            fallback_title=work.get("title") or "",
+            fallback_authors=work.get("authors") or [],
+            fallback_language=work.get("language_code") or work.get("language"),
+            fallback_source=work.get("url") or f"https://www.wattpad.com/story/{work_id}",
             work_id=work_id,
             reader_links=False,
         )

@@ -56,7 +56,9 @@ class LibraryFileExporter {
     final format = file.format.trim().toLowerCase();
     final rawBase = p.posix.basenameWithoutExtension(file.relativePath).trim();
     final base = rawBase.isEmpty ? work.title : rawBase;
-    final prefix = work.isFfn ? 'FFN - ' : '';
+    final prefix = work.isFfn
+        ? 'FFN - '
+        : work.isWattpad ? 'Wattpad - ' : '';
     var cleaned = '$prefix$base (${work.id})'
         .replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1f]'), ' ')
         .replaceAll(RegExp(r'\s+'), ' ')

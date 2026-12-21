@@ -251,8 +251,13 @@ final class ServerMeta {
   }
 
   bool get ffnEnabled => sourceById('ffn')?.enabled == true;
+  bool get wattpadEnabled => sourceById('wattpad')?.enabled == true;
 
-  String sourceName(String id) => sourceById(id)?.name ?? (id == 'ffn' ? 'FanFiction.Net' : 'Archive of Our Own');
+  String sourceName(String id) =>
+      sourceById(id)?.name ??
+      (id == 'ffn'
+          ? 'FanFiction.Net'
+          : id == 'wattpad' ? 'Wattpad' : 'Archive of Our Own');
 
   ServerMeta asCached() => ServerMeta(
     raw: raw,

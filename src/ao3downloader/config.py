@@ -52,6 +52,11 @@ RUNTIME_NUMERIC_BOUNDS: dict[str, tuple[type, float, float, str]] = {
     "ffn_retries": (int, 0, 10, "FanFiction.Net retries"),
     "ffn_concurrency": (int, 1, 32, "Parallel FanFiction.Net works per job"),
     "ffn_job_workers": (int, 1, 32, "Parallel FanFiction.Net background jobs"),
+    "wattpad_min_interval": (float, 1.0, 300.0, "Wattpad request spacing (seconds)"),
+    "wattpad_timeout": (float, 1.0, 600.0, "Wattpad request timeout (seconds)"),
+    "wattpad_retries": (int, 0, 10, "Wattpad retries"),
+    "wattpad_concurrency": (int, 1, 32, "Parallel Wattpad works per job"),
+    "wattpad_job_workers": (int, 1, 32, "Parallel Wattpad background jobs"),
 }
 RUNTIME_FIELDS: list[str] = [*RUNTIME_NUMERIC_BOUNDS, "user_agent"]
 
@@ -66,6 +71,11 @@ _RUNTIME_ALIASES = {
     "source:ffn:retries": "ffn_retries",
     "source:ffn:concurrency": "ffn_concurrency",
     "source:ffn:job_workers": "ffn_job_workers",
+    "source:wattpad:min_interval": "wattpad_min_interval",
+    "source:wattpad:timeout": "wattpad_timeout",
+    "source:wattpad:retries": "wattpad_retries",
+    "source:wattpad:concurrency": "wattpad_concurrency",
+    "source:wattpad:job_workers": "wattpad_job_workers",
 }
 
 
@@ -146,6 +156,13 @@ class Settings:
     ffn_retries: int = 2
     ffn_concurrency: int = 2
     ffn_job_workers: int = 2
+    wattpad_enabled: bool = True
+    wattpad_base_url: str = "https://www.wattpad.com"
+    wattpad_min_interval: float = 5.0
+    wattpad_timeout: float = 40.0
+    wattpad_retries: int = 2
+    wattpad_concurrency: int = 2
+    wattpad_job_workers: int = 2
 
     @property
     def db_path(self) -> Path:
@@ -181,6 +198,13 @@ class Settings:
             ffn_retries=_env_int("FFN_RETRIES", 2),
             ffn_concurrency=max(1, _env_int("FFN_CONCURRENCY", 2)),
             ffn_job_workers=max(1, _env_int("FFN_JOB_WORKERS", 2)),
+            wattpad_enabled=_env_bool("WATTPAD_ENABLED", True),
+            wattpad_base_url=_env("WATTPAD_BASE_URL", "https://www.wattpad.com").rstrip("/"),
+            wattpad_min_interval=max(1.0, _env_float("WATTPAD_MIN_INTERVAL", 5.0)),
+            wattpad_timeout=_env_float("WATTPAD_TIMEOUT", 40.0),
+            wattpad_retries=_env_int("WATTPAD_RETRIES", 2),
+            wattpad_concurrency=max(1, _env_int("WATTPAD_CONCURRENCY", 2)),
+            wattpad_job_workers=max(1, _env_int("WATTPAD_JOB_WORKERS", 2)),
         )
 
     def ensure_dirs(self) -> None:

@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
@@ -33,7 +35,13 @@ from .filters import (
     normalize_filters,
     parse_url,
 )
-from .parsers import parse_chapter_page, parse_search_page, parse_story_page
+from .parsers import (
+    collapse,
+    parse_category_catalog,
+    parse_chapter_page,
+    parse_search_page,
+    parse_story_page,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +61,7 @@ class FFNClient:
     capabilities = SourceCapabilities(
         search=True,
         bulk=True,
-        autocomplete=False,
+        autocomplete=True,
         auth=False,
         formats=tuple(FFN_FORMATS),
         chapter_progress=True,
@@ -78,6 +86,7 @@ class FFNClient:
         self._cache_lock = threading.Lock()
         self._search_cache: dict[str, tuple[float, dict]] = {}
         self._category_cache: dict[str, tuple[float, str]] = {}
+        self._categories_cache: tuple[float, list[dict], dict[str, int]] | None = None
 
     def close(self) -> None:
         for http in (self.http, self.autocomplete_http):
@@ -231,6 +240,79 @@ class FFNClient:
             self._category_cache[category_path] = (time.time(), category_id)
         return category_id
 
+    @staticmethod
+    def _fold(value: object) -> str:
+        text = re.sub(r"[-_]+", " ", str(value or ""))
+        return collapse(text).casefold()
+
+    @staticmethod
+    def _fandom_label(item: dict, counts: dict[str, int]) -> str:
+        name = str(item.get("name") or "").strip()
+        section = str(item.get("section") or "").strip()
+        if section and counts.get(name.casefold(), 1) > 1:
+            return f"{name} ({section})"
+        return name
+
+    @classmethod
+    def _find_fandom(
+        cls, catalog: list[dict], counts: dict[str, int], value: object
+    ) -> dict | None:
+        needle = cls._fold(value)
+        if not needle:
+            return None
+        raw = str(value or "").strip()
+        for item in catalog:
+            if str(item.get("id") or "") == raw:
+                return item
+            if cls._fold(item.get("name")) == needle:
+                return item
+        for item in catalog:
+            if cls._fold(cls._fandom_label(item, counts)) == needle:
+                return item
+        match = re.match(r"^(.*?)\s*\(([^()]+)\)\s*$", str(value or "").strip())
+        if match:
+            base = cls._fold(match.group(1))
+            section = cls._fold(match.group(2))
+            for item in catalog:
+                if (
+                    cls._fold(item.get("name")) == base
+                    and cls._fold(item.get("section")) == section
+                ):
+                    return item
+        return None
+
+    def _category_catalog(self, *, priority: str = "high") -> tuple[list[dict], dict[str, int]]:
+        now = time.time()
+        with self._cache_lock:
+            cached = self._categories_cache
+            if cached and now - cached[0] < 6 * 3600:
+                return cached[1], cached[2]
+        url = urljoin(self.base_url + "/", "search/?popup=1")
+        response = self._get_html(url, priority=priority)
+        try:
+            html = response.text
+        finally:
+            response.close()
+        catalog = parse_category_catalog(html)
+        if not catalog:
+            raise FFNError("Could not load the FanFiction.Net fandom/category list.")
+        counts = Counter(item["name"].casefold() for item in catalog)
+        with self._cache_lock:
+            self._categories_cache = (time.time(), catalog, dict(counts))
+        return catalog, dict(counts)
+
+    def _resolve_fandom_names(self, f: dict, *, priority: str = "high") -> None:
+        if f.get("category_id") or not f.get("fandom_names"):
+            return
+        catalog, counts = self._category_catalog(priority=priority)
+        for value in f["fandom_names"]:
+            item = self._find_fandom(catalog, counts, value)
+            if item is not None:
+                f["category_id"] = str(item["id"])
+                return
+        requested = ", ".join(str(value) for value in f["fandom_names"])
+        raise ValueError(f"Unknown FanFiction.Net fandom: {requested}.")
+
     def search(self, filters: dict | None, *, priority: str = "high") -> dict:
         f = normalize_filters(filters)
         cache_key = json.dumps(f, sort_keys=True, ensure_ascii=False)
@@ -243,8 +325,9 @@ class FFNClient:
         category_path = f.get("category_path") or ""
         if category_path and not f.get("category_id"):
             f["category_id"] = self._resolve_category_id(category_path, priority=priority)
+        self._resolve_fandom_names(f, priority=priority)
 
-        if f["query"]:
+        if f["query"] or (f.get("category_id") and not category_path):
             url = build_search_url(f, base_url=self.base_url)
             response = self._get_html(url, priority=priority)
             try:
@@ -268,8 +351,8 @@ class FFNClient:
             per_page = 25
         else:
             raise ValueError(
-                "FanFiction.Net searches require keywords or a category URL (e.g. "
-                "/book/Harry-Potter/)."
+                "FanFiction.Net searches require keywords, a fandom, or a category URL "
+                "(e.g. /book/Harry-Potter/)."
             )
         for work in works:
             work["source"] = "ffn"
@@ -293,8 +376,38 @@ class FFNClient:
         return result
 
     def autocomplete(self, kind: str, term: str) -> list[str]:
-        # FFN has no stable public tag autocomplete endpoint.
-        return []
+        normalized_kind = str(kind or "").strip().lower()
+        if normalized_kind not in {"fandom", "fandom_names", "category", "categories"}:
+            return []
+        needle = self._fold(term)
+        if not needle:
+            return []
+        catalog, counts = self._category_catalog(priority="high")
+        starts: list[str] = []
+        contains: list[str] = []
+        for item in catalog:
+            label = self._fandom_label(item, counts)
+            folded_label = self._fold(label)
+            folded_name = self._fold(item.get("name"))
+            if needle not in folded_label and needle not in folded_name:
+                continue
+            target = (
+                starts
+                if (folded_label.startswith(needle) or folded_name.startswith(needle))
+                else contains
+            )
+            target.append(label)
+        results: list[str] = []
+        seen: set[str] = set()
+        for label in [*starts, *contains]:
+            key = label.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            results.append(label)
+            if len(results) >= 20:
+                break
+        return results
 
     # ----------------------------------------------------------------- works
     def fetch_work(self, work_id: int, *, priority: str = "high") -> dict:

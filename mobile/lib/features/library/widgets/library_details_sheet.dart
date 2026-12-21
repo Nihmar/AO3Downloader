@@ -385,7 +385,7 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '${work.source == 'ffn' ? 'FanFiction.Net' : 'AO3'} · '
+                      '${work.source == 'ffn' ? 'FanFiction.Net' : work.source == 'wattpad' ? 'Wattpad' : 'AO3'} · '
                       '${work.authors.isEmpty ? 'Anonymous' : work.authors.join(', ')}',
                       style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                     ),
@@ -486,6 +486,10 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
                     _Stat(label: 'Favorites', value: '${work.sourceMeta['favorites'] ?? '—'}'),
                     _Stat(label: 'Follows', value: '${work.sourceMeta['follows'] ?? '—'}'),
                     _Stat(label: 'Reviews', value: '${work.sourceMeta['reviews'] ?? '—'}'),
+                  ] else if (work.isWattpad) ...[
+                    _Stat(label: 'Reads', value: '${work.sourceMeta['reads'] ?? work.hits ?? '—'}'),
+                    _Stat(label: 'Votes', value: '${work.sourceMeta['votes'] ?? work.kudos ?? '—'}'),
+                    _Stat(label: 'Comments', value: '${work.sourceMeta['comments'] ?? work.comments ?? '—'}'),
                   ] else ...[
                     _Stat(label: 'Kudos', value: work.kudos?.toString() ?? '—'),
                     _Stat(label: 'Hits', value: work.hits?.toString() ?? '—'),
@@ -519,7 +523,11 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
               TextButton.icon(
                 onPressed: _openAo3,
                 icon: const Icon(Icons.open_in_new, size: 17),
-                label: Text(work.isFfn ? 'FanFiction.Net' : 'AO3'),
+                label: Text(
+                  work.isFfn
+                      ? 'FanFiction.Net'
+                      : work.isWattpad ? 'Wattpad' : 'AO3',
+                ),
               ),
               OutlinedButton.icon(
                 onPressed: busy || widget.offline ? null : _addFormat,
@@ -596,7 +604,7 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
                     Navigator.of(context).pop();
                     router.push(
                       '/read/${_work.id}?format=${file.format}'
-                      '${_work.isFfn ? '&source=ffn' : ''}',
+                      '${_work.isFfn ? '&source=ffn' : _work.isWattpad ? '&source=wattpad' : ''}',
                     );
                   },
                   icon: const Icon(Icons.menu_book, size: 17),
@@ -717,7 +725,7 @@ final class _MoreFormatsSheetState extends ConsumerState<_MoreFormatsSheet> {
       final sourceMeta = widget.meta.sourceById(source);
       final base = sourceMeta != null && sourceMeta.formats.isNotEmpty
           ? sourceMeta.formats
-          : (source == 'ffn'
+          : (source == 'ffn' || source == 'wattpad'
               ? const ['html']
               : (widget.meta.formats.isNotEmpty
                   ? widget.meta.formats
@@ -734,9 +742,11 @@ final class _MoreFormatsSheetState extends ConsumerState<_MoreFormatsSheet> {
           if (formats.contains('html'))
             'html': source == 'ffn'
                 ? 'Assembled chapter-by-chapter HTML from FanFiction.Net'
-                : (available.contains('html')
-                    ? 'Official AO3 HTML download'
-                    : 'HTML saved from the full work page (official HTML not listed)'),
+                : source == 'wattpad'
+                    ? 'Assembled chapter-by-chapter HTML from Wattpad (includes cover and inline images)'
+                    : (available.contains('html')
+                        ? 'Official AO3 HTML download'
+                        : 'HTML saved from the full work page (official HTML not listed)'),
         };
       });
     } on ApiException catch (error) {

@@ -115,7 +115,7 @@ final class JobsMonitorNotifier extends Notifier<JobsMonitorState>
       state = state.copyWith(refreshing: true);
     }
     try {
-      final data = await ref.read(jobsRepositoryProvider).listJobs(limit: 100);
+      final data = await ref.read(jobsRepositoryProvider).listAllJobs();
       final serverUrl = ref.read(serverUrlProvider) ?? '';
       final notifications = ref.read(notificationServiceProvider);
       var transitions = const <QueueJob>[];

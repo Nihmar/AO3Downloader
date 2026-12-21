@@ -1147,10 +1147,27 @@ final class _FfnFilterSheetState extends ConsumerState<FfnFilterSheet> {
               _card('Search', [
                 _field('query', 'Keywords', hint: 'Title, summary, or keywords…'),
                 _dropdown('match', 'Match', matches, emptyLabel: ''),
+                TokenInputField(
+                  key: ValueKey('fandom_names-$_version'),
+                  label: 'Fandom',
+                  kind: 'fandom',
+                  source: 'ffn',
+                  values: _list('fandom_names'),
+                  maxValues: 1,
+                  hint: 'Search FanFiction.Net fandom…',
+                  onChanged: (values) {
+                    setState(() {
+                      _draft['fandom_names'] = values;
+                      _draft['category_id'] = '';
+                      _draft['category_path'] = '';
+                      _version += 1;
+                    });
+                  },
+                ),
                 _field('category_id', 'Category ID (optional)', hint: 'e.g. 224', keyboardType: TextInputType.number),
                 _field('category_path', 'Category URL path (optional)', hint: '/book/Harry-Potter/'),
                 const Text(
-                  'FanFiction.Net needs keywords or a category URL path (you can also paste a category URL in the search bar).',
+                  'FanFiction.Net needs keywords, a fandom, or a category URL path (you can also paste a category URL in the search bar).',
                   style: TextStyle(fontSize: 12),
                 ),
               ]),
@@ -1210,6 +1227,314 @@ final class _FfnFilterSheetState extends ConsumerState<FfnFilterSheet> {
                       .toList(),
                 ),
               ]),
+            ],
+          ),
+        ),
+        Container(
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+          decoration: BoxDecoration(
+            color: scheme.surface,
+            border: Border(top: BorderSide(color: scheme.outlineVariant)),
+          ),
+          child: Row(
+            children: [
+              TextButton(onPressed: _reset, child: const Text('Reset')),
+              const Spacer(),
+              FilledButton(onPressed: _apply, child: const Text('Apply filters')),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+Future<void> showWattpadFilterSheet(
+  BuildContext context, {
+  required ServerMeta meta,
+  required SearchFilters initial,
+  required ValueChanged<SearchFilters> onApply,
+}) {
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (context) => FractionallySizedBox(
+      heightFactor: 0.72,
+      child: WattpadFilterSheet(meta: meta, initial: initial, onApply: onApply),
+    ),
+  );
+}
+
+final class WattpadFilterSheet extends ConsumerStatefulWidget {
+  const WattpadFilterSheet({
+    required this.meta,
+    required this.initial,
+    required this.onApply,
+    super.key,
+  });
+
+  final ServerMeta meta;
+  final SearchFilters initial;
+  final ValueChanged<SearchFilters> onApply;
+
+  @override
+  ConsumerState<WattpadFilterSheet> createState() => _WattpadFilterSheetState();
+}
+
+final class _WattpadFilterSheetState extends ConsumerState<WattpadFilterSheet> {
+  late Map<String, dynamic> _draft;
+  late int _version;
+  int? _selectedPresetId;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _draft = widget.initial.isWattpad ? widget.initial.toWattpadJson() : SearchFilters.wattpadEmpty().toWattpadJson();
+    _draft['page'] = 1;
+    _version = 0;
+  }
+
+  String _value(String key) => '${_draft[key] ?? ''}';
+
+  void _set(String key, Object value) => setState(() => _draft[key] = value);
+
+  SearchFilters _current() {
+    return SearchFilters.fromJson({..._draft, 'source': 'wattpad', 'page': 1});
+  }
+
+  void _apply() {
+    Navigator.of(context).pop();
+    widget.onApply(_current());
+  }
+
+  void _reset() {
+    Navigator.of(context).pop();
+    widget.onApply(SearchFilters.wattpadEmpty());
+  }
+
+  List<Map<String, dynamic>> _categories() {
+    final raw = widget.meta.sourceById('wattpad')?.filterOptions['categories'];
+    if (raw is! List) return const [];
+    return [
+      for (final item in raw)
+        if (item is Map) item.map((key, value) => MapEntry('$key', value)),
+    ];
+  }
+
+  Future<void> _loadPreset(int presetId) async {
+    final presets = ref.read(presetsProvider).value ?? const <Preset>[];
+    final preset = presets.where((item) => item.id == presetId).firstOrNull;
+    if (preset == null) return;
+    setState(() {
+      _draft = preset.filters.isWattpad
+          ? preset.filters.toWattpadJson()
+          : SearchFilters.wattpadEmpty().toWattpadJson();
+      _draft['page'] = 1;
+      _selectedPresetId = preset.id;
+      _version += 1;
+    });
+  }
+
+  Future<void> _savePreset() async {
+    final controller = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Save Wattpad filter preset'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          maxLength: 80,
+          decoration: const InputDecoration(labelText: 'Preset name'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.of(context).pop(controller.text), child: const Text('Save preset')),
+        ],
+      ),
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) => controller.dispose());
+    final trimmed = (name ?? '').trim();
+    if (trimmed.isEmpty || !mounted) return;
+    try {
+      final preset = await ref
+          .read(presetsProvider.notifier)
+          .create(trimmed, _current(), source: 'wattpad');
+      if (!mounted) return;
+      setState(() => _selectedPresetId = preset.id);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Preset "${preset.name}" saved.')),
+      );
+    } on ApiException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } on Object catch (error) {
+      if (mounted) setState(() => _error = 'Could not save preset: $error');
+    }
+  }
+
+  Future<void> _deletePreset() async {
+    final id = _selectedPresetId;
+    if (id == null) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete preset?'),
+        content: const Text('Delete the selected saved filter preset? This does not affect your library or downloads.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.of(context).pop(true), child: const Text('Delete')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await ref.read(presetsProvider.notifier).delete(id);
+      if (!mounted) return;
+      setState(() => _selectedPresetId = null);
+    } on Object catch (error) {
+      if (mounted) setState(() => _error = 'Could not delete preset: $error');
+    }
+  }
+
+  Widget _presetsSection() {
+    final presetsAsync = ref.watch(presetsProvider);
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: switch (presetsAsync) {
+          AsyncLoading() => const Text('Loading presets…'),
+          AsyncError(:final error) => Text('Could not load presets: $error'),
+          AsyncData(:final value) => () {
+            final presets = value.where((preset) => preset.source == 'wattpad').toList();
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                DropdownButtonFormField<int?>(
+                  key: ValueKey(_selectedPresetId),
+                  initialValue: presets.any((p) => p.id == _selectedPresetId) ? _selectedPresetId : null,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Wattpad preset', isDense: true),
+                  items: [
+                    const DropdownMenuItem<int?>(value: null, child: Text('No preset')),
+                    for (final preset in presets)
+                      DropdownMenuItem<int?>(value: preset.id, child: Text(preset.name)),
+                  ],
+                  onChanged: (id) {
+                    if (id == null) {
+                      setState(() => _selectedPresetId = null);
+                    } else {
+                      _loadPreset(id);
+                    }
+                  },
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: _savePreset,
+                      icon: const Icon(Icons.bookmark_add_outlined, size: 18),
+                      label: const Text('Save current'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _selectedPresetId == null ? null : _deletePreset,
+                      icon: const Icon(Icons.delete_outline, size: 18),
+                      label: const Text('Delete selected'),
+                    ),
+                  ],
+                ),
+              ],
+            );
+          }(),
+        },
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final categories = _categories();
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 8, 6),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Wattpad filters',
+                  style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+                ),
+              ),
+              IconButton(onPressed: () => Navigator.of(context).pop(), icon: const Icon(Icons.close)),
+            ],
+          ),
+        ),
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Text(_error!, style: TextStyle(color: scheme.error)),
+          ),
+        Expanded(
+          child: ListView(
+            key: ValueKey(_version),
+            padding: const EdgeInsets.fromLTRB(14, 4, 14, 16),
+            children: [
+              _presetsSection(),
+              Card(
+                margin: const EdgeInsets.only(bottom: 12),
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text('Search', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        key: ValueKey('query-$_version'),
+                        initialValue: _value('query'),
+                        decoration: const InputDecoration(
+                          labelText: 'Keywords',
+                          hintText: 'Title, description, or tags…',
+                          isDense: true,
+                        ),
+                        onChanged: (value) => _draft['query'] = value.trim(),
+                      ),
+                      const SizedBox(height: 12),
+                      DropdownButtonFormField<String>(
+                        key: ValueKey('category_id-$_version-${_value('category_id')}'),
+                        initialValue: categories.any((c) => '${c['id']}' == _value('category_id'))
+                            ? _value('category_id')
+                            : '',
+                        isExpanded: true,
+                        decoration: const InputDecoration(labelText: 'Category', isDense: true),
+                        items: [
+                          const DropdownMenuItem(value: '', child: Text('All categories')),
+                          for (final category in categories)
+                            DropdownMenuItem(
+                              value: '${category['id']}',
+                              child: Text('${category['name'] ?? ''}'),
+                            ),
+                        ],
+                        onChanged: (value) {
+                          if (value != null) _set('category_id', value);
+                        },
+                      ),
+                      const SizedBox(height: 10),
+                      const Text(
+                        'Wattpad searches need keywords or a category. Downloaded stories include the cover and inline images for the reader and EPUB export.',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ],
           ),
         ),

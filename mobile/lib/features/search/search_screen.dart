@@ -64,7 +64,15 @@ final class _SearchScreenState extends ConsumerState<SearchScreen>
     );
   }
 
-  String _sourceLabel(String source) => source == 'ffn' ? 'FanFiction.Net' : 'AO3';
+  String _sourceLabel(String source) => source == 'ffn'
+      ? 'FanFiction.Net'
+      : source == 'wattpad' ? 'Wattpad' : 'AO3';
+
+  SearchFilters _emptyFilters(String source) {
+    if (source == 'ffn') return SearchFilters.ffnEmpty();
+    if (source == 'wattpad') return SearchFilters.wattpadEmpty();
+    return SearchFilters.empty();
+  }
 
   void _persistSource(String source) {
     try {
@@ -80,7 +88,7 @@ final class _SearchScreenState extends ConsumerState<SearchScreen>
     _cancelToken?.cancel();
     setState(() {
       _source = source;
-      _filters = source == 'ffn' ? SearchFilters.ffnEmpty() : SearchFilters.empty();
+      _filters = _emptyFilters(source);
       _response = null;
       _error = null;
       _loading = false;
@@ -168,6 +176,15 @@ final class _SearchScreenState extends ConsumerState<SearchScreen>
       );
       return;
     }
+    if (_source == 'wattpad') {
+      await showWattpadFilterSheet(
+        context,
+        meta: meta,
+        initial: _filters.withSource('wattpad'),
+        onApply: _applyFilters,
+      );
+      return;
+    }
     await showFilterSheet(
       context,
       meta: meta,
@@ -233,7 +250,7 @@ final class _SearchScreenState extends ConsumerState<SearchScreen>
     if (_openingUrl) return;
     final raw = _urlController.text.trim();
     if (raw.isEmpty) {
-      _showMessage('Paste an AO3 URL or work ID first.');
+      _showMessage('Paste a ${_sourceLabel(_source)} URL or work ID first.');
       return;
     }
     if (RegExp(r'^\d+$').hasMatch(raw)) {
@@ -332,7 +349,7 @@ final class _SearchScreenState extends ConsumerState<SearchScreen>
           final stored = ref.read(preferencesProvider).lastSearchSource;
           if (enabledSources.any((entry) => entry.id == stored)) {
             _source = stored;
-            _filters = stored == 'ffn' ? SearchFilters.ffnEmpty() : SearchFilters.empty();
+            _filters = _emptyFilters(stored);
           }
         } on Object {
           // Preferences are optional in isolated widget tests.
@@ -341,7 +358,7 @@ final class _SearchScreenState extends ConsumerState<SearchScreen>
     }
     if (!enabledSources.any((entry) => entry.id == _source)) {
       _source = enabledSources.isNotEmpty ? enabledSources.first.id : 'ao3';
-      _filters = _source == 'ffn' ? SearchFilters.ffnEmpty() : SearchFilters.empty();
+      _filters = _emptyFilters(_source);
     }
     final source = _source;
     final sourceLabel = _sourceLabel(source);
@@ -356,14 +373,16 @@ final class _SearchScreenState extends ConsumerState<SearchScreen>
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                source == 'ffn' ? 'Search FanFiction.Net' : 'Search AO3',
+                source == 'ffn' ? 'Search FanFiction.Net' : source == 'wattpad' ? 'Search Wattpad' : 'Search AO3',
                 style: theme.textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w700),
               ),
               const SizedBox(height: 6),
               Text(
                 source == 'ffn'
                     ? 'Find public stories on FanFiction.Net, filter by category/genre/status, and download assembled HTML.'
-                    : 'Find works on Archive of Our Own, filter them like on AO3, and download in any available format.',
+                    : source == 'wattpad'
+                        ? 'Find public Wattpad stories, filter by category, and download assembled HTML with cover and inline images.'
+                        : 'Find works on Archive of Our Own, filter them like on AO3, and download in any available format.',
                 style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
               ),
               if (enabledSources.length > 1) ...[
@@ -373,7 +392,11 @@ final class _SearchScreenState extends ConsumerState<SearchScreen>
                     for (final entry in enabledSources)
                       ButtonSegment<String>(
                         value: entry.id,
-                        label: Text(entry.id == 'ffn' ? 'FanFiction.Net' : 'AO3'),
+                        label: Text(
+                          entry.id == 'ffn'
+                              ? 'FanFiction.Net'
+                              : entry.id == 'wattpad' ? 'Wattpad' : 'AO3',
+                        ),
                       ),
                   ],
                   selected: {source},
@@ -394,7 +417,9 @@ final class _SearchScreenState extends ConsumerState<SearchScreen>
                     decoration: InputDecoration(
                       labelText: source == 'ffn'
                           ? 'Paste FanFiction.Net link, category URL, or story ID'
-                          : 'Paste AO3 link, search URL, or work ID',
+                          : source == 'wattpad'
+                              ? 'Paste Wattpad story link or story ID'
+                              : 'Paste AO3 link, search URL, or work ID',
                       prefixIcon: const Icon(Icons.link),
                       border: InputBorder.none,
                       suffixIcon: _openingUrl
@@ -785,7 +810,9 @@ final class _EmptySearchState extends StatelessWidget {
             Text(
               sourceLabel == 'AO3'
                   ? 'Pick a fandom or fill in any filters, then press Search. You can also paste an AO3 search URL or work link above.'
-                  : 'Enter keywords or a category URL path, then press Search. You can also paste a FanFiction.Net link above.',
+                  : sourceLabel == 'Wattpad'
+                      ? 'Enter keywords or choose a category, then press Search. You can also paste a Wattpad story link above.'
+                      : 'Enter keywords, choose a fandom, or use a category URL path, then press Search. You can also paste a FanFiction.Net link above.',
               textAlign: TextAlign.center,
               style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
             ),

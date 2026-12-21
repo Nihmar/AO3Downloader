@@ -124,12 +124,24 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     set('ffn_retries', '${runtime.ffnRetries}');
     set('ffn_concurrency', '${runtime.ffnConcurrency}');
     set('ffn_job_workers', '${runtime.ffnJobWorkers}');
+    set('wattpad_min_interval', '${runtime.wattpadMinInterval}');
+    set('wattpad_timeout', '${runtime.wattpadTimeout}');
+    set('wattpad_retries', '${runtime.wattpadRetries}');
+    set('wattpad_concurrency', '${runtime.wattpadConcurrency}');
+    set('wattpad_job_workers', '${runtime.wattpadJobWorkers}');
   }
 
   Future<void> _saveRuntime() async {
     if (_runtimeBusy) return;
     final updates = <String, dynamic>{};
-    for (final key in const ['min_interval', 'timeout', 'ffn_min_interval', 'ffn_timeout']) {
+    for (final key in const [
+      'min_interval',
+      'timeout',
+      'ffn_min_interval',
+      'ffn_timeout',
+      'wattpad_min_interval',
+      'wattpad_timeout',
+    ]) {
       final value = double.tryParse(_runtimeControllers[key]!.text.trim());
       if (value == null) {
         _showMessage('${key.replaceAll('_', ' ')} must be a number.');
@@ -147,6 +159,9 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       'ffn_retries',
       'ffn_concurrency',
       'ffn_job_workers',
+      'wattpad_retries',
+      'wattpad_concurrency',
+      'wattpad_job_workers',
     ]) {
       final value = int.tryParse(_runtimeControllers[key]!.text.trim());
       if (value == null) {
@@ -437,15 +452,53 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 _runtimeField('ffn_job_workers', 'FFN workers', keyboardType: TextInputType.number),
               ],
             ),
+            const SizedBox(height: 14),
+            Text('Wattpad', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                _runtimeField('wattpad_min_interval', 'Wattpad spacing (s)', keyboardType: const TextInputType.numberWithOptions(decimal: true)),
+                const SizedBox(width: 8),
+                _runtimeField('wattpad_timeout', 'Wattpad timeout (s)', keyboardType: const TextInputType.numberWithOptions(decimal: true)),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                for (final preset in const [
+                  ('5', 'Wattpad 5s recommended'),
+                  ('2', 'Wattpad 2s balanced'),
+                  ('1', 'Wattpad 1s fast'),
+                ])
+                  ActionChip(
+                    label: Text(preset.$2),
+                    onPressed: _runtimeBusy
+                        ? null
+                        : () => setState(() => _runtimeControllers['wattpad_min_interval']!.text = preset.$1),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                _runtimeField('wattpad_retries', 'Wattpad retries', keyboardType: TextInputType.number),
+                const SizedBox(width: 8),
+                _runtimeField('wattpad_concurrency', 'Wattpad works/job', keyboardType: TextInputType.number),
+                const SizedBox(width: 8),
+                _runtimeField('wattpad_job_workers', 'Wattpad workers', keyboardType: TextInputType.number),
+              ],
+            ),
             const SizedBox(height: 8),
             TextField(
               controller: _runtimeControllers['user_agent'],
               enabled: !_runtimeBusy,
-              decoration: const InputDecoration(labelText: 'User-Agent (shared by both sources)', isDense: true),
+              decoration: const InputDecoration(labelText: 'User-Agent (shared by all sources)', isDense: true),
             ),
             const SizedBox(height: 8),
             Text(
-              'Applied immediately to server requests and jobs. Each source has its own limiter and worker pool. Listen address, port, data directory, and FFN_ENABLED remain environment-only.',
+              'Applied immediately to server requests and jobs. Each source has its own limiter and worker pool. Listen address, port, data directory, and FFN_ENABLED/WATTPAD_ENABLED remain environment-only.',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
             ),
             const SizedBox(height: 10),
@@ -658,6 +711,12 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         label: value.ffnEnabled
                             ? "FFN ${value.sourceById('ffn')!.jobWorkers} workers · c${value.sourceById('ffn')!.concurrency}"
                             : 'FFN disabled',
+                      ),
+                    if (value.sourceById('wattpad') != null)
+                      _TinyChip(
+                        label: value.wattpadEnabled
+                            ? "Wattpad ${value.sourceById('wattpad')!.jobWorkers} workers · c${value.sourceById('wattpad')!.concurrency}"
+                            : 'Wattpad disabled',
                       ),
                   ],
                 ),

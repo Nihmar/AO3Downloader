@@ -143,7 +143,7 @@ final class _SingleDownloadDialogState extends ConsumerState<_SingleDownloadDial
       final sourceMeta = widget.meta.sourceById(_source);
       final base = sourceMeta != null && sourceMeta.formats.isNotEmpty
           ? sourceMeta.formats
-          : (_source == 'ffn'
+          : (_source == 'ffn' || _source == 'wattpad'
               ? const ['html']
               : (widget.meta.formats.isNotEmpty ? widget.meta.formats : const ['html', 'epub', 'pdf', 'mobi', 'azw3']));
       var formats = base.where((format) => format == 'html' || available.contains(format)).toList();
@@ -155,9 +155,11 @@ final class _SingleDownloadDialogState extends ConsumerState<_SingleDownloadDial
         if (formats.contains('html'))
           'html': _source == 'ffn'
               ? 'Assembled chapter-by-chapter HTML from FanFiction.Net'
-              : (available.contains('html')
-                  ? 'Official AO3 HTML download'
-                  : 'HTML saved from the full work page (official HTML not listed)'),
+              : _source == 'wattpad'
+                  ? 'Assembled chapter-by-chapter HTML from Wattpad (includes cover and inline images)'
+                  : (available.contains('html')
+                      ? 'Official AO3 HTML download'
+                      : 'HTML saved from the full work page (official HTML not listed)'),
       };
       setState(() {
         _details = details;
@@ -361,7 +363,7 @@ final class _BatchDownloadDialogState extends ConsumerState<_BatchDownloadDialog
     final sourceMeta = widget.meta.sourceById(source);
     final baseFormats = sourceMeta != null && sourceMeta.formats.isNotEmpty
         ? sourceMeta.formats
-        : (source == 'ffn' ? const ['html'] : widget.meta.formats);
+        : (source == 'ffn' || source == 'wattpad' ? const ['html'] : widget.meta.formats);
     final formats = baseFormats.where(_selected.contains).toList();
     setState(() {
       _submitting = true;
@@ -401,9 +403,9 @@ final class _BatchDownloadDialogState extends ConsumerState<_BatchDownloadDialog
     final sourceMeta = widget.meta.sourceById(source);
     final baseFormats = sourceMeta != null && sourceMeta.formats.isNotEmpty
         ? sourceMeta.formats
-        : (source == 'ffn' ? const ['html'] : widget.meta.formats);
+        : (source == 'ffn' || source == 'wattpad' ? const ['html'] : widget.meta.formats);
     return AlertDialog(
-      title: Text('Download $count selected ${source == 'ffn' ? 'FanFiction.Net ' : ''}work${count == 1 ? '' : 's'}'),
+      title: Text('Download $count selected ${source == 'ffn' ? 'FanFiction.Net ' : source == 'wattpad' ? 'Wattpad ' : ''}work${count == 1 ? '' : 's'}'),
       content: SizedBox(
         width: 430,
         child: SingleChildScrollView(
@@ -504,12 +506,14 @@ final class _BulkDownloadDialogState extends ConsumerState<_BulkDownloadDialog> 
     return normalized.isEmpty ? 'ao3' : normalized;
   }
 
-  String get _sourceLabel => _source == 'ffn' ? 'FanFiction.Net' : 'AO3';
+  String get _sourceLabel => _source == 'ffn'
+      ? 'FanFiction.Net'
+      : _source == 'wattpad' ? 'Wattpad' : 'AO3';
 
   List<String> get _baseFormats {
     final sourceMeta = widget.meta.sourceById(_source);
     if (sourceMeta != null && sourceMeta.formats.isNotEmpty) return sourceMeta.formats;
-    if (_source == 'ffn') return const ['html'];
+    if (_source == 'ffn' || _source == 'wattpad') return const ['html'];
     return widget.meta.formats;
   }
 
@@ -654,7 +658,7 @@ final class _BulkDownloadDialogState extends ConsumerState<_BulkDownloadDialog> 
               Text(
                 'Collect work IDs once in chunks of up to ${_fmtNum(_chunkSize)} works, then queue download jobs as IDs arrive. '
                 'Up to ${_fmtNum(_collectMax)} results per bulk request.'
-                '${_source == 'ffn' ? ' FanFiction.Net stories download chapter by chapter.' : ''}',
+                '${_source == 'ffn' ? ' FanFiction.Net stories download chapter by chapter.' : _source == 'wattpad' ? ' Wattpad stories download chapter by chapter.' : ''}',
                 style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
               ),
               if (count.isNotEmpty) ...[

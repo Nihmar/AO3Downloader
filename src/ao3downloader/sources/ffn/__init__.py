@@ -12,7 +12,12 @@ from .filters import (
     option_metadata,
     parse_url,
 )
-from .parsers import parse_chapter_page, parse_search_page, parse_story_page
+from .parsers import (
+    parse_category_catalog,
+    parse_chapter_page,
+    parse_search_page,
+    parse_story_page,
+)
 
 __all__ = [
     "FFNBlockedError",
@@ -27,6 +32,7 @@ __all__ = [
     "build_search_url",
     "normalize_filters",
     "option_metadata",
+    "parse_category_catalog",
     "parse_chapter_page",
     "parse_search_page",
     "parse_story_page",

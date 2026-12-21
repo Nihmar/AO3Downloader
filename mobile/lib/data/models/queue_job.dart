@@ -172,7 +172,12 @@ final class QueueJob {
 }
 
 final class JobsListResponse {
-  const JobsListResponse({required this.jobs, required this.paused, this.fromCache = false});
+  const JobsListResponse({
+    required this.jobs,
+    required this.paused,
+    this.total,
+    this.fromCache = false,
+  });
 
   factory JobsListResponse.fromJson(Map<String, dynamic> json, {bool fromCache = false}) {
     final rawJobs = json['jobs'];
@@ -188,12 +193,14 @@ final class JobsListResponse {
                 .toList(growable: false)
           : const [],
       paused: json['paused'] == true,
+      total: _asInt(json['total']),
       fromCache: fromCache,
     );
   }
 
   final List<QueueJob> jobs;
   final bool paused;
+  final int? total;
   final bool fromCache;
 }
 

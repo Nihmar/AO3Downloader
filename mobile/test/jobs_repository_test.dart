@@ -82,6 +82,28 @@ void main() {
     expect(cached.jobs.single.status, 'running');
   });
 
+  test('lists all jobs across pages when more than one page is pending', () async {
+    final requests = <Map<String, dynamic>>[];
+    adapter.handler = (options) {
+      requests.add(Map<String, dynamic>.from(options.queryParameters));
+      final offset = int.tryParse('${options.queryParameters['offset'] ?? 0}') ?? 0;
+      final all = [
+        {'id': 1, 'kind': 'download', 'status': 'queued', 'total': 1, 'completed': 0},
+        {'id': 2, 'kind': 'download', 'status': 'queued', 'total': 1, 'completed': 0},
+        {'id': 3, 'kind': 'download', 'status': 'queued', 'total': 1, 'completed': 0},
+      ];
+      final page = all.skip(offset).take(2).toList();
+      return _json({'jobs': page, 'paused': false, 'total': all.length});
+    };
+    final page = await repository.listJobs(limit: 2);
+    expect(page.total, 3);
+    expect(page.jobs, hasLength(2));
+    final all = await repository.listAllJobs(pageSize: 2);
+    expect(all.jobs.map((job) => job.id), [1, 2, 3]);
+    expect(requests.last['limit'], 2);
+    expect(requests.last['offset'], 2);
+  });
+
   test('loads job details and caches them', () async {
     var calls = 0;
     adapter.handler = (options) {

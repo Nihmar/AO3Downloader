@@ -45,7 +45,7 @@ final class _WorkCardState extends State<WorkCard> {
     final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
     if (!ok && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not open the AO3 link.')),
+        const SnackBar(content: Text('Could not open the source link.')),
       );
     }
   }
@@ -126,7 +126,9 @@ final class _WorkCardState extends State<WorkCard> {
                         style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
                       ),
                       Chip(
-                        label: Text(work.source == 'ffn' ? 'FFN' : 'AO3'),
+                        label: Text(work.source == 'ffn'
+                            ? 'FFN'
+                            : work.source == 'wattpad' ? 'Wattpad' : 'AO3'),
                         visualDensity: VisualDensity.compact,
                         materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         padding: EdgeInsets.zero,
@@ -223,7 +225,9 @@ final class _WorkCardState extends State<WorkCard> {
                       TextButton.icon(
                         onPressed: _openAo3,
                         icon: const Icon(Icons.open_in_new, size: 17),
-                        label: const Text('AO3'),
+                        label: Text(work.source == 'ffn'
+                            ? 'FanFiction.Net'
+                            : work.source == 'wattpad' ? 'Wattpad' : 'AO3'),
                       ),
                     ],
                   ),

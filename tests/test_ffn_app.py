@@ -220,7 +220,7 @@ class FakeFFN:
             return real_parse_url(url)
 
         def autocomplete(kind, term):
-            return []
+            return ["Example Fandom"] if kind == "fandom" else []
 
         def download_work_file_with_progress(
             fetch, fmt, destination, *, priority="low", progress=None
@@ -278,11 +278,13 @@ def test_meta_sources_search_parse_work_presets_auth(ffn_env):
     api, _app, _fake_ao3, fake_ffn, _settings = ffn_env
     meta = api.get("/api/meta").json()
     sources = {entry["id"]: entry for entry in meta["sources"]}
-    assert set(sources) == {"ao3", "ffn"}
+    assert set(sources) == {"ao3", "ffn", "wattpad"}
     assert sources["ao3"]["enabled"] is True
     assert sources["ffn"]["enabled"] is True
+    assert sources["wattpad"]["enabled"] is True
+    assert sources["wattpad"]["formats"] == ["html"]
     assert sources["ffn"]["formats"] == ["html"]
-    assert sources["ffn"]["capabilities"]["autocomplete"] is False
+    assert sources["ffn"]["capabilities"]["autocomplete"] is True
     assert sources["ffn"]["capabilities"]["auth"] is False
     assert meta["ffn_enabled"] is True
 
@@ -326,7 +328,7 @@ def test_meta_sources_search_parse_work_presets_auth(ffn_env):
         "/api/autocomplete",
         params={"source": "ffn", "kind": "fandom", "term": "test"},
     ).json()
-    assert auto == {"results": [], "source": "ffn"}
+    assert auto == {"results": ["Example Fandom"], "source": "ffn"}
     auto_ao3 = api.get(
         "/api/autocomplete", params={"source": "ao3", "type": "fandom", "q": "exa"}
     ).json()

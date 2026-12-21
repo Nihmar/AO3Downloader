@@ -2792,7 +2792,36 @@ details.job-details[open] summary::before {
 .source-switch {
   display: inline-flex;
   flex-wrap: wrap;
-  gap: 6px;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+}
+.source-switch .btn {
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-soft);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.source-switch .btn:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+.source-switch .btn.btn-primary {
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+.source-switch .btn.btn-primary:hover {
+  background: var(--accent-hover);
+  color: var(--accent-contrast);
+}
+.library-source-switch {
+  flex: none;
 }
 .source-filter {
   display: inline-flex;

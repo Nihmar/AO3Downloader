@@ -31,7 +31,7 @@ final class SearchRepository {
     CancelToken? cancelToken,
   }) async {
     final resolvedSource = _resolveSource(source ?? filters.source);
-    final filtersBody = resolvedSource == 'ffn' ? filters.toFfnJson() : filters.toJson();
+    final filtersBody = _filtersJson(resolvedSource, filters);
     final body = <String, dynamic>{
       'source': resolvedSource,
       'filters': filtersBody,
@@ -50,6 +50,12 @@ final class SearchRepository {
       }
       rethrow;
     }
+  }
+
+  Map<String, dynamic> _filtersJson(String source, SearchFilters filters) {
+    if (source == 'ffn') return filters.toFfnJson();
+    if (source == 'wattpad') return filters.toWattpadJson();
+    return filters.toJson();
   }
 
   String _resolveSource(String? source) {
@@ -133,7 +139,7 @@ final class SearchRepository {
       body: {
         'name': name,
         'source': resolved,
-        'filters': resolved == 'ffn' ? filters.toFfnJson() : filters.toJson(),
+        'filters': _filtersJson(resolved, filters),
       },
     );
     return Preset.fromJson(json);
@@ -181,7 +187,7 @@ final class SearchRepository {
       '/api/downloads/bulk',
       body: {
         'source': resolved,
-        'filters': resolved == 'ffn' ? filters.toFfnJson() : filters.toJson(),
+        'filters': _filtersJson(resolved, filters),
         'formats': formats,
         'limit': limit,
         'offset': offset,

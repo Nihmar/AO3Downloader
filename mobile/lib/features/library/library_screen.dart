@@ -483,7 +483,7 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'Your downloaded AO3 and FanFiction.Net works. Filter them, manage files, or update from the source.',
+                    'Your downloaded works from AO3, FanFiction.Net, and Wattpad. Filter them, manage files, or update from the source.',
                     style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
                   ),
                   const SizedBox(height: 12),
@@ -497,39 +497,41 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
                         icon: const Icon(Icons.tune, size: 18),
                         label: Text(activeFilters == 0 ? 'Filters' : 'Filters ($activeFilters)'),
                       ),
-                      InputDecorator(
-                        decoration: const InputDecoration(
-                          labelText: 'Source',
-                          isDense: true,
-                          border: OutlineInputBorder(),
-                          contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      SegmentedButton<String>(
+                        showSelectedIcon: false,
+                        style: ButtonStyle(
+                          visualDensity: VisualDensity.compact,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         ),
-                        child: DropdownButtonHideUnderline(
-                          child: DropdownButton<String>(
-                            value: _filters.source.isEmpty ? '' : _filters.source,
-                            isDense: true,
-                            items: const [
-                              DropdownMenuItem(value: '', child: Text('All sources')),
-                              DropdownMenuItem(value: 'ao3', child: Text('AO3')),
-                              DropdownMenuItem(value: 'ffn', child: Text('FanFiction.Net')),
-                            ],
-                            onChanged: _loading
-                                ? null
-                                : (value) {
-                                    final next = value ?? '';
-                                    final updated = next.isEmpty
-                                        ? SearchFilters.fromJson({
-                                            ..._filters.toJson(),
-                                            'source': '',
-                                          }).withPage(1)
-                                        : _filters.withSource(next);
-                                    setState(() => _selected.clear());
-                                    _filters = updated;
-                                    unawaited(_loadFacets());
-                                    _runSearch(filters: updated, page: 1, clearSelection: true);
-                                  },
-                          ),
-                        ),
+                        segments: [
+                          const ButtonSegment(value: '', label: Text('All')),
+                          for (final entry in meta.enabledSources)
+                            ButtonSegment(
+                              value: entry.id,
+                              label: Text(
+                                entry.id == 'ao3'
+                                    ? 'AO3'
+                                    : entry.id == 'ffn' ? 'FFN' : entry.name,
+                              ),
+                            ),
+                        ],
+                        selected: {_filters.source.isEmpty ? '' : _filters.source},
+                        onSelectionChanged: _loading
+                            ? null
+                            : (selection) {
+                                final next = selection.isEmpty ? '' : selection.first;
+                                if (next == _filters.source) return;
+                                final updated = next.isEmpty
+                                    ? SearchFilters.fromJson({
+                                        ..._filters.toJson(),
+                                        'source': '',
+                                      }).withPage(1)
+                                    : _filters.withSource(next);
+                                setState(() => _selected.clear());
+                                _filters = updated;
+                                unawaited(_loadFacets());
+                                _runSearch(filters: updated, page: 1, clearSelection: true);
+                              },
                       ),
                       OutlinedButton.icon(
                         onPressed: _fromCache ? null : _convertAll,
@@ -717,7 +719,7 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
                         Text(
                           activeFilters > 0 || _filters.source.isNotEmpty
                               ? 'No downloaded works match these filters. Try loosening them or clearing the filters.'
-                              : 'Search AO3 or FanFiction.Net for a work and download it — it will appear here with all of its formats and metadata.',
+                              : 'Search AO3, FanFiction.Net, or Wattpad for a work and download it — it will appear here with all of its formats and metadata.',
                           textAlign: TextAlign.center,
                           style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                         ),
@@ -770,7 +772,7 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
                             ? null
                             : () => context.push(
                                 '/read/${work.id}?format=${_readableFormat(work)}'
-                                '${work.isFfn ? '&source=ffn' : ''}',
+                                '${work.isFfn ? '&source=ffn' : work.isWattpad ? '&source=wattpad' : ''}',
                               ),
                         onUpdate: () => _updateWorks([work]),
                         onDelete: () => _deleteWork(work),

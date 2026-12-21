@@ -116,6 +116,7 @@ final class LibraryWork {
   String get source => work.source;
   String get key => '${work.source}:${work.id}';
   bool get isFfn => work.isFfn;
+  bool get isWattpad => work.isWattpad;
 
   LibraryFile? file(String format) {
     for (final item in files) {

@@ -1,0 +1,24 @@
+{
+  "id": "9001",
+  "title": "Wattpad Test Story",
+  "description": "A short <b>summary</b>.",
+  "user": {"name": "writer_a", "fullname": "Writer A"},
+  "cover": "https://img.wattpad.com/cover/9001.jpg",
+  "url": "https://www.wattpad.com/story/9001-wattpad-test-story",
+  "tags": ["harrypotter", "fluff"],
+  "categories": [6, 0],
+  "language": {"id": 1, "name": "English"},
+  "completed": true,
+  "mature": false,
+  "createDate": "2025-01-02T00:00:00Z",
+  "modifyDate": "2025-01-05T00:00:00Z",
+  "readCount": 1000,
+  "voteCount": 100,
+  "commentCount": 10,
+  "length": 1234,
+  "numParts": 2,
+  "parts": [
+    {"id": 7001, "title": "Chapter One", "url": "https://www.wattpad.com/7001-chapter-one", "pages": 2},
+    {"id": 7002, "title": "Chapter Two", "url": "https://www.wattpad.com/7002-chapter-two", "pages": 1}
+  ]
+}

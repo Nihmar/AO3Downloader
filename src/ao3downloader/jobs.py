@@ -14,6 +14,7 @@ from .config import Settings
 from .library import store
 from .library.paths import filename_for_format, folder_for_work, safe_join
 from .sources.ffn.filters import normalize_filters as normalize_ffn_filters
+from .sources.wattpad.filters import normalize_filters as normalize_wattpad_filters
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +70,12 @@ def get_job(
         return job
 
 
-def list_jobs(db_path: Path, limit: int = 20, include_items: bool = False) -> list[dict]:
+def list_jobs(
+    db_path: Path,
+    limit: int = 20,
+    include_items: bool = False,
+    offset: int = 0,
+) -> list[dict]:
     with db.connect(db_path) as conn:
         rows = conn.execute(
             "SELECT * FROM jobs "
@@ -79,8 +85,8 @@ def list_jobs(db_path: Path, limit: int = 20, include_items: bool = False) -> li
             "CASE WHEN status IN ('queued', 'paused') "
             "THEN CASE WHEN sort_order > 0 THEN sort_order ELSE id END ELSE 0 END, "
             "CASE WHEN status = 'running' THEN id ELSE 0 END, "
-            "id DESC LIMIT ?",
-            (max(1, min(100, limit)),),
+            "id DESC LIMIT ? OFFSET ?",
+            (max(1, min(500, limit)), max(0, int(offset))),
         ).fetchall()
         jobs: list[dict] = []
         for row in rows:
@@ -92,6 +98,12 @@ def list_jobs(db_path: Path, limit: int = 20, include_items: bool = False) -> li
                 items = [_item_to_dict(item) for item in item_rows]
             jobs.append(_job_to_dict(row, items))
         return jobs
+
+
+def count_jobs(db_path: Path) -> int:
+    with db.connect(db_path) as conn:
+        row = conn.execute("SELECT COUNT(*) AS c FROM jobs").fetchone()
+        return int(row["c"]) if row else 0
 
 
 def cancel_job(db_path: Path, job_id: int) -> dict | None:
@@ -130,7 +142,7 @@ def clear_finished_jobs(db_path: Path) -> int:
 
 def _normalize_formats(formats: list[str] | None, source: str = "ao3") -> list[str]:
     result: list[str] = []
-    allowed = {"html"} if str(source or "ao3").lower() == "ffn" else set(FORMATS)
+    allowed = {"html"} if str(source or "ao3").lower() in {"ffn", "wattpad"} else set(FORMATS)
     for fmt in formats or []:
         fmt = str(fmt).strip().lower()
         if fmt in allowed and fmt not in result:
@@ -171,9 +183,17 @@ class DownloadManager:
         self._threads: list[threading.Thread] = []
         self._extra_threads: dict[str, list[threading.Thread]] = {}
         self._pool_targets: dict[str, int] = {"ao3": max(1, min(32, int(settings.job_workers)))}
-        if "ffn" in self.clients:
-            self._pool_targets["ffn"] = max(1, min(32, int(settings.ffn_job_workers)))
-            self._spawn_pool_threads("ffn", self._pool_targets["ffn"])
+        for source in self.clients:
+            if source == "ao3":
+                continue
+            if source == "ffn":
+                workers = settings.ffn_job_workers
+            elif source == "wattpad":
+                workers = getattr(settings, "wattpad_job_workers", 1)
+            else:
+                workers = 1
+            self._pool_targets[source] = max(1, min(32, int(workers)))
+            self._spawn_pool_threads(source, self._pool_targets[source])
         # EPUB conversion runs in its own always-available utility pool so it
         # is not blocked by download/update workers or the global queue pause.
         self._pool_targets["local"] = 1
@@ -289,6 +309,10 @@ class DownloadManager:
         if client is None:
             if source == "ao3" and self.client is not None:
                 return self.client
+            if source == "wattpad":
+                raise ValueError(
+                    "Wattpad support is disabled. Set WATTPAD_ENABLED=true to enable it."
+                )
             raise ValueError(
                 f"The {source} source is not enabled. Set FFN_ENABLED=true to enable "
                 "FanFiction.Net."
@@ -299,12 +323,15 @@ class DownloadManager:
         source = str(source or "ao3").lower()
         if source == "ffn":
             return max(1, min(32, int(self.settings.ffn_concurrency)))
+        if source == "wattpad":
+            return max(1, min(32, int(getattr(self.settings, "wattpad_concurrency", 1))))
         if source == "local":
             return 1
         return max(1, min(32, int(self.settings.concurrency)))
 
     def _source_per_page(self, source: str, filters: dict | None = None) -> int:
-        if str(source or "ao3").lower() == "ffn":
+        source = str(source or "ao3").lower()
+        if source == "ffn":
             query = (filters or {}).get("query") or (filters or {}).get("keywords") or ""
             return 50 if query else 25
         return 20
@@ -331,6 +358,10 @@ class DownloadManager:
             if source == "ffn":
                 raise ValueError(
                     "FanFiction.Net support is disabled. Set FFN_ENABLED=true to enable it."
+                )
+            if source == "wattpad":
+                raise ValueError(
+                    "Wattpad support is disabled. Set WATTPAD_ENABLED=true to enable it."
                 )
             raise ValueError(f"Unknown source: {source}")
         return source
@@ -520,6 +551,8 @@ class DownloadManager:
                         work_source = "ao3"
                     elif store.get_work(conn, source="ffn", work_id=wid) is not None:
                         work_source = "ffn"
+                    elif store.get_work(conn, source="wattpad", work_id=wid) is not None:
+                        work_source = "wattpad"
                 work_source = (work_source or "ao3").lower()
                 items.append(
                     {
@@ -545,6 +578,8 @@ class DownloadManager:
         offset = max(0, int(offset or 0))
         if source == "ffn":
             normalized = normalize_ffn_filters(filters)
+        elif source == "wattpad":
+            normalized = normalize_wattpad_filters(filters)
         else:
             normalized = normalize_filters(filters)
         normalized["page"] = 1
@@ -920,6 +955,8 @@ class DownloadManager:
         source = str(source or "ao3").lower()
         if source == "ffn":
             filters = normalize_ffn_filters(payload.get("filters") or {})
+        elif source == "wattpad":
+            filters = normalize_wattpad_filters(payload.get("filters") or {})
         else:
             filters = normalize_filters(payload.get("filters") or {})
         formats = _normalize_formats(payload.get("formats"), source)
@@ -1582,7 +1619,7 @@ class DownloadManager:
         if existing is None:
             raise DownloadError(f"Work {work_id} is not in the library. Download it first.")
 
-        if source == "ffn":
+        if source in {"ffn", "wattpad"}:
             stored_ts = existing.get("source_updated_at")
             new_ts = work_meta.get("source_updated_at")
             if new_ts is None:
