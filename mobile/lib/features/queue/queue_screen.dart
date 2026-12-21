@@ -188,6 +188,45 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
     }
   }
 
+  Future<void> _cancelAll() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Cancel all pending jobs?'),
+        content: const Text(
+          'Queued and paused jobs are cancelled immediately. Running jobs stop after their current work and are marked cancelled. Downloaded files and the library are not affected.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Keep jobs')),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            style: FilledButton.styleFrom(backgroundColor: Theme.of(context).colorScheme.error),
+            child: const Text('Cancel all jobs'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    if (_busyActions.contains('all:cancel')) return;
+    setState(() => _busyActions.add('all:cancel'));
+    try {
+      final cancelled = await ref.read(jobsRepositoryProvider).cancelAll();
+      if (!mounted) return;
+      _showMessage(
+        cancelled > 0
+            ? 'Cancellation requested for $cancelled job${cancelled == 1 ? '' : 's'}.'
+            : 'No pending jobs to cancel.',
+      );
+      await _refresh();
+    } on ApiException catch (error) {
+      if (mounted) _showMessage(error.message);
+    } on Object catch (error) {
+      if (mounted) _showMessage('Action failed: $error');
+    } finally {
+      if (mounted) setState(() => _busyActions.remove('all:cancel'));
+    }
+  }
+
   Future<void> _clearFinished() async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -247,6 +286,7 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
     final hasFinished = jobs.any((job) => _finishedStatuses.contains(job.status));
     final pausable = jobs.where((job) => job.canPause).length;
     final resumable = jobs.where((job) => job.canResume).length;
+    final cancellable = jobs.where((job) => job.canCancel).length;
     final pauseAllDisabled = fromCache ||
         _busyActions.contains('all:pause') ||
         (queuePaused && pausable == 0);
@@ -312,6 +352,18 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
                                       ),
                                 icon: const Icon(Icons.play_circle_outline, size: 18),
                                 label: const Text('Resume all'),
+                              ),
+                              OutlinedButton.icon(
+                                onPressed: fromCache ||
+                                        cancellable == 0 ||
+                                        _busyActions.contains('all:cancel')
+                                    ? null
+                                    : _cancelAll,
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: scheme.error,
+                                ),
+                                icon: const Icon(Icons.cancel_outlined, size: 18),
+                                label: const Text('Cancel all'),
                               ),
                               OutlinedButton.icon(
                                 onPressed: fromCache ||

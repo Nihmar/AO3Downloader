@@ -157,6 +157,7 @@ void main() {
       return switch (options.path) {
         '/api/jobs/pause' => _json({'paused': true}),
         '/api/jobs/resume' => _json({'paused': false}),
+        '/api/jobs/cancel' => _json({'cancelled': 3}),
         '/api/jobs/1/pause' || '/api/jobs/1/resume' || '/api/jobs/1/cancel' =>
           _json({'id': 1, 'kind': 'download', 'status': 'queued'}),
         '/api/jobs/1/move' => _json({'id': 1, 'kind': 'download', 'status': 'queued'}),
@@ -166,6 +167,7 @@ void main() {
     };
     expect(await repository.pauseAll(), isTrue);
     expect(await repository.resumeAll(), isFalse);
+    expect(await repository.cancelAll(), 3);
     await repository.pauseJob(1);
     await repository.resumeJob(1);
     await repository.cancelJob(1);
@@ -174,6 +176,7 @@ void main() {
     expect(requests, [
       'POST /api/jobs/pause',
       'POST /api/jobs/resume',
+      'POST /api/jobs/cancel',
       'POST /api/jobs/1/pause',
       'POST /api/jobs/1/resume',
       'POST /api/jobs/1/cancel',

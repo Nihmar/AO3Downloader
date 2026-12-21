@@ -4295,8 +4295,9 @@ function jobStatusBadge(status) {
 function updateQueueToolbar() {
   const pauseBtn = document.getElementById('queue-pause-all-btn');
   const resumeBtn = document.getElementById('queue-resume-all-btn');
+  const cancelBtn = document.getElementById('queue-cancel-all-btn');
   const banner = document.getElementById('queue-paused-banner');
-  if (!pauseBtn && !resumeBtn && !banner) return;
+  if (!pauseBtn && !resumeBtn && !cancelBtn && !banner) return;
   const jobs = state.jobs || [];
   const pausable = jobs.filter((job) => (
     !job.cancel_requested && (
@@ -4306,8 +4307,12 @@ function updateQueueToolbar() {
   const resumable = jobs.filter((job) => (
     job.status === 'paused' || (job.status === 'running' && job.pause_requested)
   )).length;
+  const cancellable = jobs.filter((job) => (
+    isPendingJob(job) && !job.cancel_requested
+  )).length;
   if (pauseBtn) pauseBtn.disabled = state.queuePaused && pausable === 0;
   if (resumeBtn) resumeBtn.disabled = !state.queuePaused && resumable === 0;
+  if (cancelBtn) cancelBtn.disabled = cancellable === 0;
   if (banner) banner.hidden = !state.queuePaused;
 }
 
@@ -4322,6 +4327,7 @@ function renderQueueView(root) {
         <div class="page-actions">
           <button type="button" class="btn" id="queue-pause-all-btn">Pause all</button>
           <button type="button" class="btn" id="queue-resume-all-btn">Resume all</button>
+          <button type="button" class="btn btn-danger" id="queue-cancel-all-btn">Cancel all</button>
           <button type="button" class="btn" id="queue-clear-btn">${ICONS.trash} Clear finished</button>
         </div>
       </div>
@@ -4347,6 +4353,31 @@ function renderQueueView(root) {
     try {
       await api('/api/jobs/resume', { method: 'POST' });
       toast('All jobs resumed.', 'success');
+      await refreshJobs(false);
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      updateQueueToolbar();
+    }
+  });
+  root.querySelector('#queue-cancel-all-btn').addEventListener('click', async (event) => {
+    event.currentTarget.disabled = true;
+    try {
+      const ok = await confirmDialog({
+        title: 'Cancel all pending jobs?',
+        message: 'Queued and paused jobs are cancelled immediately. Running jobs stop after their current work and are marked cancelled. Downloaded files and the library are not affected.',
+        confirmLabel: 'Cancel all jobs',
+        danger: true,
+      });
+      if (!ok) {
+        updateQueueToolbar();
+        return;
+      }
+      const data = await api('/api/jobs/cancel', { method: 'POST' });
+      const count = Number(data.cancelled) || 0;
+      toast(count > 0
+        ? `Cancellation requested for ${count} job${count === 1 ? '' : 's'}.`
+        : 'No pending jobs to cancel.', count > 0 ? 'success' : 'info');
       await refreshJobs(false);
     } catch (err) {
       toast(err.message, 'error');

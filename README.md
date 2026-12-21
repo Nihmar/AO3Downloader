@@ -48,10 +48,10 @@ The UI is responsive (desktop and mobile) with dark and light themes.
   - Each ID chunk is queued as soon as it is collected, and the default two
     job workers let ID collection and download jobs run concurrently
   - Background queue with progress, per-work status, pause/resume all or
-    individual jobs, reordering of queued jobs, cancellation, history, and
-    on-demand work lists; large queues are paged from the server so more than
-    100 pending jobs are shown; paused/running jobs resume automatically after a
-    server restart
+    individual jobs, **Cancel all** for every queued/running/paused job,
+    reordering of queued jobs, cancellation, history, and on-demand work lists;
+    large queues are paged from the server so more than 100 pending jobs are
+    shown; paused/running jobs resume automatically after a server restart
 - **Library manager**
   - Every downloaded work is stored with metadata (authors, fandoms, tags,
     ratings, warnings, categories, stats, summary, timestamps)

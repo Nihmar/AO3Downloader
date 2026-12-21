@@ -132,6 +132,44 @@ def cancel_job(db_path: Path, job_id: int) -> dict | None:
     return get_job(db_path, job_id)
 
 
+def cancel_all_jobs(db_path: Path) -> int:
+    """Cancel every queued, running, and paused job and their pending items.
+
+    Queued and paused jobs are finalized immediately. Running jobs get a
+    cancellation flag so their current work can finish and their worker will
+    finalize them as cancelled; their queued items are marked cancelled now so
+    callers get immediate feedback.
+    """
+    now = db.utcnow()
+    with db.connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT id, status FROM jobs WHERE status IN ('queued', 'running', 'paused')"
+        ).fetchall()
+        if not rows:
+            return 0
+        job_ids = [int(row["id"]) for row in rows]
+        placeholders = ",".join("?" for _ in job_ids)
+        conn.execute(
+            "UPDATE jobs SET cancel_requested = 1, pause_requested = 0, updated_at = ? "
+            f"WHERE id IN ({placeholders})",
+            (now, *job_ids),
+        )
+        immediate = [int(row["id"]) for row in rows if row["status"] in {"queued", "paused"}]
+        if immediate:
+            immediate_placeholders = ",".join("?" for _ in immediate)
+            conn.execute(
+                "UPDATE jobs SET status = 'cancelled', error = NULL, updated_at = ? "
+                f"WHERE id IN ({immediate_placeholders})",
+                (now, *immediate),
+            )
+        conn.execute(
+            "UPDATE job_items SET status = 'cancelled', error = 'Cancelled', updated_at = ? "
+            f"WHERE job_id IN ({placeholders}) AND status = 'queued'",
+            (now, *job_ids),
+        )
+        return len(job_ids)
+
+
 def clear_finished_jobs(db_path: Path) -> int:
     with db.connect(db_path) as conn:
         cursor = conn.execute(
@@ -675,6 +713,13 @@ class DownloadManager:
         return jobs
 
     # -------------------------------------------------------------- job controls
+    def cancel_all(self) -> int:
+        """Cancel all queued, running, and paused jobs."""
+        cancelled = cancel_all_jobs(self.db_path)
+        if cancelled:
+            self._notify_workers()
+        return cancelled
+
     def pause_all(self) -> bool:
         now = db.utcnow()
         with db.connect(self.db_path) as conn:

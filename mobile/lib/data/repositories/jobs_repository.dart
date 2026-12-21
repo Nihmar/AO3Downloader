@@ -87,6 +87,12 @@ final class JobsRepository {
     return json['paused'] == true;
   }
 
+  Future<int> cancelAll() async {
+    final json = await _client.postJson('/api/jobs/cancel');
+    final cancelled = json['cancelled'];
+    return cancelled is int ? cancelled : int.tryParse('${cancelled ?? ''}') ?? 0;
+  }
+
   Future<QueueJob> pauseJob(int jobId) async {
     final json = await _client.postJson('/api/jobs/$jobId/pause');
     return QueueJob.fromJson(json);

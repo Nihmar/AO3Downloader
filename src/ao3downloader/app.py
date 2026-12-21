@@ -703,6 +703,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def jobs_resume_all():
         return {"paused": manager.resume_all()}
 
+    @app.post("/api/jobs/cancel")
+    @app.post("/api/jobs/cancel-all")
+    def jobs_cancel_all():
+        return {"cancelled": manager.cancel_all()}
+
     @app.get("/api/jobs/{job_id}")
     def jobs_get(
         job_id: int,

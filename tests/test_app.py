@@ -570,6 +570,57 @@ def test_jobs_list_supports_more_than_100_with_pagination(env):
     api.post("/api/jobs/resume")
 
 
+def test_cancel_all_jobs_cancels_paused_and_running_jobs(env, monkeypatch):
+    api, app, _fake, _settings = env
+    # Queued/paused jobs are cancelled immediately.
+    assert api.post("/api/jobs/pause").json()["paused"] is True
+    for _ in range(3):
+        assert api.post("/api/downloads", json={"work_ids": [1001]}).json()["status"] == "paused"
+    result = api.post("/api/jobs/cancel")
+    assert result.status_code == 200
+    assert result.json() == {"cancelled": 3}
+    listing = api.get("/api/jobs", params={"limit": 500}).json()
+    assert [job["status"] for job in listing["jobs"]] == ["cancelled"] * 3
+    for job in listing["jobs"]:
+        detail = api.get(f"/api/jobs/{job['id']}").json()
+        assert detail["items"][0]["status"] == "cancelled"
+    assert api.post("/api/jobs/cancel").json() == {"cancelled": 0}
+    api.post("/api/jobs/resume")
+
+    # A running job is flagged and ends as cancelled after its current work.
+    started = threading.Event()
+    release = threading.Event()
+    original_download = app.state.client.download_to_path
+    blocked = {"once": False}
+
+    def slow_download(url, destination, fmt, referer=None):
+        if not blocked["once"] and fmt == "html":
+            blocked["once"] = True
+            started.set()
+            assert release.wait(timeout=10)
+        return original_download(url, destination, fmt, referer=referer)
+
+    monkeypatch.setattr(app.state.client, "download_to_path", slow_download)
+    download = api.post(
+        "/api/downloads",
+        json={"work_ids": [1001], "formats": ["html"]},
+    ).json()
+    assert started.wait(timeout=5)
+    result = api.post("/api/jobs/cancel")
+    assert result.status_code == 200
+    assert result.json()["cancelled"] == 1
+    release.set()
+    finished = wait_job_status(api, download["id"], {"cancelled"}, timeout=5)
+    assert finished["status"] == "cancelled"
+
+    # The queue still works for new jobs after cancelling everything.
+    download2 = api.post(
+        "/api/downloads",
+        json={"work_ids": [1001], "formats": ["html"]},
+    ).json()
+    assert wait_job(api, download2["id"])["status"] == "completed"
+
+
 def test_jobs_cancel_and_clear(env):
     api, _app, _fake, _settings = env
     response = api.post("/api/downloads", json={"work_ids": [1001]})

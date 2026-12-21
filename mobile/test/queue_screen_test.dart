@@ -139,6 +139,7 @@ void main() {
     expect(find.text('Queue'), findsOneWidget);
     expect(find.textContaining('Download'), findsOneWidget);
     expect(find.text('Pause all'), findsOneWidget);
+    expect(find.text('Cancel all'), findsOneWidget);
 
     await tester.tap(find.text('1 work'));
     await tester.pumpAndSettle();
