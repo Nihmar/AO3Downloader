@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-import io
 import logging
+import os
 import re
 import shutil
+import tempfile
 import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -11,9 +12,10 @@ from typing import Annotated, Literal
 
 from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.background import BackgroundTask
 
 from . import __version__, db
 from .ao3 import (
@@ -1020,55 +1022,70 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         exported = 0
         skipped = 0
-        buffer = io.BytesIO()
+        temp_dir = settings.data_dir / "tmp"
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        fd, temp_name = tempfile.mkstemp(prefix="export-", suffix=".zip", dir=temp_dir)
+        os.close(fd)
+        temp_path = Path(temp_name)
         compression = (
             zipfile.ZIP_STORED if fmt in {"epub", "pdf", "mobi", "azw3"} else zipfile.ZIP_DEFLATED
         )
-        with (
-            db.connect(settings.db_path) as conn,
-            zipfile.ZipFile(buffer, "w", compression=compression) as archive,
-        ):
-            for source, work_id in selections:
-                work = store.get_work(conn, source=source, work_id=work_id)
-                if work is None:
-                    skipped += 1
-                    continue
-                file = next(
-                    (item for item in work.get("files", []) if item.get("format") == fmt),
-                    None,
+        try:
+            with (
+                db.connect(settings.db_path) as conn,
+                zipfile.ZipFile(temp_path, "w", compression=compression) as archive,
+            ):
+                for source, work_id in selections:
+                    work = store.get_work(conn, source=source, work_id=work_id)
+                    if work is None:
+                        skipped += 1
+                        continue
+                    file = next(
+                        (item for item in work.get("files", []) if item.get("format") == fmt),
+                        None,
+                    )
+                    if file is None:
+                        skipped += 1
+                        continue
+                    try:
+                        path = safe_join(settings.downloads_dir, file["relative_path"])
+                    except (ValueError, KeyError):
+                        skipped += 1
+                        continue
+                    if not path.is_file():
+                        skipped += 1
+                        continue
+                    arcname = str(file["relative_path"]).replace("\\", "/").lstrip("/")
+                    if not arcname:
+                        skipped += 1
+                        continue
+                    archive.write(path, arcname=arcname)
+                    exported += 1
+            if exported == 0:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"No selected works have a {fmt.upper()} file in the library.",
                 )
-                if file is None:
-                    skipped += 1
-                    continue
-                try:
-                    path = safe_join(settings.downloads_dir, file["relative_path"])
-                except (ValueError, KeyError):
-                    skipped += 1
-                    continue
-                if not path.is_file():
-                    skipped += 1
-                    continue
-                arcname = str(file["relative_path"]).replace("\\", "/").lstrip("/")
-                if not arcname:
-                    skipped += 1
-                    continue
-                archive.write(path, arcname=arcname)
-                exported += 1
-        if exported == 0:
-            raise HTTPException(
-                status_code=400,
-                detail=f"No selected works have a {fmt.upper()} file in the library.",
-            )
-        buffer.seek(0)
+        except Exception:
+            temp_path.unlink(missing_ok=True)
+            raise
         filename = f"ao3downloader-{fmt}.zip"
-        return StreamingResponse(
-            buffer,
+
+        def _remove_temp_zip() -> None:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+        return FileResponse(
+            temp_path,
             media_type="application/zip",
+            filename=filename,
             headers={
-                "Content-Disposition": f'attachment; filename="{filename}"',
                 "X-Exported-Works": str(exported),
                 "X-Skipped-Works": str(skipped),
             },
+            background=BackgroundTask(_remove_temp_zip),
         )
 
     @app.post("/api/library/works/{work_id}/convert-epub")

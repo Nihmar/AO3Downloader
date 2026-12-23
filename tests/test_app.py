@@ -1481,6 +1481,7 @@ def test_library_export_selected_works_zip(env, monkeypatch):
         for relative in paths.values():
             expected = safe_join(settings.downloads_dir, relative).read_bytes()
             assert archive.read(relative) == expected
+    assert list((settings.data_dir / "tmp").glob("export-*.zip")) == []
 
     epub_response = api.post(
         "/api/library/export",
@@ -1512,6 +1513,29 @@ def test_library_export_selected_works_zip(env, monkeypatch):
     empty = api.post("/api/library/export", json={"items": [], "format": "html"})
     assert empty.status_code == 400
     assert "No works selected" in empty.json()["detail"]
+
+
+def test_library_export_many_works_uses_temp_zip_on_disk(env):
+    api, _app, _fake, settings = env
+    items = []
+    with db.connect(settings.db_path) as conn:
+        for index in range(60):
+            work_id = 2001 + index
+            work = make_work(work_id, title=f"Bulk Work {work_id}")
+            folder = folder_for_work(work)
+            relative = f"{folder}/{filename_for_format(work['title'], work_id, 'html')}"
+            path = safe_join(settings.downloads_dir, relative)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"<p>Work {work_id}</p>", encoding="utf-8")
+            store.upsert_work(conn, work, folder=folder)
+            store.record_file(conn, work_id, "html", relative, path.stat().st_size, origin="ao3")
+            items.append({"source": "ao3", "id": work_id})
+    response = api.post("/api/library/export", json={"items": items, "format": "html"})
+    assert response.status_code == 200, response.text
+    assert response.headers["x-exported-works"] == "60"
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        assert len(archive.namelist()) == 60
+    assert list((settings.data_dir / "tmp").glob("export-*.zip")) == []
 
 
 def test_missing_file_on_disk_returns_404(env):
