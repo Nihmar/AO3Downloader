@@ -416,6 +416,46 @@ async function api(path, { method = 'GET', body, params, signal } = {}) {
   return data;
 }
 
+async function apiDownload(path, { method = 'POST', body } = {}) {
+  const url = new URL(path, window.location.origin);
+  const options = { method, headers: {} };
+  if (body !== undefined) {
+    options.headers['Content-Type'] = 'application/json';
+    options.body = JSON.stringify(body);
+  }
+  let response;
+  try {
+    response = await fetch(url, options);
+  } catch (err) {
+    throw new Error('Could not reach the AO3Downloader server. Is it still running?');
+  }
+  if (!response.ok) {
+    let detail = null;
+    try {
+      const text = await response.text();
+      if (text) {
+        const data = JSON.parse(text);
+        if (data && data.detail) detail = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail);
+      }
+    } catch (err) { /* ignore */ }
+    const error = new Error(detail || `Request failed (HTTP ${response.status})`);
+    error.status = response.status;
+    throw error;
+  }
+  return { blob: await response.blob(), headers: response.headers };
+}
+
+function triggerBlobDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
 function toast(message, type = 'info', options = {}) {
   const root = document.getElementById('toast-root');
   if (!root) return;
@@ -3257,6 +3297,7 @@ function renderLibraryResults() {
       <div class="results-actions">
         <button type="button" class="btn btn-sm" data-action="convert-selected" ${selectedCount ? '' : 'disabled'}>Convert selected${selectedCount ? ` (${selectedCount})` : ''}</button>
         <button type="button" class="btn btn-sm btn-secondary" data-action="convert-selected-force" ${selectedCount ? '' : 'disabled'}>Force reconvert${selectedCount ? ` (${selectedCount})` : ''}</button>
+        <button type="button" class="btn btn-sm" data-action="save-selected" ${selectedCount ? '' : 'disabled'}>${ICONS.download} Save selected${selectedCount ? ` (${selectedCount})` : ''}</button>
         <button type="button" class="btn btn-sm" data-action="convert-all">Convert all to EPUB</button>
         <button type="button" class="btn btn-sm btn-secondary" data-action="convert-all-force">Force reconvert all</button>
         <button type="button" class="btn btn-sm" data-action="refresh-library">${ICONS.refresh} Refresh</button>
@@ -3359,12 +3400,16 @@ function updateLibrarySelectionUi() {
     const card = checkbox.closest('.work-card');
     if (card) card.classList.toggle('selected', checked);
   });
-  for (const action of ['convert-selected', 'convert-selected-force']) {
+  for (const action of ['convert-selected', 'convert-selected-force', 'save-selected']) {
     const button = container.querySelector(`[data-action="${action}"]`);
     if (!button) continue;
     button.disabled = lib.selected.size === 0;
-    const label = action === 'convert-selected' ? 'Convert selected' : 'Force reconvert';
-    button.textContent = `${label}${lib.selected.size ? ` (${lib.selected.size})` : ''}`;
+    if (action === 'save-selected') {
+      button.innerHTML = `${ICONS.download} Save selected${lib.selected.size ? ` (${lib.selected.size})` : ''}`;
+    } else {
+      const label = action === 'convert-selected' ? 'Convert selected' : 'Force reconvert';
+      button.textContent = `${label}${lib.selected.size ? ` (${lib.selected.size})` : ''}`;
+    }
   }
   const selectAll = container.querySelector('#library-select-all');
   if (selectAll) {
@@ -3495,6 +3540,93 @@ async function queueWholeLibraryConversion({ force = false } = {}) {
   }
 }
 
+function openSaveSelectedModal() {
+  const lib = state.library;
+  const works = (lib.results || []).filter((work) => lib.selected.has(libraryWorkKey(work)));
+  if (!works.length) {
+    toast('Select at least one work to save.', 'info');
+    return;
+  }
+  const order = ['html', 'epub', 'pdf', 'mobi', 'azw3'];
+  const counts = new Map();
+  for (const work of works) {
+    const formats = new Set((work.files || []).map((file) => String(file.format || '').toLowerCase()).filter(Boolean));
+    for (const format of formats) counts.set(format, (counts.get(format) || 0) + 1);
+  }
+  const formats = [...counts.keys()].sort((a, b) => {
+    const ia = order.indexOf(a);
+    const ib = order.indexOf(b);
+    if (ia !== -1 || ib !== -1) return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+    return a.localeCompare(b);
+  });
+  if (!formats.length) {
+    toast('The selected works have no saved files to export.', 'error');
+    return;
+  }
+  const allHave = (format) => counts.get(format) === works.length;
+  let defaultFormat = formats.find((format) => format === 'epub' && allHave(format))
+    || formats.find((format) => format === 'html' && allHave(format));
+  if (!defaultFormat) {
+    defaultFormat = [...formats].sort((a, b) => (counts.get(b) || 0) - (counts.get(a) || 0))[0];
+  }
+  const modal = openModal({
+    title: 'Save selected works',
+    subtitle: `${works.length} selected work${works.length === 1 ? '' : 's'} · ZIP archive`,
+    bodyHtml: `
+      <p class="hint">Choose the format to save. Works without that format are skipped; files keep their library folder structure inside the ZIP archive.</p>
+      <div class="field" style="max-width:320px;margin-top:10px">
+        <label for="library-save-format">Format</label>
+        <select class="select" id="library-save-format">
+          ${formats.map((format) => `<option value="${esc(format)}" ${format === defaultFormat ? 'selected' : ''}>${esc(format.toUpperCase())} (${counts.get(format)} of ${works.length} work${works.length === 1 ? '' : 's'})</option>`).join('')}
+        </select>
+      </div>
+      <p class="hint" data-save-hint style="margin-top:8px"></p>
+      <div class="modal-note error hidden" data-modal-error style="margin-top:12px"></div>`,
+    footHtml: `<button type="button" class="btn" data-close>Cancel</button>
+      <button type="button" class="btn btn-primary" data-submit-save>${ICONS.download} Save ZIP</button>`,
+  });
+  bindModalCloseButtons(modal);
+  const formatSelect = modal.modalEl.querySelector('#library-save-format');
+  const hintEl = modal.modalEl.querySelector('[data-save-hint]');
+  const errorBox = modal.modalEl.querySelector('[data-modal-error]');
+  const submitBtn = modal.modalEl.querySelector('[data-submit-save]');
+  const updateHint = () => {
+    const format = formatSelect.value;
+    const count = counts.get(format) || 0;
+    const skipped = works.length - count;
+    hintEl.textContent = `Will save ${count} work${count === 1 ? '' : 's'} as ${format.toUpperCase()}`
+      + (skipped ? `; ${skipped} selected work${skipped === 1 ? '' : 's'} skipped (no ${format.toUpperCase()} file).` : '.');
+  };
+  formatSelect.addEventListener('change', updateHint);
+  updateHint();
+  submitBtn.addEventListener('click', async () => {
+    const format = formatSelect.value;
+    submitBtn.disabled = true;
+    errorBox.classList.add('hidden');
+    try {
+      const result = await apiDownload('/api/library/export', {
+        method: 'POST',
+        body: {
+          items: works.map((work) => ({ source: work.source || 'ao3', id: work.id })),
+          format,
+        },
+      });
+      const exported = Number(result.headers.get('X-Exported-Works'));
+      const skipped = Number(result.headers.get('X-Skipped-Works'));
+      triggerBlobDownload(result.blob, `ao3downloader-${format}.zip`);
+      modal.close();
+      const fallback = Number.isFinite(exported) ? exported : works.length;
+      const skippedCount = Number.isFinite(skipped) ? skipped : 0;
+      toast(`Saved ${fallback} work${fallback === 1 ? '' : 's'} as ${format.toUpperCase()}`
+        + (skippedCount ? ` (${skippedCount} skipped).` : '.'), 'success');
+    } catch (err) {
+      errorBox.textContent = err.message;
+      errorBox.classList.remove('hidden');
+      submitBtn.disabled = false;
+    }
+  });
+}
+
 async function onLibraryResultsClick(event) {
   const target = event.target.closest('[data-action], .summary-toggle, .tag-more');
   if (!target) return;
@@ -3549,6 +3681,10 @@ async function onLibraryResultsClick(event) {
   }
   if (action === 'convert-selected') {
     queueLibraryConversion([...lib.selected]);
+    return;
+  }
+  if (action === 'save-selected') {
+    openSaveSelectedModal();
     return;
   }
   if (action === 'convert-selected-force') {

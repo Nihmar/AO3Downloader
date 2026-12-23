@@ -1,15 +1,17 @@
 from __future__ import annotations
 
+import io
 import logging
 import re
 import shutil
+import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -125,6 +127,13 @@ class ConvertRequest(BaseModel):
     source: str | None = None
     all: bool = False
     force: bool = False
+
+
+class ExportRequest(BaseModel):
+    work_ids: list[int] = Field(default_factory=list)
+    items: list[DownloadItemRequest] | None = None
+    source: str = "ao3"
+    format: str = "html"
 
 
 class ProgressRequest(BaseModel):
@@ -970,6 +979,97 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/library/works/{work_id}/progress")
     def library_progress(work_id: int, payload: ProgressRequest):
         return _progress_response("ao3", work_id, payload)
+
+    @app.post("/api/library/export")
+    def library_export(payload: ExportRequest):
+        fmt = str(payload.format or "").strip().lower()
+        if fmt not in MEDIA_TYPES:
+            raise HTTPException(
+                status_code=400, detail=f"Unsupported export format: {fmt or '(empty)'}."
+            )
+        selections: list[tuple[str, int]] = []
+        seen: set[tuple[str, int]] = set()
+        if payload.items:
+            for entry in payload.items:
+                source = entry.source or payload.source or "ao3"
+                try:
+                    source = _lib_source(source)
+                except HTTPException:
+                    continue
+                wid = entry.id if entry.id is not None else entry.work_id
+                if wid is None:
+                    continue
+                key = (source, int(wid))
+                if key in seen:
+                    continue
+                seen.add(key)
+                selections.append(key)
+        else:
+            try:
+                source = _lib_source(payload.source or "ao3")
+            except HTTPException:
+                source = "ao3"
+            for wid in payload.work_ids or []:
+                key = (source, int(wid))
+                if key in seen:
+                    continue
+                seen.add(key)
+                selections.append(key)
+        if not selections:
+            raise HTTPException(status_code=400, detail="No works selected.")
+
+        exported = 0
+        skipped = 0
+        buffer = io.BytesIO()
+        compression = (
+            zipfile.ZIP_STORED if fmt in {"epub", "pdf", "mobi", "azw3"} else zipfile.ZIP_DEFLATED
+        )
+        with (
+            db.connect(settings.db_path) as conn,
+            zipfile.ZipFile(buffer, "w", compression=compression) as archive,
+        ):
+            for source, work_id in selections:
+                work = store.get_work(conn, source=source, work_id=work_id)
+                if work is None:
+                    skipped += 1
+                    continue
+                file = next(
+                    (item for item in work.get("files", []) if item.get("format") == fmt),
+                    None,
+                )
+                if file is None:
+                    skipped += 1
+                    continue
+                try:
+                    path = safe_join(settings.downloads_dir, file["relative_path"])
+                except (ValueError, KeyError):
+                    skipped += 1
+                    continue
+                if not path.is_file():
+                    skipped += 1
+                    continue
+                arcname = str(file["relative_path"]).replace("\\", "/").lstrip("/")
+                if not arcname:
+                    skipped += 1
+                    continue
+                archive.write(path, arcname=arcname)
+                exported += 1
+        if exported == 0:
+            raise HTTPException(
+                status_code=400,
+                detail=f"No selected works have a {fmt.upper()} file in the library.",
+            )
+        buffer.seek(0)
+        filename = f"ao3downloader-{fmt}.zip"
+        return StreamingResponse(
+            buffer,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "X-Exported-Works": str(exported),
+                "X-Skipped-Works": str(skipped),
+            },
+        )
 
     @app.post("/api/library/works/{work_id}/convert-epub")
     def library_convert_epub_one(work_id: int, force: bool = False):

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import copy
+import io
 import math
 import threading
 import time
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1442,6 +1444,74 @@ def test_convert_job_skips_work_without_html(env, monkeypatch):
     assert statuses == {1001: "done", 1002: "skipped"}
     skipped = next(item for item in job["items"] if item["work_id"] == 1002)
     assert "No HTML" in (skipped["error"] or "")
+
+
+def test_library_export_selected_works_zip(env, monkeypatch):
+    api, _app, _fake, settings = env
+    monkeypatch.setattr(epub_lib.EpubImageFetcher, "fetch", lambda self, url: None)
+    seed_html_work(settings, 1001)
+    seed_html_work(settings, 1002)
+    converted = api.post("/api/library/works/1001/convert-epub")
+    assert converted.status_code == 200, converted.text
+
+    response = api.post(
+        "/api/library/export",
+        json={
+            "items": [
+                {"source": "ao3", "id": 1001},
+                {"source": "ao3", "id": 1002},
+            ],
+            "format": "html",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("application/zip")
+    assert "ao3downloader-html.zip" in response.headers["content-disposition"]
+    assert response.headers["x-exported-works"] == "2"
+    assert response.headers["x-skipped-works"] == "0"
+    with db.connect(settings.db_path) as conn:
+        paths = {}
+        for work_id in (1001, 1002):
+            work = store.get_work(conn, source="ao3", work_id=work_id)
+            paths[work_id] = next(
+                file["relative_path"] for file in work["files"] if file["format"] == "html"
+            )
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        assert sorted(archive.namelist()) == sorted(paths.values())
+        for relative in paths.values():
+            expected = safe_join(settings.downloads_dir, relative).read_bytes()
+            assert archive.read(relative) == expected
+
+    epub_response = api.post(
+        "/api/library/export",
+        json={
+            "items": [
+                {"source": "ao3", "id": 1001},
+                {"source": "ao3", "id": 1002},
+            ],
+            "format": "epub",
+        },
+    )
+    assert epub_response.status_code == 200, epub_response.text
+    assert epub_response.headers["x-exported-works"] == "1"
+    assert epub_response.headers["x-skipped-works"] == "1"
+    with db.connect(settings.db_path) as conn:
+        work = store.get_work(conn, source="ao3", work_id=1001)
+        epub_path = next(
+            file["relative_path"] for file in work["files"] if file["format"] == "epub"
+        )
+    with zipfile.ZipFile(io.BytesIO(epub_response.content)) as archive:
+        assert archive.namelist() == [epub_path]
+
+    missing = api.post(
+        "/api/library/export",
+        json={"items": [{"source": "ao3", "id": 1001}], "format": "mobi"},
+    )
+    assert missing.status_code == 400
+    assert "MOBI" in missing.json()["detail"]
+    empty = api.post("/api/library/export", json={"items": [], "format": "html"})
+    assert empty.status_code == 400
+    assert "No works selected" in empty.json()["detail"]
 
 
 def test_missing_file_on_disk_returns_404(env):

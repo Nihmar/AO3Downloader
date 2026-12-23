@@ -61,7 +61,10 @@ The UI is responsive (desktop and mobile) with dark and light themes.
     language, stats, title/author, text search, format
   - Open or save files, view full details, add/re-download formats from AO3,
     check for/update changed works, delete individual files or whole works
-  - Select works in the library for bulk actions
+  - Select works in the library for bulk actions, including **Save selected**
+    in a chosen format: downloads a ZIP archive keeping the library folder
+    structure on the web, or saves the files into the chosen Android folder
+    (works missing that format are skipped and reported)
 - **In-app reader**
   - Reads downloaded HTML works (AO3 download HTML, or the full-work-page
     fallback) chapter by chapter with a contents list, previous/next navigation,

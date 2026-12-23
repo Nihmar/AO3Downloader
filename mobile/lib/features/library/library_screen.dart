@@ -10,6 +10,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../app/providers.dart';
 import '../../core/api_exception.dart';
+import '../../core/device_storage.dart';
 import '../../data/models/library_work.dart';
 import '../../data/models/search_filters.dart';
 import '../../data/models/server_meta.dart';
@@ -37,6 +38,7 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
   int _requestId = 0;
   CancelToken? _cancelToken;
   final Set<String> _selected = {};
+  bool _savingSelected = false;
 
   String _workKey(LibraryWork work) => '${work.source}:${work.id}';
 
@@ -422,6 +424,117 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
     }
   }
 
+  Future<void> _saveSelected() async {
+    if (_selected.isEmpty || _fromCache || _savingSelected) return;
+    final selected = _selectedWorks();
+    if (selected.isEmpty) return;
+    const order = ['html', 'epub', 'pdf', 'mobi', 'azw3'];
+    final counts = <String, int>{};
+    for (final work in selected) {
+      final formats = work.files
+          .map((file) => file.format.trim().toLowerCase())
+          .where((format) => format.isNotEmpty)
+          .toSet();
+      for (final format in formats) {
+        counts[format] = (counts[format] ?? 0) + 1;
+      }
+    }
+    final formats = counts.keys.toList()
+      ..sort((a, b) {
+        final ia = order.indexOf(a);
+        final ib = order.indexOf(b);
+        if (ia != -1 || ib != -1) {
+          return (ia == -1 ? 999 : ia) - (ib == -1 ? 999 : ib);
+        }
+        return a.compareTo(b);
+      });
+    if (formats.isEmpty) {
+      _showMessage('The selected works have no saved files to export.');
+      return;
+    }
+    final format = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('Save selected works'),
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+            child: Text(
+              'Choose the format to save. Works without that format are skipped; files are saved into the selected folder.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+          for (final item in formats)
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(context).pop(item),
+              child: Text(
+                '${item.toUpperCase()} — ${counts[item]} of ${selected.length} work${selected.length == 1 ? '' : 's'}',
+              ),
+            ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Cancel'),
+          ),
+        ],
+      ),
+    );
+    if (format == null || !mounted) return;
+    var folder = ref.read(downloadFolderProvider);
+    if (folder == null) {
+      folder = await ref.read(downloadFolderProvider.notifier).pickFolder();
+      if (folder == null || !mounted) return;
+    }
+    setState(() => _savingSelected = true);
+    var saved = 0;
+    var skipped = 0;
+    var failed = 0;
+    String? lastError;
+    try {
+      for (final work in selected) {
+        final file = work.file(format);
+        if (file == null) {
+          skipped += 1;
+          continue;
+        }
+        try {
+          await ref.read(fileExporterProvider).export(
+            work: work,
+            file: file,
+            folder: folder,
+          );
+          saved += 1;
+        } on DeviceStorageException catch (error) {
+          if (error.permissionDenied) {
+            try {
+              await ref.read(downloadFolderProvider.notifier).clear();
+            } on Object {
+              // Clearing the unusable folder is best-effort.
+            }
+          }
+          failed += 1;
+          lastError = error.message;
+          break;
+        } on Object catch (error) {
+          failed += 1;
+          lastError = '$error';
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _savingSelected = false);
+    }
+    if (!mounted) return;
+    if (saved == 0 && failed > 0) {
+      _showMessage('Could not save selected works: ${lastError ?? 'unknown error'}');
+      return;
+    }
+    final notes = <String>[
+      'Saved $saved ${format.toUpperCase()} file${saved == 1 ? '' : 's'} to "${folder.name}"',
+      if (skipped > 0) '$skipped skipped (no ${format.toUpperCase()})',
+      if (failed > 0) '$failed failed${lastError == null ? '' : ': $lastError'}',
+    ];
+    _showMessage('${notes.join(' · ')}.');
+  }
+
   String? _readableFormat(LibraryWork work) {
     for (final format in const ['html', 'epub', 'pdf']) {
       if (work.file(format) != null) return format;
@@ -681,6 +794,21 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
                             onPressed: _fromCache ? null : () => _convertSelected(force: true),
                             icon: const Icon(Icons.replay_outlined, size: 18),
                             label: Text('Force reconvert (${_selected.length})'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: _fromCache || _savingSelected ? null : _saveSelected,
+                            icon: _savingSelected
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(strokeWidth: 2),
+                                  )
+                                : const Icon(Icons.save_alt_outlined, size: 18),
+                            label: Text(
+                              _savingSelected
+                                  ? 'Saving…'
+                                  : 'Save selected (${_selected.length})',
+                            ),
                           ),
                           OutlinedButton.icon(
                             onPressed: _fromCache ? null : () => _updateWorks(_selectedWorks()),
