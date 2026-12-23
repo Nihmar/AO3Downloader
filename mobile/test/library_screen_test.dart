@@ -69,6 +69,42 @@ ResponseBody _json(Object body) {
   );
 }
 
+Map<String, dynamic> _workJson(int id) {
+  return {
+    'id': id,
+    'title': 'Work $id',
+    'authors': ['alice'],
+    'fandoms': ['Example Fandom'],
+    'rating': 'Explicit',
+    'archive_warnings': [],
+    'categories': ['M/M'],
+    'characters': [],
+    'relationships': [],
+    'additional_tags': ['Fluff'],
+    'word_count': 1000,
+    'chapters_current': 1,
+    'chapters_total': 1,
+    'complete': true,
+    'summary': 'Summary $id.',
+    'kudos': 10,
+    'hits': 20,
+    'bookmarks': 1,
+    'comments': 1,
+    'restricted': false,
+    'url': 'https://archiveofourown.org/works/$id',
+    'folder': 'Example Fandom/alice/Work $id ($id)',
+    'files': [
+      {
+        'format': 'html',
+        'relative_path': 'Example Fandom/alice/Work $id ($id)/Work $id.html',
+        'size': 100,
+        'downloaded_at': '2026-01-01T10:00:00+00:00',
+        'origin': 'ao3',
+      },
+    ],
+  };
+}
+
 void main() {
   testWidgets('library screen lists works and opens details with files', (tester) async {
     final db = AppDatabase(NativeDatabase.memory());
@@ -162,5 +198,69 @@ void main() {
     expect(find.text('Save offline'), findsOneWidget);
     expect(find.text('Save to folder'), findsOneWidget);
     expect(find.text('Convert EPUB'), findsWidgets);
+  });
+
+  testWidgets('select all filtered loads every result page', (tester) async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final temp = Directory.systemTemp.createTempSync('ao3-library-select-all-');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    final searchBodies = <Map<String, dynamic>>[];
+    final dio = Dio(BaseOptions(baseUrl: 'http://test:8000'));
+    dio.httpClientAdapter = _FakeAdapter((options) {
+      if (options.path == '/api/library/search') {
+        final body = Map<String, dynamic>.from(options.data as Map);
+        searchBodies.add(body);
+        final page = body['page'] as int? ?? 1;
+        final perPage = body['per_page'] as int? ?? 20;
+        final all = [for (var id = 1001; id <= 1025; id += 1) _workJson(id)];
+        final start = (page - 1) * perPage;
+        final works = start >= all.length
+            ? const <Map<String, dynamic>>[]
+            : all.skip(start).take(perPage).toList();
+        return _json({
+          'works': works,
+          'total': all.length,
+          'page': page,
+          'pages': (all.length + perPage - 1) ~/ perPage,
+          'per_page': perPage,
+          'filters': {'page': page},
+        });
+      }
+      if (options.path == '/api/library/facets') {
+        return _json({'fandoms': [], 'total_works': 25});
+      }
+      return _json({'detail': 'unexpected'});
+    });
+    final client = ApiClient(baseUrl: 'http://test:8000', dio: dio);
+    final cache = CacheStore(db);
+    final repository = LibraryRepository(client, cache);
+    final fileCache = FileCache(
+      client: client,
+      cache: cache,
+      directoryProvider: () async => temp,
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          metaProvider.overrideWith((ref) async => sampleMeta()),
+          libraryRepositoryProvider.overrideWithValue(repository),
+          fileCacheProvider.overrideWithValue(fileCache),
+        ],
+        child: const MaterialApp(home: Scaffold(body: LibraryScreen())),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Select all filtered'), findsOneWidget);
+    await tester.tap(find.text('Select all filtered'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Convert selected (25)'), findsOneWidget);
+    expect(find.text('Save selected (25)'), findsOneWidget);
+    expect(
+      searchBodies.any((body) => body['per_page'] == 100 && body['page'] == 1),
+      isTrue,
+    );
   });
 }

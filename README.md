@@ -64,7 +64,8 @@ The UI is responsive (desktop and mobile) with dark and light themes.
   - Select works in the library for bulk actions, including **Save selected**
     in a chosen format: downloads a ZIP archive keeping the library folder
     structure on the web, or saves the files into the chosen Android folder
-    (works missing that format are skipped and reported)
+    (works missing that format are skipped and reported); Android's **Select
+    all filtered** loads every matching library page, not just the visible one
 - **In-app reader**
   - Reads downloaded HTML works (AO3 download HTML, or the full-work-page
     fallback) chapter by chapter with a contents list, previous/next navigation,

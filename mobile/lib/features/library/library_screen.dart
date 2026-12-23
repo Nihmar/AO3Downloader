@@ -37,8 +37,11 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
   String? _error;
   int _requestId = 0;
   CancelToken? _cancelToken;
+  CancelToken? _selectAllCancelToken;
   final Set<String> _selected = {};
+  final Map<String, LibraryWork> _selectedWorksByKey = {};
   bool _savingSelected = false;
+  bool _selectingAll = false;
 
   String _workKey(LibraryWork work) => '${work.source}:${work.id}';
 
@@ -55,7 +58,16 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
   @override
   void dispose() {
     _cancelToken?.cancel();
+    _selectAllCancelToken?.cancel();
     super.dispose();
+  }
+
+  void _clearSelection() {
+    _selected.clear();
+    _selectedWorksByKey.clear();
+    _selectAllCancelToken?.cancel();
+    _selectAllCancelToken = null;
+    _selectingAll = false;
   }
 
   void _showMessage(String message, {SnackBarAction? action}) {
@@ -106,13 +118,13 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
         _error = null;
         _errorVisible = false;
         _cancelToken = token;
-        if (clearSelection) _selected.clear();
+        if (clearSelection) _clearSelection();
       });
     } else {
       setState(() {
         _filters = nextFilters;
         _cancelToken = token;
-        if (clearSelection) _selected.clear();
+        if (clearSelection) _clearSelection();
       });
     }
     try {
@@ -127,7 +139,7 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
         _error = null;
         _errorVisible = false;
         _fromCache = response.fromCache;
-        if (clearSelection) _selected.clear();
+        if (clearSelection) _clearSelection();
       });
     } on RequestCancelledException {
       return;
@@ -206,6 +218,8 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
         item.id == updated.id && item.source == updated.source ? updated : item,
     ];
     setState(() {
+      final key = _workKey(updated);
+      if (_selected.contains(key)) _selectedWorksByKey[key] = updated;
       _response = LibrarySearchResponse(
         works: works,
         total: response.total,
@@ -225,7 +239,9 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
         .where((item) => !(item.id == removed.id && item.source == removed.source))
         .toList(growable: false);
     setState(() {
-      _selected.remove(_workKey(removed));
+      final key = _workKey(removed);
+      _selected.remove(key);
+      _selectedWorksByKey.remove(key);
       _response = LibrarySearchResponse(
         works: works,
         total: response.total > 0 ? response.total - 1 : 0,
@@ -315,11 +331,10 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
   }
 
   List<LibraryWork> _selectedWorks() {
-    final works = _response?.works ?? const <LibraryWork>[];
-    return [
-      for (final work in works)
-        if (_selected.contains(_workKey(work))) work,
-    ];
+    return _selected
+        .map((key) => _selectedWorksByKey[key])
+        .whereType<LibraryWork>()
+        .toList(growable: false);
   }
 
   Future<void> _deleteSelected() async {
@@ -373,7 +388,7 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
         ],
       );
       if (!mounted) return;
-      setState(() => _selected.clear());
+      setState(_clearSelection);
       final actionLabel = force ? 'force reconversion' : 'conversion';
       _showMessage(
         'Queued EPUB $actionLabel for ${selected.length} work${selected.length == 1 ? '' : 's'} (job #${job.id}).',
@@ -542,17 +557,82 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
     return null;
   }
 
-  void _toggleSelectPage(List<LibraryWork> works, bool checked) {
-    setState(() {
-      for (final work in works) {
-        final key = _workKey(work);
-        if (checked) {
-          _selected.add(key);
-        } else {
-          _selected.remove(key);
+  void _setWorkSelected(LibraryWork work, bool checked) {
+    final key = _workKey(work);
+    if (checked) {
+      _selected.add(key);
+      _selectedWorksByKey[key] = work;
+    } else {
+      _selected.remove(key);
+      _selectedWorksByKey.remove(key);
+    }
+  }
+
+  Future<void> _toggleSelectAllFiltered() async {
+    if (_fromCache || _loading || _selectingAll) return;
+    final response = _response;
+    if (response == null || response.total <= 0) return;
+    if (_selected.length >= response.total) {
+      setState(_clearSelection);
+      return;
+    }
+    _selectAllCancelToken?.cancel();
+    final token = CancelToken();
+    _selectAllCancelToken = token;
+    setState(() => _selectingAll = true);
+    try {
+      final collected = <String, LibraryWork>{};
+      const perPage = 100;
+      if (response.pages <= 1 && response.perPage == perPage) {
+        for (final work in response.works) {
+          collected[_workKey(work)] = work;
+        }
+      } else if (response.pages <= 1 && response.works.length >= response.total) {
+        for (final work in response.works) {
+          collected[_workKey(work)] = work;
+        }
+      } else {
+        var page = 1;
+        var pages = 1;
+        var total = response.total;
+        while (page <= pages) {
+          final data = await ref
+              .read(libraryRepositoryProvider)
+              .search(_filters, page: page, perPage: perPage, cancelToken: token);
+          if (!mounted || token.isCancelled) return;
+          for (final work in data.works) {
+            collected[_workKey(work)] = work;
+          }
+          total = data.total;
+          pages = data.pages > 0 ? data.pages : (total > 0 ? 1 : 0);
+          if (collected.length >= total || data.works.isEmpty) break;
+          page += 1;
         }
       }
-    });
+      if (!mounted || token.isCancelled) return;
+      setState(() {
+        _selected
+          ..clear()
+          ..addAll(collected.keys);
+        _selectedWorksByKey
+          ..clear()
+          ..addAll(collected);
+        _selectAllCancelToken = null;
+      });
+    } on RequestCancelledException {
+      return;
+    } on ApiException catch (error) {
+      if (mounted) _showMessage('Could not select all filtered works: ${error.message}');
+    } on Object catch (error) {
+      if (mounted) _showMessage('Could not select all filtered works: $error');
+    } finally {
+      if (mounted && _selectAllCancelToken == token) {
+        setState(() {
+          _selectingAll = false;
+          _selectAllCancelToken = null;
+        });
+      }
+    }
   }
 
   @override
@@ -576,8 +656,10 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
     final response = _response;
     final works = response?.works ?? const <LibraryWork>[];
     final activeFilters = _filters.activeFilterCount;
-    final allSelected = works.isNotEmpty && works.every((work) => _selected.contains(_workKey(work)));
-    final someSelected = works.any((work) => _selected.contains(_workKey(work)));
+    final allSelected = response != null &&
+        response.total > 0 &&
+        _selected.length >= response.total;
+    final someSelected = _selected.isNotEmpty;
 
     return RefreshIndicator(
       onRefresh: _refreshAll,
@@ -640,7 +722,7 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
                                         'source': '',
                                       }).withPage(1)
                                     : _filters.withSource(next);
-                                setState(() => _selected.clear());
+                                setState(_clearSelection);
                                 _filters = updated;
                                 unawaited(_loadFacets());
                                 _runSearch(filters: updated, page: 1, clearSelection: true);
@@ -760,9 +842,21 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
                               Checkbox(
                                 value: allSelected ? true : (someSelected ? null : false),
                                 tristate: true,
-                                onChanged: (_) => _toggleSelectPage(works, !allSelected),
+                                onChanged: _fromCache || _selectingAll || _loading
+                                    ? null
+                                    : (_) => _toggleSelectAllFiltered(),
                               ),
-                              const Text('Select page'),
+                              InkWell(
+                                onTap: _fromCache || _selectingAll || _loading
+                                    ? null
+                                    : _toggleSelectAllFiltered,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(vertical: 8),
+                                  child: Text(
+                                    _selectingAll ? 'Selecting…' : 'Select all filtered',
+                                  ),
+                                ),
+                              ),
                             ],
                           ),
                         Text(
@@ -886,14 +980,7 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
                         work: work,
                         selected: _selected.contains(_workKey(work)),
                         onSelectionChanged: (checked) {
-                          setState(() {
-                            final key = _workKey(work);
-                            if (checked) {
-                              _selected.add(key);
-                            } else {
-                              _selected.remove(key);
-                            }
-                          });
+                          setState(() => _setWorkSelected(work, checked));
                         },
                         onOpenDetails: () => _openDetails(work, meta),
                         onRead: _readableFormat(work) == null
