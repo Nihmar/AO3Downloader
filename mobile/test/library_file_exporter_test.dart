@@ -197,6 +197,7 @@ void main() {
       expect(options.method, 'POST');
       final body = options.data as Map;
       expect(body['format'], 'html');
+      expect(body['flat'], isTrue);
       expect((body['items'] as List), hasLength(2));
       final bytes = utf8.encode('PK-zip-bytes');
       return ResponseBody.fromBytes(
@@ -230,6 +231,7 @@ void main() {
         {'source': 'ffn', 'id': 2001},
       ],
       format: 'html',
+      flat: true,
       folder: const DownloadFolder(uri: 'content://tree/folder', name: 'AO3 Books'),
     );
     expect(calls, 1);

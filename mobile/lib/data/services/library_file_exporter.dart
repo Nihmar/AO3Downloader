@@ -168,6 +168,7 @@ class LibraryFileExporter {
     required List<Map<String, Object?>> items,
     required String format,
     required DownloadFolder folder,
+    bool flat = false,
     void Function(double? progress)? onProgress,
     CancelToken? cancelToken,
   }) async {
@@ -187,7 +188,7 @@ class LibraryFileExporter {
       final result = await client.postDownloadToFile(
         '/api/library/export',
         tempFile.path,
-        body: {'items': items, 'format': normalizedFormat},
+        body: {'items': items, 'format': normalizedFormat, 'flat': flat},
         onProgress: (received, total) {
           onProgress?.call(total > 0 ? received / total : null);
         },

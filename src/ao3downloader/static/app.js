@@ -3582,13 +3582,20 @@ function openSaveSelectedModal() {
       }
     },
     bodyHtml: `
-      <p class="hint">Choose the format to save. Works without that format are skipped; files keep their library folder structure inside the ZIP archive.</p>
+      <p class="hint">Choose the format to save. Works without that format are skipped; by default files keep their library folder structure inside the ZIP archive.</p>
       <div class="field" style="max-width:320px;margin-top:10px">
         <label for="library-save-format">Format</label>
         <select class="select" id="library-save-format">
           ${formats.map((format) => `<option value="${esc(format)}" ${format === defaultFormat ? 'selected' : ''}>${esc(format.toUpperCase())} (${counts.get(format)} of ${works.length} work${works.length === 1 ? '' : 's'})</option>`).join('')}
         </select>
       </div>
+      <label class="check-row" for="library-save-flat" style="margin-top:10px;align-items:flex-start">
+        <input type="checkbox" id="library-save-flat" />
+        <span>
+          <strong>Flat files (no subfolders)</strong>
+          <span class="hint" style="display:block">Store all files at the root of the ZIP instead of recreating the library folder structure.</span>
+        </span>
+      </label>
       <p class="hint" data-save-hint style="margin-top:8px"></p>
       <div class="modal-note error hidden" data-modal-error style="margin-top:12px"></div>`,
     footHtml: `<button type="button" class="btn" data-close>Cancel</button>
@@ -3596,6 +3603,7 @@ function openSaveSelectedModal() {
   });
   bindModalCloseButtons(modal);
   const formatSelect = modal.modalEl.querySelector('#library-save-format');
+  const flatInput = modal.modalEl.querySelector('#library-save-flat');
   const hintEl = modal.modalEl.querySelector('[data-save-hint]');
   const errorBox = modal.modalEl.querySelector('[data-modal-error]');
   const submitBtn = modal.modalEl.querySelector('[data-submit-save]');
@@ -3603,10 +3611,12 @@ function openSaveSelectedModal() {
     const format = formatSelect.value;
     const count = counts.get(format) || 0;
     const skipped = works.length - count;
-    hintEl.textContent = `Will save ${count} work${count === 1 ? '' : 's'} as ${format.toUpperCase()}`
+    const layout = flatInput?.checked ? 'flat (no subfolders)' : 'preserving the library folder structure';
+    hintEl.textContent = `Will save ${count} work${count === 1 ? '' : 's'} as ${format.toUpperCase()}, ${layout}`
       + (skipped ? `; ${skipped} selected work${skipped === 1 ? '' : 's'} skipped (no ${format.toUpperCase()} file).` : '.');
   };
   formatSelect.addEventListener('change', updateHint);
+  if (flatInput) flatInput.addEventListener('change', updateHint);
   updateHint();
   submitBtn.addEventListener('click', async () => {
     const format = formatSelect.value;
@@ -3622,6 +3632,7 @@ function openSaveSelectedModal() {
         body: {
           items: works.map((work) => ({ source: work.source || 'ao3', id: work.id })),
           format,
+          flat: Boolean(flatInput?.checked),
         },
       });
       if (saveController === controller) saveController = null;

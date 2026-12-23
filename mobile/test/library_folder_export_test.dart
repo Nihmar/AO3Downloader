@@ -106,6 +106,7 @@ final class _FakeExporter extends LibraryFileExporter {
   List<Map<String, Object?>>? archiveItems;
   String? archiveFormat;
   String? archiveFolderUri;
+  bool? archiveFlat;
   Completer<ExportedLibraryArchive>? archiveCompleter;
   CancelToken? lastCancelToken;
 
@@ -114,12 +115,14 @@ final class _FakeExporter extends LibraryFileExporter {
     required List<Map<String, Object?>> items,
     required String format,
     required DownloadFolder folder,
+    bool flat = false,
     void Function(double? progress)? onProgress,
     CancelToken? cancelToken,
   }) async {
     archiveItems = items;
     archiveFormat = format;
     archiveFolderUri = folder.uri;
+    archiveFlat = flat;
     lastCancelToken = cancelToken;
     if (archiveCompleter != null) {
       cancelToken?.whenCancel.then((_) {
@@ -364,10 +367,12 @@ void main() {
     expect(find.text('Save selected (1)'), findsOneWidget);
     await tester.tap(find.text('Save selected (1)'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('HTML — 1 of 1 work'));
+    expect(find.text('Format'), findsOneWidget);
+    await tester.tap(find.text('Save ZIP'));
     await tester.pumpAndSettle();
 
     expect(exporter.archiveFormat, 'html');
+    expect(exporter.archiveFlat, isFalse);
     expect(exporter.archiveFolderUri, 'content://tree/books');
     expect(exporter.archiveItems, [
       {'source': 'ao3', 'id': 1001},
@@ -464,7 +469,7 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('Save selected (1)'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('HTML — 1 of 1 work'));
+    await tester.tap(find.text('Save ZIP'));
     await tester.pump();
     await tester.pump();
 

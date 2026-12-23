@@ -41,7 +41,7 @@ from .jobs import (
 )
 from .library import store
 from .library.epub import EpubConversionError, EpubImageFetcher, convert_work_to_epub
-from .library.paths import safe_join
+from .library.paths import safe_join, sanitize_component
 from .library.reader_images import collect_image_sources, fetch_reader_image
 from .sources import SourceNotAvailableError, SourceRegistry, normalize_source_id
 from .sources.ffn.book import parse_ffn_html
@@ -136,6 +136,7 @@ class ExportRequest(BaseModel):
     items: list[DownloadItemRequest] | None = None
     source: str = "ao3"
     format: str = "html"
+    flat: bool = False
 
 
 class ProgressRequest(BaseModel):
@@ -1030,6 +1031,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         compression = (
             zipfile.ZIP_STORED if fmt in {"epub", "pdf", "mobi", "azw3"} else zipfile.ZIP_DEFLATED
         )
+        used_flat_names: set[str] = set()
+
+        def flat_arcname(source: str, work: dict, work_id: int) -> str:
+            source_prefix = {
+                "ffn": "FFN - ",
+                "wattpad": "Wattpad - ",
+            }.get(source, "")
+            title = str(work.get("title") or f"Work {work_id}")
+            base = sanitize_component(
+                f"{source_prefix}{title} ({work_id})",
+                f"work-{work_id}",
+                max_length=120,
+            )
+            candidate = f"{base}.{fmt}"
+            counter = 2
+            while candidate.casefold() in used_flat_names:
+                candidate = f"{base} ({counter}).{fmt}"
+                counter += 1
+            used_flat_names.add(candidate.casefold())
+            return candidate
+
         try:
             with (
                 db.connect(settings.db_path) as conn,
@@ -1055,7 +1077,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if not path.is_file():
                         skipped += 1
                         continue
-                    arcname = str(file["relative_path"]).replace("\\", "/").lstrip("/")
+                    if payload.flat:
+                        arcname = flat_arcname(source, work, work_id)
+                    else:
+                        arcname = str(file["relative_path"]).replace("\\", "/").lstrip("/")
                     if not arcname:
                         skipped += 1
                         continue

@@ -1483,6 +1483,27 @@ def test_library_export_selected_works_zip(env, monkeypatch):
             assert archive.read(relative) == expected
     assert list((settings.data_dir / "tmp").glob("export-*.zip")) == []
 
+    flat_response = api.post(
+        "/api/library/export",
+        json={
+            "items": [
+                {"source": "ao3", "id": 1001},
+                {"source": "ao3", "id": 1002},
+            ],
+            "format": "html",
+            "flat": True,
+        },
+    )
+    assert flat_response.status_code == 200, flat_response.text
+    with zipfile.ZipFile(io.BytesIO(flat_response.content)) as archive:
+        flat_names = sorted(archive.namelist())
+        assert flat_names == ["Second Work (1002).html", "The First Work (1001).html"]
+        assert all("/" not in name for name in flat_names)
+        assert (
+            archive.read("The First Work (1001).html")
+            == safe_join(settings.downloads_dir, paths[1001]).read_bytes()
+        )
+
     epub_response = api.post(
         "/api/library/export",
         json={

@@ -64,8 +64,10 @@ The UI is responsive (desktop and mobile) with dark and light themes.
   - Select works in the library for bulk actions, including **Save selected**
     in a chosen format: downloads a ZIP archive keeping the library folder
     structure on the web, or saves one ZIP archive into the chosen Android
-    folder (works missing that format are skipped and reported). The save can
-    be cancelled from the client, and the server builds large exports as a
+    folder (works missing that format are skipped and reported). A **Flat files
+    (no subfolders)** option stores every file at the root of the ZIP with
+    unique work names instead of recreating the library tree. The save can be
+    cancelled from the client, and the server builds large exports as a
     temporary ZIP on disk, streams it to the client, then removes the temporary
     file; Android's **Select all filtered** loads every matching library page,
     not just the visible one

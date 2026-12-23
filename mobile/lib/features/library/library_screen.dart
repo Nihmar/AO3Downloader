@@ -476,33 +476,68 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
       _showMessage('The selected works have no saved files to export.');
       return;
     }
-    final format = await showDialog<String>(
+    final choice = await showDialog<({String format, bool flat})>(
       context: context,
-      builder: (context) => SimpleDialog(
-        title: const Text('Save selected works'),
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
-            child: Text(
-              'Choose the format to save. Works without that format are skipped; files are saved into the selected folder.',
-              style: Theme.of(context).textTheme.bodySmall,
+      builder: (context) {
+        var chosenFormat = formats.first;
+        var flat = false;
+        return StatefulBuilder(
+          builder: (context, setLocalState) => AlertDialog(
+            title: const Text('Save selected works'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Choose the format to save. Works without that format are skipped; the archive is saved into the selected folder.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  initialValue: chosenFormat,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Format', isDense: true),
+                  items: [
+                    for (final item in formats)
+                      DropdownMenuItem(
+                        value: item,
+                        child: Text(
+                          '${item.toUpperCase()} — ${counts[item]} of ${selected.length} work${selected.length == 1 ? '' : 's'}',
+                        ),
+                      ),
+                  ],
+                  onChanged: (value) {
+                    if (value != null) setLocalState(() => chosenFormat = value);
+                  },
+                ),
+                const SizedBox(height: 8),
+                CheckboxListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  value: flat,
+                  onChanged: (value) => setLocalState(() => flat = value ?? false),
+                  title: const Text('Flat files (no subfolders)'),
+                  subtitle: const Text(
+                    'Store all files at the root of the ZIP instead of recreating the library folder structure.',
+                  ),
+                ),
+              ],
             ),
-          ),
-          for (final item in formats)
-            SimpleDialogOption(
-              onPressed: () => Navigator.of(context).pop(item),
-              child: Text(
-                '${item.toUpperCase()} — ${counts[item]} of ${selected.length} work${selected.length == 1 ? '' : 's'}',
+            actions: [
+              TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
+              FilledButton(
+                onPressed: () => Navigator.of(context).pop((format: chosenFormat, flat: flat)),
+                child: const Text('Save ZIP'),
               ),
-            ),
-          SimpleDialogOption(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Cancel'),
+            ],
           ),
-        ],
-      ),
+        );
+      },
     );
-    if (format == null || !mounted) return;
+    if (choice == null || !mounted) return;
+    final format = choice.format;
+    final flat = choice.flat;
     var folder = ref.read(downloadFolderProvider);
     if (folder == null) {
       folder = await ref.read(downloadFolderProvider.notifier).pickFolder();
@@ -521,6 +556,7 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
         ],
         format: format,
         folder: folder,
+        flat: flat,
         onProgress: null,
         cancelToken: cancelToken,
       );
