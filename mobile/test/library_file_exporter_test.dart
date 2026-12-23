@@ -184,6 +184,64 @@ void main() {
     expect(File(storage.savedSourcePath!).existsSync(), isTrue);
   });
 
+  test('downloads selected works as one ZIP archive', () async {
+    final temp = await Directory.systemTemp.createTemp('ao3-export-archive-test-');
+    addTearDown(() => temp.delete(recursive: true));
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    var calls = 0;
+    final dio = Dio(BaseOptions(baseUrl: 'http://test:8000'));
+    dio.httpClientAdapter = _FakeAdapter((options) {
+      calls += 1;
+      expect(options.path, '/api/library/export');
+      expect(options.method, 'POST');
+      final body = options.data as Map;
+      expect(body['format'], 'html');
+      expect((body['items'] as List), hasLength(2));
+      final bytes = utf8.encode('PK-zip-bytes');
+      return ResponseBody.fromBytes(
+        Uint8List.fromList(bytes),
+        200,
+        headers: {
+          Headers.contentTypeHeader: ['application/zip'],
+          'x-exported-works': ['2'],
+          'x-skipped-works': ['1'],
+        },
+      );
+    });
+    final client = ApiClient(baseUrl: 'http://test:8000', dio: dio);
+    final cache = CacheStore(db);
+    final fileCache = FileCache(
+      client: client,
+      cache: cache,
+      directoryProvider: () async => Directory('${temp.path}/offline'),
+    );
+    final storage = _FakeFolderStorage();
+    final exportDir = Directory('${temp.path}/exports');
+    final exporter = LibraryFileExporter(
+      client: client,
+      fileCache: fileCache,
+      storage: storage,
+      tempDirectoryProvider: () async => exportDir,
+    );
+    final result = await exporter.exportArchive(
+      items: [
+        {'source': 'ao3', 'id': 1001},
+        {'source': 'ffn', 'id': 2001},
+      ],
+      format: 'html',
+      folder: const DownloadFolder(uri: 'content://tree/folder', name: 'AO3 Books'),
+    );
+    expect(calls, 1);
+    expect(result.fileName, 'ao3downloader-html.zip');
+    expect(result.folderName, 'AO3 Books');
+    expect(result.exportedWorks, 2);
+    expect(result.skippedWorks, 1);
+    expect(storage.savedMimeType, 'application/zip');
+    expect(storage.savedContent, 'PK-zip-bytes');
+    expect(exportDir.existsSync() ? exportDir.listSync() : const [], isEmpty);
+  });
+
   test('builds safe, collision-resistant export file names', () {
     final work = _work(id: 42, title: 'A/B: C?');
     final file = work.files.single;

@@ -3,6 +3,7 @@ library;
 
 import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -24,6 +25,22 @@ final class ExportedLibraryFile {
   final String fileName;
   final String folderName;
   final String uri;
+}
+
+final class ExportedLibraryArchive {
+  const ExportedLibraryArchive({
+    required this.fileName,
+    required this.folderName,
+    required this.uri,
+    required this.exportedWorks,
+    required this.skippedWorks,
+  });
+
+  final String fileName;
+  final String folderName;
+  final String uri;
+  final int exportedWorks;
+  final int skippedWorks;
 }
 
 class LibraryFileExporter {
@@ -141,6 +158,65 @@ class LibraryFileExporter {
         } on FileSystemException {
           // Best-effort cleanup of the temporary download.
         }
+      }
+    }
+  }
+
+  /// Downloads one server-generated ZIP archive with the selected works in
+  /// [format] and saves it into [folder] via SAF.
+  Future<ExportedLibraryArchive> exportArchive({
+    required List<Map<String, Object?>> items,
+    required String format,
+    required DownloadFolder folder,
+    void Function(double? progress)? onProgress,
+    CancelToken? cancelToken,
+  }) async {
+    final normalizedFormat = format.trim().toLowerCase();
+    if (!FileCache.allowedFormats.contains(normalizedFormat)) {
+      throw ArgumentError.value(format, 'format', 'Unsupported format');
+    }
+    final tempDir = await tempDirectoryProvider();
+    await tempDir.create(recursive: true);
+    final tempFile = File(
+      p.join(
+        tempDir.path,
+        'export_selected_${normalizedFormat}_${DateTime.now().microsecondsSinceEpoch}.zip',
+      ),
+    );
+    try {
+      final result = await client.postDownloadToFile(
+        '/api/library/export',
+        tempFile.path,
+        body: {'items': items, 'format': normalizedFormat},
+        onProgress: (received, total) {
+          onProgress?.call(total > 0 ? received / total : null);
+        },
+        cancelToken: cancelToken,
+      );
+      final fileName = 'ao3downloader-$normalizedFormat.zip';
+      final saved = await storage.saveFile(
+        treeUri: folder.uri,
+        sourcePath: tempFile.path,
+        fileName: fileName,
+        mimeType: 'application/zip',
+      );
+      int headerInt(String key) {
+        final value = int.tryParse(result.headers[key] ?? '');
+        return value ?? 0;
+      }
+
+      return ExportedLibraryArchive(
+        fileName: saved.name,
+        folderName: folder.name,
+        uri: saved.uri,
+        exportedWorks: headerInt('x-exported-works'),
+        skippedWorks: headerInt('x-skipped-works'),
+      );
+    } finally {
+      try {
+        if (await tempFile.exists()) await tempFile.delete();
+      } on FileSystemException {
+        // Best-effort cleanup of the temporary download.
       }
     }
   }

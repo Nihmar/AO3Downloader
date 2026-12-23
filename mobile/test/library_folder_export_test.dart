@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:ao3downloader_mobile/app/providers.dart';
 import 'package:ao3downloader_mobile/core/api_client.dart';
+import 'package:ao3downloader_mobile/core/api_exception.dart';
 import 'package:ao3downloader_mobile/core/device_storage.dart';
 import 'package:ao3downloader_mobile/core/preferences/app_preferences.dart';
 import 'package:ao3downloader_mobile/data/cache/app_database.dart';
@@ -102,6 +103,41 @@ final class _FakeExporter extends LibraryFileExporter {
   String? exportedFolderName;
   String? exportedWorkTitle;
   String? exportedFormat;
+  List<Map<String, Object?>>? archiveItems;
+  String? archiveFormat;
+  String? archiveFolderUri;
+  Completer<ExportedLibraryArchive>? archiveCompleter;
+  CancelToken? lastCancelToken;
+
+  @override
+  Future<ExportedLibraryArchive> exportArchive({
+    required List<Map<String, Object?>> items,
+    required String format,
+    required DownloadFolder folder,
+    void Function(double? progress)? onProgress,
+    CancelToken? cancelToken,
+  }) async {
+    archiveItems = items;
+    archiveFormat = format;
+    archiveFolderUri = folder.uri;
+    lastCancelToken = cancelToken;
+    if (archiveCompleter != null) {
+      cancelToken?.whenCancel.then((_) {
+        if (!archiveCompleter!.isCompleted) {
+          archiveCompleter!.completeError(const RequestCancelledException());
+        }
+      });
+      return archiveCompleter!.future;
+    }
+    onProgress?.call(1);
+    return ExportedLibraryArchive(
+      fileName: 'ao3downloader-$format.zip',
+      folderName: folder.name,
+      uri: '${folder.uri}/archive.zip',
+      exportedWorks: items.length,
+      skippedWorks: 0,
+    );
+  }
 
   @override
   Future<ExportedLibraryFile> export({
@@ -237,5 +273,207 @@ void main() {
     expect(exporter.exportedFormat, 'html');
     expect(prefs.downloadFolder?.name, 'AO3 Books');
     expect(find.textContaining('AO3 Books'), findsWidgets);
+  });
+
+  testWidgets('library screen saves selected works as one archive', (tester) async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final temp = Directory.systemTemp.createTempSync('ao3-selected-archive-test-');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    SharedPreferences.setMockInitialValues({});
+    final prefs = AppPreferences(await SharedPreferences.getInstance());
+    final dio = Dio(BaseOptions(baseUrl: 'http://test:8000'));
+    dio.httpClientAdapter = _FakeAdapter((options) {
+      if (options.path == '/api/library/search') {
+        return _json({
+          'works': [
+            {
+              'id': 1001,
+              'title': 'The First Work',
+              'authors': ['alice'],
+              'fandoms': ['Example Fandom'],
+              'rating': 'Explicit',
+              'archive_warnings': [],
+              'categories': ['M/M'],
+              'characters': [],
+              'relationships': [],
+              'additional_tags': ['Fluff'],
+              'word_count': 12345,
+              'chapters_current': 3,
+              'chapters_total': 3,
+              'complete': true,
+              'summary': 'A summary of the first work.',
+              'kudos': 200,
+              'hits': 4000,
+              'bookmarks': 30,
+              'comments': 10,
+              'restricted': false,
+              'url': 'https://archiveofourown.org/works/1001',
+              'folder': 'Example Fandom/alice/The First Work (1001)',
+              'files': [
+                {
+                  'format': 'html',
+                  'relative_path': 'Example Fandom/alice/The First Work (1001)/The First Work.html',
+                  'size': 1234,
+                  'downloaded_at': '2026-01-01T10:00:00+00:00',
+                  'origin': 'ao3',
+                },
+              ],
+            },
+          ],
+          'total': 1,
+          'page': 1,
+          'pages': 1,
+          'per_page': 20,
+          'filters': {'page': 1},
+        });
+      }
+      if (options.path == '/api/library/facets') {
+        return _json({'fandoms': [], 'total_works': 1});
+      }
+      return _json({'detail': 'unexpected ${options.path}'});
+    });
+    final client = ApiClient(baseUrl: 'http://test:8000', dio: dio);
+    final cache = CacheStore(db);
+    final repository = LibraryRepository(client, cache);
+    final fileCache = FileCache(
+      client: client,
+      cache: cache,
+      directoryProvider: () async => Directory('${temp.path}/offline'),
+    );
+    final storage = _FakeStorage();
+    final exporter = _FakeExporter(client: client, fileCache: fileCache, storage: storage);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          preferencesProvider.overrideWithValue(prefs),
+          metaProvider.overrideWith((ref) async => _sampleMeta()),
+          libraryRepositoryProvider.overrideWithValue(repository),
+          fileCacheProvider.overrideWithValue(fileCache),
+          deviceStorageProvider.overrideWithValue(storage),
+          fileExporterProvider.overrideWithValue(exporter),
+        ],
+        child: const MaterialApp(home: Scaffold(body: LibraryScreen())),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byType(Checkbox).last);
+    await tester.pump();
+    expect(find.text('Save selected (1)'), findsOneWidget);
+    await tester.tap(find.text('Save selected (1)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('HTML — 1 of 1 work'));
+    await tester.pumpAndSettle();
+
+    expect(exporter.archiveFormat, 'html');
+    expect(exporter.archiveFolderUri, 'content://tree/books');
+    expect(exporter.archiveItems, [
+      {'source': 'ao3', 'id': 1001},
+    ]);
+    expect(find.textContaining('ao3downloader-html.zip'), findsWidgets);
+  });
+
+  testWidgets('library screen can cancel saving selected works', (tester) async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final temp = Directory.systemTemp.createTempSync('ao3-selected-archive-cancel-test-');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    SharedPreferences.setMockInitialValues({});
+    final prefs = AppPreferences(await SharedPreferences.getInstance());
+    final dio = Dio(BaseOptions(baseUrl: 'http://test:8000'));
+    dio.httpClientAdapter = _FakeAdapter((options) {
+      if (options.path == '/api/library/search') {
+        return _json({
+          'works': [
+            {
+              'id': 1001,
+              'title': 'The First Work',
+              'authors': ['alice'],
+              'fandoms': ['Example Fandom'],
+              'rating': 'Explicit',
+              'archive_warnings': [],
+              'categories': ['M/M'],
+              'characters': [],
+              'relationships': [],
+              'additional_tags': ['Fluff'],
+              'word_count': 12345,
+              'chapters_current': 3,
+              'chapters_total': 3,
+              'complete': true,
+              'summary': 'A summary of the first work.',
+              'kudos': 200,
+              'hits': 4000,
+              'bookmarks': 30,
+              'comments': 10,
+              'restricted': false,
+              'url': 'https://archiveofourown.org/works/1001',
+              'folder': 'Example Fandom/alice/The First Work (1001)',
+              'files': [
+                {
+                  'format': 'html',
+                  'relative_path': 'Example Fandom/alice/The First Work (1001)/The First Work.html',
+                  'size': 1234,
+                  'downloaded_at': '2026-01-01T10:00:00+00:00',
+                  'origin': 'ao3',
+                },
+              ],
+            },
+          ],
+          'total': 1,
+          'page': 1,
+          'pages': 1,
+          'per_page': 20,
+          'filters': {'page': 1},
+        });
+      }
+      if (options.path == '/api/library/facets') {
+        return _json({'fandoms': [], 'total_works': 1});
+      }
+      return _json({'detail': 'unexpected ${options.path}'});
+    });
+    final client = ApiClient(baseUrl: 'http://test:8000', dio: dio);
+    final cache = CacheStore(db);
+    final repository = LibraryRepository(client, cache);
+    final fileCache = FileCache(
+      client: client,
+      cache: cache,
+      directoryProvider: () async => Directory('${temp.path}/offline'),
+    );
+    final storage = _FakeStorage();
+    final exporter = _FakeExporter(client: client, fileCache: fileCache, storage: storage)
+      ..archiveCompleter = Completer<ExportedLibraryArchive>();
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          preferencesProvider.overrideWithValue(prefs),
+          metaProvider.overrideWith((ref) async => _sampleMeta()),
+          libraryRepositoryProvider.overrideWithValue(repository),
+          fileCacheProvider.overrideWithValue(fileCache),
+          deviceStorageProvider.overrideWithValue(storage),
+          fileExporterProvider.overrideWithValue(exporter),
+        ],
+        child: const MaterialApp(home: Scaffold(body: LibraryScreen())),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byType(Checkbox).last);
+    await tester.pump();
+    await tester.tap(find.text('Save selected (1)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('HTML — 1 of 1 work'));
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.text('Cancel save'), findsOneWidget);
+    await tester.tap(find.text('Cancel save'));
+    await tester.pumpAndSettle();
+
+    expect(exporter.lastCancelToken?.isCancelled, isTrue);
+    expect(find.textContaining('Save cancelled'), findsOneWidget);
+    expect(find.text('Save selected (1)'), findsOneWidget);
   });
 }

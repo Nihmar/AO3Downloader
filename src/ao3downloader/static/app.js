@@ -416,9 +416,10 @@ async function api(path, { method = 'GET', body, params, signal } = {}) {
   return data;
 }
 
-async function apiDownload(path, { method = 'POST', body } = {}) {
+async function apiDownload(path, { method = 'POST', body, signal } = {}) {
   const url = new URL(path, window.location.origin);
   const options = { method, headers: {} };
+  if (signal) options.signal = signal;
   if (body !== undefined) {
     options.headers['Content-Type'] = 'application/json';
     options.body = JSON.stringify(body);
@@ -427,6 +428,7 @@ async function apiDownload(path, { method = 'POST', body } = {}) {
   try {
     response = await fetch(url, options);
   } catch (err) {
+    if (err && err.name === 'AbortError') throw err;
     throw new Error('Could not reach the AO3Downloader server. Is it still running?');
   }
   if (!response.ok) {
@@ -3569,9 +3571,16 @@ function openSaveSelectedModal() {
   if (!defaultFormat) {
     defaultFormat = [...formats].sort((a, b) => (counts.get(b) || 0) - (counts.get(a) || 0))[0];
   }
+  let saveController = null;
   const modal = openModal({
     title: 'Save selected works',
     subtitle: `${works.length} selected work${works.length === 1 ? '' : 's'} · ZIP archive`,
+    onClose: () => {
+      if (saveController) {
+        saveController.abort();
+        saveController = null;
+      }
+    },
     bodyHtml: `
       <p class="hint">Choose the format to save. Works without that format are skipped; files keep their library folder structure inside the ZIP archive.</p>
       <div class="field" style="max-width:320px;margin-top:10px">
@@ -3601,16 +3610,21 @@ function openSaveSelectedModal() {
   updateHint();
   submitBtn.addEventListener('click', async () => {
     const format = formatSelect.value;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    saveController = controller;
     submitBtn.disabled = true;
+    submitBtn.textContent = 'Saving…';
     errorBox.classList.add('hidden');
     try {
       const result = await apiDownload('/api/library/export', {
         method: 'POST',
+        signal: controller ? controller.signal : undefined,
         body: {
           items: works.map((work) => ({ source: work.source || 'ao3', id: work.id })),
           format,
         },
       });
+      if (saveController === controller) saveController = null;
       const exported = Number(result.headers.get('X-Exported-Works'));
       const skipped = Number(result.headers.get('X-Skipped-Works'));
       triggerBlobDownload(result.blob, `ao3downloader-${format}.zip`);
@@ -3620,6 +3634,12 @@ function openSaveSelectedModal() {
       toast(`Saved ${fallback} work${fallback === 1 ? '' : 's'} as ${format.toUpperCase()}`
         + (skippedCount ? ` (${skippedCount} skipped).` : '.'), 'success');
     } catch (err) {
+      if (saveController === controller) saveController = null;
+      if (err && err.name === 'AbortError') {
+        toast('Save cancelled.', 'info');
+        return;
+      }
+      submitBtn.textContent = 'Save ZIP';
       errorBox.textContent = err.message;
       errorBox.classList.remove('hidden');
       submitBtn.disabled = false;

@@ -41,6 +41,8 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
   final Set<String> _selected = {};
   final Map<String, LibraryWork> _selectedWorksByKey = {};
   bool _savingSelected = false;
+  bool _cancellingSave = false;
+  CancelToken? _saveSelectedCancelToken;
   bool _selectingAll = false;
 
   String _workKey(LibraryWork work) => '${work.source}:${work.id}';
@@ -59,6 +61,7 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
   void dispose() {
     _cancelToken?.cancel();
     _selectAllCancelToken?.cancel();
+    _saveSelectedCancelToken?.cancel();
     super.dispose();
   }
 
@@ -439,6 +442,12 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
     }
   }
 
+  void _cancelSaveSelected() {
+    if (!_savingSelected || _cancellingSave) return;
+    setState(() => _cancellingSave = true);
+    _saveSelectedCancelToken?.cancel('Cancelled by user');
+  }
+
   Future<void> _saveSelected() async {
     if (_selected.isEmpty || _fromCache || _savingSelected) return;
     final selected = _selectedWorks();
@@ -499,55 +508,53 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
       folder = await ref.read(downloadFolderProvider.notifier).pickFolder();
       if (folder == null || !mounted) return;
     }
-    setState(() => _savingSelected = true);
-    var saved = 0;
-    var skipped = 0;
-    var failed = 0;
-    String? lastError;
+    final cancelToken = CancelToken();
+    _saveSelectedCancelToken = cancelToken;
+    setState(() {
+      _savingSelected = true;
+      _cancellingSave = false;
+    });
     try {
-      for (final work in selected) {
-        final file = work.file(format);
-        if (file == null) {
-          skipped += 1;
-          continue;
-        }
+      final archive = await ref.read(fileExporterProvider).exportArchive(
+        items: [
+          for (final work in selected) {'source': work.source, 'id': work.id},
+        ],
+        format: format,
+        folder: folder,
+        onProgress: null,
+        cancelToken: cancelToken,
+      );
+      if (!mounted) return;
+      final skipped = archive.skippedWorks;
+      final notes = <String>[
+        'Saved ${archive.exportedWorks} ${format.toUpperCase()} file${archive.exportedWorks == 1 ? '' : 's'} as ZIP to "${archive.folderName}": ${archive.fileName}',
+        if (skipped > 0) '$skipped work${skipped == 1 ? '' : 's'} skipped (no ${format.toUpperCase()})',
+      ];
+      _showMessage('${notes.join(' · ')}.');
+    } on RequestCancelledException {
+      if (mounted) _showMessage('Save cancelled.');
+    } on DeviceStorageException catch (error) {
+      if (error.permissionDenied) {
         try {
-          await ref.read(fileExporterProvider).export(
-            work: work,
-            file: file,
-            folder: folder,
-          );
-          saved += 1;
-        } on DeviceStorageException catch (error) {
-          if (error.permissionDenied) {
-            try {
-              await ref.read(downloadFolderProvider.notifier).clear();
-            } on Object {
-              // Clearing the unusable folder is best-effort.
-            }
-          }
-          failed += 1;
-          lastError = error.message;
-          break;
-        } on Object catch (error) {
-          failed += 1;
-          lastError = '$error';
+          await ref.read(downloadFolderProvider.notifier).clear();
+        } on Object {
+          // Clearing the unusable folder is best-effort.
         }
       }
+      if (mounted) _showMessage('Could not save selected works: ${error.message}');
+    } on ApiException catch (error) {
+      if (mounted) _showMessage('Could not save selected works: ${error.message}');
+    } on Object catch (error) {
+      if (mounted) _showMessage('Could not save selected works: $error');
     } finally {
-      if (mounted) setState(() => _savingSelected = false);
+      if (_saveSelectedCancelToken == cancelToken) _saveSelectedCancelToken = null;
+      if (mounted) {
+        setState(() {
+          _savingSelected = false;
+          _cancellingSave = false;
+        });
+      }
     }
-    if (!mounted) return;
-    if (saved == 0 && failed > 0) {
-      _showMessage('Could not save selected works: ${lastError ?? 'unknown error'}');
-      return;
-    }
-    final notes = <String>[
-      'Saved $saved ${format.toUpperCase()} file${saved == 1 ? '' : 's'} to "${folder.name}"',
-      if (skipped > 0) '$skipped skipped (no ${format.toUpperCase()})',
-      if (failed > 0) '$failed failed${lastError == null ? '' : ': $lastError'}',
-    ];
-    _showMessage('${notes.join(' · ')}.');
   }
 
   String? _readableFormat(LibraryWork work) {
@@ -890,17 +897,28 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
                             label: Text('Force reconvert (${_selected.length})'),
                           ),
                           OutlinedButton.icon(
-                            onPressed: _fromCache || _savingSelected ? null : _saveSelected,
-                            icon: _savingSelected
-                                ? const SizedBox(
-                                    width: 16,
-                                    height: 16,
-                                    child: CircularProgressIndicator(strokeWidth: 2),
+                            onPressed: _fromCache
+                                ? null
+                                : _savingSelected
+                                    ? (_cancellingSave ? null : _cancelSaveSelected)
+                                    : _saveSelected,
+                            style: _savingSelected
+                                ? OutlinedButton.styleFrom(
+                                    foregroundColor: scheme.error,
                                   )
+                                : null,
+                            icon: _savingSelected
+                                ? (_cancellingSave
+                                    ? const SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(strokeWidth: 2),
+                                      )
+                                    : const Icon(Icons.cancel_outlined, size: 18))
                                 : const Icon(Icons.save_alt_outlined, size: 18),
                             label: Text(
                               _savingSelected
-                                  ? 'Saving…'
+                                  ? (_cancellingSave ? 'Cancelling…' : 'Cancel save')
                                   : 'Save selected (${_selected.length})',
                             ),
                           ),
