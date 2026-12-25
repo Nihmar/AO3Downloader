@@ -77,7 +77,9 @@ Remaining: Android device QA over LAN/Tailscale and optional future polish
 [`PLAN.md`](PLAN.md) for the full phased plan and status.
 
 All AO3 access stays on the Python server; the app only talks HTTP to that
-server over private LAN/Tailscale.
+server over private LAN/Tailscale. The one exception is the in-app updater,
+which reads this repository's GitHub releases and opens a verified APK in
+Android's installer (banner on launch, manual check in **Settings → About**).
 
 ## Run
 

@@ -138,7 +138,7 @@ jobs:
           ## Install
           1. Download the APK on your Android 13+ phone and allow install from unknown sources when prompted.
           2. Open the app and enter your AO3Downloader server URL (for example `http://100.x.x.x:8000` over Tailscale or your LAN URL).
-          3. The app talks only to your private server; it never contacts AO3 directly.
+          3. The app talks only to your private server, and to GitHub to check for app updates; it never contacts AO3 directly.
 
           ## Notes
           - Unofficial project, not affiliated with AO3/OTW. Personal, non-commercial offline reading only. See `ACCEPTABLE_USE.md` and the project README.

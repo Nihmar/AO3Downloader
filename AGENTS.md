@@ -65,7 +65,8 @@ src/ao3downloader/
     epub.py          AO3-detailed HTML -> EPUB 3 conversion + image fetching
   static/
     index.html, styles.css, app.js, favicon.svg
-mobile/              Flutter Android client (Android 13+; talks only to this API)
+mobile/              Flutter Android client (Android 13+; talks only to this API,
+                     plus GitHub releases for its own updates)
   PLAN.md            full mobile plan/status checklist
   lib/
     app/             router, shell, theme, Riverpod providers
@@ -117,6 +118,11 @@ tests/
   `flutter build apk --debug`; Drift generated code is committed (regenerate
   after changing `app_database.dart` with `dart run build_runner build`). The
   Android client must never call AO3 directly; all AO3 access stays in Python.
+  In-app updates (`lib/core/app_update.dart`) are the only non-server traffic:
+  they read this repo's `mobile-v*` GitHub releases (never `releases/latest`,
+  which may be a server release), depend on the APK asset names produced by
+  `mobile-release.yml`, and verify GitHub's SHA-256 digest. arm64 phones must
+  get the arm64 APK: its version code is higher than the universal one's.
   It targets Android 13+ (API 33) and connects to the server over LAN/Tailscale
   HTTP; cleartext traffic is enabled only for that private local use. Local
   release signing uses gitignored `mobile/android/key.properties` + `.jks`

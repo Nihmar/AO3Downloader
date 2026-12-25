@@ -245,12 +245,16 @@ release.
 2. Open the downloaded APK. Android will ask you to allow installing from that
    source/app; enable it for your browser or file manager, then confirm
    installation. The APK is signed with the project release key.
+   Google Play Protect may still warn that it has not seen the app before: that
+   is about the app not being on Google Play, not about its signature.
 3. Start your AO3Downloader server first (see above), then open the app. Enter
    your server URL — the **LAN** URL if the phone is on the same Wi-Fi, or the
    **Tailscale** URL if using Tailscale — and use **Test connection** / save.
    The app never contacts AO3 directly.
-4. To update the app, install a newer APK over the existing installation; app
-   settings and signed-in server state are preserved. The server must be
+4. To update the app, tap **Update** when it offers a new version (or use
+   **Settings → About → Check for updates**), or install a newer APK over the
+   existing installation; app settings and signed-in server state are
+   preserved. The server must be
    running for new searches/downloads; files already saved offline in the app
    remain readable without the server.
 
@@ -513,8 +517,16 @@ spacing, public pages only, and stopping on blocks/challenges.
 ## Android client
 
 A Flutter Android client (Android 13+) lives in [`mobile/`](mobile/README.md).
-It talks only to the local Python server over LAN or Tailscale HTTP and keeps
-AO3 sessions, downloads, jobs, and the library on the server.
+It talks to the local Python server over LAN or Tailscale HTTP and keeps
+AO3 sessions, downloads, jobs, and the library on the server. The only other
+host it contacts is GitHub, to look for new versions of the app itself.
+
+**App updates:** the app checks the project's GitHub releases when it opens
+(at most every 6 hours) and offers a newer version in a banner. **Update**
+downloads the APK, verifies its SHA-256 digest, and opens Android's installer,
+which always asks for confirmation (the first time also to allow installs from
+AO3 Downloader). **Settings → About** has a manual check and a switch for the
+automatic one. The server is not updated by the app.
 
 Implemented so far: server URL setup/connection test, Material 3 light/dark
 theme, tabbed shell, typed API + Drift/SQLite cache foundation, settings

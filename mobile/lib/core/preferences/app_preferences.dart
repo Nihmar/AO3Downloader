@@ -20,6 +20,7 @@ final class AppPreferences {
   static const _readerMarginKey = 'reader_margin';
   static const _downloadFolderUriKey = 'download_folder_uri';
   static const _downloadFolderNameKey = 'download_folder_name';
+  static const _autoUpdateCheckKey = 'auto_update_check';
   static const _lastSearchSourceKey = 'last_search_source';
 
   final SharedPreferences _prefs;
@@ -93,6 +94,9 @@ final class AppPreferences {
 
   double get readerMargin => _prefs.getDouble(_readerMarginKey) ?? 16;
   Future<void> setReaderMargin(double value) => _prefs.setDouble(_readerMarginKey, value);
+
+  bool get autoUpdateCheck => _prefs.getBool(_autoUpdateCheckKey) ?? true;
+  Future<void> setAutoUpdateCheck(bool value) => _prefs.setBool(_autoUpdateCheckKey, value);
 
   String get lastSearchSource {
     final value = _prefs.getString(_lastSearchSourceKey)?.trim().toLowerCase();

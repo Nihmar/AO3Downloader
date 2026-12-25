@@ -12,6 +12,8 @@ import '../../core/device_storage.dart';
 import '../../data/cache/cache_store.dart';
 import '../../data/repositories/settings_repository.dart';
 import '../library/library_providers.dart';
+import '../update/update_providers.dart';
+import '../update/update_widgets.dart';
 import 'change_server_dialog.dart';
 
 final class SettingsScreen extends ConsumerStatefulWidget {
@@ -938,10 +940,14 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           title: 'About',
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
-            children: const [
-              _InfoRow(label: 'Android client', value: '0.3.6'),
-              SizedBox(height: 8),
-              Text(
+            children: [
+              _InfoRow(
+                label: 'Android client',
+                value: ref.watch(appVersionProvider).value ?? 'Unknown',
+              ),
+              const UpdateSettings(),
+              const SizedBox(height: 12),
+              const Text(
                 'Local-first Android client for the AO3 Downloader Python server. '
                 'All AO3 requests, downloads, and account sessions stay on the server.',
               ),

@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -17,6 +18,7 @@ import java.util.concurrent.Executors
 class MainActivity : FlutterActivity() {
     companion object {
         private const val CHANNEL = "dev.nihmar.ao3downloader/storage"
+        private const val UPDATE_CHANNEL = "dev.nihmar.ao3downloader/update"
         private const val PICK_FOLDER_REQUEST = 4107
     }
 
@@ -35,6 +37,30 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, UPDATE_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "appVersion" ->
+                        result.success(packageManager.getPackageInfo(packageName, 0).versionName)
+                    "installApk" -> installApk(call.argument("path"), result)
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    /** Opens the system installer, which asks for confirmation, on a downloaded update. */
+    private fun installApk(path: String?, result: MethodChannel.Result) {
+        try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.updates", File(path!!))
+            startActivity(
+                Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri, "application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+            )
+            result.success(null)
+        } catch (error: Exception) {
+            result.error("install_failed", error.message, null)
+        }
     }
 
     private fun pickFolder(result: MethodChannel.Result) {
