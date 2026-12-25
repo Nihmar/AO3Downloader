@@ -120,8 +120,11 @@ tests/
   It targets Android 13+ (API 33) and connects to the server over LAN/Tailscale
   HTTP; cleartext traffic is enabled only for that private local use. Local
   release signing uses gitignored `mobile/android/key.properties` + `.jks`
-  (falls back to debug signing when absent). Do not add GitHub Actions/CI
-  workflows (the repository is private).
+  (falls back to debug signing when absent). The GitHub repository is
+  public: never commit personal data, private hostnames/IPs, or signing keys.
+  CI and releases run from the existing `.github/workflows/` (`ci.yml`, plus
+  `server-release.yml`/`mobile-release.yml` on `server-v*`/`mobile-v*` tags,
+  which publish GitHub Releases); do not add other workflows unless asked.
 - Update `README.md` when user-facing behavior/config changes.
 
 ## Notes / known trade-offs
