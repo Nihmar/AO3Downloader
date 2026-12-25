@@ -169,4 +169,32 @@ void main() {
       'POST /api/library/convert-epub',
     ]);
   });
+
+  test('marks works finished or unread and updates works in progress', () async {
+    final calls = <(String, String, Object?)>[];
+    adapter.handler = (options, body) {
+      calls.add((options.method, options.path, body));
+      if (options.path == '/api/library/update') return _json({'job': {'id': 3}, 'id': 3});
+      return _json({
+        'id': 5,
+        'source': 'ffn',
+        'title': 'W',
+        'chapters_current': 4,
+        'progress': {'chapter_index': 1, 'scroll_percent': 50},
+        'reading_status': 'reading',
+      });
+    };
+    final work = await repository.getWork(5, source: 'ffn');
+    expect(work.overallPercent, 37.5);
+    calls.clear();
+    await repository.setFinished(work, finished: true);
+    expect(calls.first.$2, '/api/library/works/ffn/5/progress');
+    expect(calls.first.$3, {'chapter_index': 3, 'scroll_percent': 100});
+    calls.clear();
+    await repository.setFinished(work, finished: false);
+    expect(calls.first.$1, 'DELETE');
+    calls.clear();
+    await repository.updateIncomplete(source: 'ffn');
+    expect(calls.single.$3, {'all_incomplete': true, 'only_source': 'ffn'});
+  });
 }

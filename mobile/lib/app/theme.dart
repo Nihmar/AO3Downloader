@@ -23,6 +23,33 @@ ThemeData buildDarkTheme() {
   return _buildTheme(scheme, const Color(0xFF0D1015));
 }
 
+/// Page colours of the reader; null keeps the app theme.
+ThemeData? buildReaderTheme(String palette) {
+  switch (palette) {
+    case 'sepia':
+      final scheme = ColorScheme.fromSeed(
+        seedColor: const Color(0xFF8B5E34),
+        brightness: Brightness.light,
+        surface: const Color(0xFFFAF2DF),
+        onSurface: const Color(0xFF3F3223),
+      );
+      return _localized(_buildTheme(scheme, const Color(0xFFF4ECD8)));
+    case 'black':
+      final scheme = ColorScheme.fromSeed(
+        seedColor: seedAccent,
+        brightness: Brightness.dark,
+        surface: Colors.black,
+        onSurface: const Color(0xFFD0D0D0),
+      );
+      return _localized(_buildTheme(scheme, Colors.black));
+  }
+  return null;
+}
+
+/// Adds the font sizes that `Theme.of` normally merges in.
+ThemeData _localized(ThemeData theme) =>
+    ThemeData.localize(theme, theme.typography.englishLike);
+
 ThemeData _buildTheme(ColorScheme scheme, Color scaffoldBackground) {
   final base = ThemeData(
     useMaterial3: true,

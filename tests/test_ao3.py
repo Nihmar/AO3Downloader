@@ -191,3 +191,23 @@ def test_parse_search_url_work_and_invalid():
         parse_search_url("https://example.com/works?work_search[query]=x")
     with pytest.raises(InvalidURL):
         parse_search_url("")
+
+
+def test_story_text_does_not_trigger_error_detection():
+    page = fixture("work_page.html").replace(
+        "</body>", "<p>Error 404. This work is only available to registered users.</p></body>"
+    )
+    page = page.replace('class="updated"', 'class="status"')  # AO3's real markup
+    work, _formats = parse_work_page(page, 1001)
+    assert work["title"] == "The First Work"
+    assert work["updated_at"] == "2025-12-15"
+
+    search = fixture("search_results.html").replace("</body>", "<p>No results found</p></body>")
+    assert parse_search_page(search)[0]
+
+
+def test_parse_collection_work_url_and_hash_tag():
+    parsed = parse_search_url("https://archiveofourown.org/collections/yule/works/42/navigate")
+    assert parsed == {"kind": "work", "work_id": 42}
+    tag = parse_search_url("https://archiveofourown.org/tags/*h*1%20Fan/works")
+    assert "#1 Fan" in str(tag)

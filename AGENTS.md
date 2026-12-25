@@ -244,3 +244,10 @@ tests/
   (Drift schema v4; older AO3 cache rows migrate to `ao3`), reader route/source
   propagation. Keep AO3 legacy routes/cache keys working for older mobile
   clients.
+- Reading state and retries: library payloads carry `reading_status`
+  (`unread`/`reading`/`finished`, computed in `store.reading_status`), also a
+  library filter next to the `last_read` sort; `DELETE .../progress` marks a work
+  unread. `POST /api/jobs/{id}/retry` re-queues only failed/cancelled items,
+  `POST /api/library/update` accepts `all_incomplete` + `only_source`, and
+  `/api/search` works list `library_formats`. The web library selection is the
+  `lib.selected` Map and survives page changes.

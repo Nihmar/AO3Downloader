@@ -12,7 +12,10 @@ final class LibraryRefreshNotifier extends Notifier<int> {
   @override
   int build() => 0;
 
-  void bump() => state = state + 1;
+  void bump() {
+    // The reader bumps after its last save, which may outlive the container.
+    if (ref.mounted) state = state + 1;
+  }
 }
 
 final libraryRefreshTickProvider = NotifierProvider<LibraryRefreshNotifier, int>(

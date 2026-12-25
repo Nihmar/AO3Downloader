@@ -116,7 +116,12 @@ final class _FilterSheetState extends ConsumerState<FilterSheet> {
 
   void _reset() {
     Navigator.of(context).pop();
-    widget.onApply(SearchFilters.empty());
+    // The library source is chosen outside this sheet, so a reset keeps it.
+    widget.onApply(
+      widget.mode == 'library'
+          ? SearchFilters.empty().withSource(widget.initial.source)
+          : SearchFilters.empty(),
+    );
   }
 
   Future<void> _loadPreset(int presetId) async {
@@ -125,6 +130,7 @@ final class _FilterSheetState extends ConsumerState<FilterSheet> {
     if (preset == null) return;
     setState(() {
       _draft = preset.filters.toJson();
+      if (widget.mode == 'library') _draft['source'] = widget.initial.source;
       _draft['page'] = 1;
       _selectedPresetId = preset.id;
       _version += 1;
@@ -273,7 +279,8 @@ final class _FilterSheetState extends ConsumerState<FilterSheet> {
     required List<DropdownMenuItem<String>> items,
   }) {
     return DropdownButtonFormField<String>(
-      initialValue: value,
+      // Presets are shared by search and library, whose options differ.
+      initialValue: items.any((item) => item.value == value) ? value : '',
       isExpanded: true,
       decoration: InputDecoration(labelText: label, isDense: true),
       items: items,

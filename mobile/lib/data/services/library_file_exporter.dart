@@ -1,6 +1,7 @@
 /// Exports library work files to a user-chosen Android folder via SAF.
 library;
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -76,16 +77,25 @@ class LibraryFileExporter {
     final prefix = work.isFfn
         ? 'FFN - '
         : work.isWattpad ? 'Wattpad - ' : '';
-    var cleaned = '$prefix$base (${work.id})'
+    var cleaned = '$prefix$base'
         .replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1f]'), ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim()
         .replaceFirst(RegExp(r'[. ]+$'), '');
-    if (cleaned.isEmpty) cleaned = 'work-${work.id}';
-    if (cleaned.length > 120) {
-      cleaned = cleaned.substring(0, 120).trim().replaceFirst(RegExp(r'[. ]+$'), '');
+    if (cleaned.isEmpty) cleaned = 'work';
+    // File systems limit names to 255 bytes; always keep the ID and extension.
+    if (utf8.encode(cleaned).length > 200) {
+      final kept = StringBuffer();
+      var bytes = 0;
+      for (final rune in cleaned.runes) {
+        final char = String.fromCharCode(rune);
+        bytes += utf8.encode(char).length;
+        if (bytes > 200) break;
+        kept.write(char);
+      }
+      cleaned = kept.toString().trim();
     }
-    return '$cleaned.$format';
+    return '$cleaned (${work.id}).$format';
   }
 
   Future<ExportedLibraryFile> export({

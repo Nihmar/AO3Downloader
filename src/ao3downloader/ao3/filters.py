@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from urllib.parse import parse_qs, quote_plus, unquote, urlencode, urlsplit
 
@@ -21,7 +22,7 @@ WARNINGS: list[dict[str, str]] = [
     {"id": "17", "name": "Graphic Depictions Of Violence"},
     {"id": "18", "name": "Major Character Death"},
     {"id": "19", "name": "Rape/Non-Con"},
-    {"id": "20", "name": "Underage"},
+    {"id": "20", "name": "Underage Sex"},
 ]
 
 CATEGORIES: list[dict[str, str]] = [
@@ -304,6 +305,7 @@ def _decode_tag_path(segment: str) -> str:
         "*e*": "!",
         "*r*": "*",
         "*p*": "+",
+        "*h*": "#",
     }
     for pattern, value in replacements.items():
         tag = tag.replace(pattern, value)
@@ -349,10 +351,7 @@ def parse_search_url(url: str) -> dict:
         raise InvalidURL("That URL does not point to archiveofourown.org.")
 
     path = parts.path.rstrip("/")
-    work_match = None
-    import re
-
-    work_match = re.match(r"^/works/(\d+)(?:/chapters/\d+)?$", path)
+    work_match = re.match(r"^(?:/collections/[^/]+)?/works/(\d+)(?:/|$)", path)
     if work_match:
         return {"kind": "work", "work_id": int(work_match.group(1))}
 

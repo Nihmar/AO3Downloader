@@ -213,3 +213,50 @@ def test_filter_url_roundtrip():
     assert parsed["query"] == "test"
     assert parsed["single_chapter"] is True
     assert normalize_filters({})["page"] == 1
+
+
+def test_library_only_sorts_are_applied(conn):
+    ids = [1001, 1002, 1003]
+    asc = store.list_works(conn, {"sort_column": "chapters", "sort_direction": "asc"})
+    desc = store.list_works(conn, {"sort_column": "chapters", "sort_direction": "desc"})
+    chapters = [work["chapters_current"] or 0 for work in asc["works"]]
+    assert asc["filters"]["sort_column"] == "chapters"
+    assert chapters == sorted(chapters) and len(set(chapters)) > 1
+    assert [w["id"] for w in asc["works"]] != [w["id"] for w in desc["works"]]
+    for work_id, day in zip(ids, ("03", "01", "02"), strict=True):
+        store.upsert_work(conn, make_work(id=work_id))
+        store.record_file(
+            conn,
+            source="ao3",
+            work_id=work_id,
+            fmt="html",
+            relative_path=f"{work_id}.html",
+            size=1,
+            downloaded_at=f"2026-01-{day}T00:00:00Z",
+        )
+    result = store.list_works(
+        conn, {"sort_column": "downloaded_at", "sort_direction": "desc", "format": "html"}
+    )
+    assert [w["id"] for w in result["works"]] == [1001, 1003, 1002]
+
+
+def test_relative_dates_and_renamed_underage_warning(conn):
+    old = make_work(id=1, updated_at="2001-01-01", archive_warnings=["Underage"])
+    new = make_work(id=2, updated_at="2999-01-01", archive_warnings=["Underage Sex"])
+    store.upsert_work(conn, old)
+    store.upsert_work(conn, new)
+
+    def ids(filters):
+        return {w["id"] for w in store.list_works(conn, filters)["works"]} & {1, 2}
+
+    assert ids({"revised_at": "< 2 weeks ago"}) == {2}
+    assert ids({"revised_at": "> 2 weeks ago"}) == {1}
+    assert ids({"revised_at": "< 99999999999 years ago"}) == {1, 2}
+    assert ids({"archive_warning_ids": ["20"]}) == {1, 2}
+    assert ids({"exclude_archive_warning_ids": ["20"]}) == set()
+
+
+def test_sanitize_component_bytes_and_reserved_names():
+    assert len(sanitize_component("漢" * 100, "x", max_length=100).encode()) <= 200
+    assert sanitize_component("CON", "x") == "_CON"
+    assert sanitize_component("Conquest", "x") == "Conquest"

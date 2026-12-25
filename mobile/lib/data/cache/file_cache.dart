@@ -228,8 +228,10 @@ final class FileCache {
     }
     try {
       final cacheDir = await getApplicationCacheDirectory();
-      final epubDir = Directory(p.join(cacheDir.path, 'epub'));
-      if (await epubDir.exists()) await epubDir.delete(recursive: true);
+      for (final name in const ['epub', 'epub_ffn', 'epub_wattpad']) {
+        final epubDir = Directory(p.join(cacheDir.path, name));
+        if (await epubDir.exists()) await epubDir.delete(recursive: true);
+      }
     } on Object {
       // EPUB picture cache prune also keeps this bounded.
     }

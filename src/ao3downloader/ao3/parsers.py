@@ -280,10 +280,6 @@ def parse_search_page(
 ) -> tuple[list[dict], int]:
     """Parse an AO3 works search/results page into (works, total_count)."""
     soup = BeautifulSoup(html, "lxml")
-    text = collapse(soup.get_text(" ", strip=True))
-    if "No results found" in text or "no results found" in text.lower():
-        return [], 0
-
     total = _parse_total_results(soup)
     items = soup.select("ol.work.index > li.work, ol.index.group > li.work, li.work.blurb")
     if not items:
@@ -317,19 +313,15 @@ def parse_work_page(
     soup = BeautifulSoup(html, "lxml")
     page_text = collapse(soup.get_text(" ", strip=True))
 
-    if "This work is only available to registered users" in page_text or soup.select_one(
-        "#loginform"
-    ):
-        raise LoginRequiredError("This work is restricted to logged-in AO3 users.")
+    # Match error phrases only when there is no work: story text can contain them.
     title_node = soup.select_one("h2.title.heading")
-    heading_texts = " ".join(text_of(h) for h in soup.select("h2.heading, h1.heading"))
-    if (
-        "Error 404" in page_text
-        or "Error 404" in heading_texts
-        or (title_node is None and "404" in soup.title.get_text() if soup.title else False)
-    ):
-        raise WorkNotFoundError(f"Work {work_id} was not found on AO3.")
     if title_node is None:
+        if "This work is only available to registered users" in page_text or soup.select_one(
+            "#loginform"
+        ):
+            raise LoginRequiredError("This work is restricted to logged-in AO3 users.")
+        if "Error 404" in page_text or (soup.title and "404" in soup.title.get_text()):
+            raise WorkNotFoundError(f"Work {work_id} was not found on AO3.")
         raise WorkNotFoundError(f"Could not load work {work_id} from AO3.")
     if (
         "unrevealed" in page_text.lower()
@@ -389,7 +381,8 @@ def parse_work_page(
     stats = _stats_from_dl(stats_dl)
 
     published_at = normalize_date(stats.get("published")) or (stats.get("published") or None)
-    updated_at = normalize_date(stats.get("updated")) or published_at
+    # AO3 labels the "Updated:"/"Completed:" date with the class "status".
+    updated_at = normalize_date(stats.get("updated") or stats.get("status")) or published_at
     word_count = to_int(stats.get("words"))
     chapters_current, chapters_total = parse_chapters(stats.get("chapters"))
     complete: bool | None

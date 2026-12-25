@@ -23,6 +23,8 @@ final class WorkCard extends StatefulWidget {
     required this.selected,
     required this.onSelectionChanged,
     required this.onDownload,
+    this.onRead,
+    this.onTag,
     super.key,
   });
 
@@ -30,6 +32,12 @@ final class WorkCard extends StatefulWidget {
   final bool selected;
   final ValueChanged<bool> onSelectionChanged;
   final VoidCallback onDownload;
+
+  /// Opens the downloaded copy; null when there is nothing readable.
+  final VoidCallback? onRead;
+
+  /// Searches for a tag, given its filter key and text.
+  final void Function(String key, String tag)? onTag;
 
   @override
   State<WorkCard> createState() => _WorkCardState();
@@ -50,15 +58,16 @@ final class _WorkCardState extends State<WorkCard> {
     }
   }
 
-  List<({String text, bool warning})> _tags() {
+  List<({String text, String? key, bool warning})> _tags() {
     final work = widget.work;
     return [
-      for (final tag in work.fandoms) (text: tag, warning: false),
-      for (final tag in work.genres) (text: tag, warning: false),
-      for (final tag in work.archiveWarnings) (text: tag, warning: true),
-      for (final tag in work.relationships) (text: tag, warning: false),
-      for (final tag in work.characters) (text: tag, warning: false),
-      for (final tag in work.additionalTags) (text: tag, warning: false),
+      for (final tag in work.fandoms) (text: tag, key: 'fandom_names', warning: false),
+      for (final tag in work.genres) (text: tag, key: null, warning: false),
+      for (final tag in work.archiveWarnings) (text: tag, key: null, warning: true),
+      for (final tag in work.relationships)
+        (text: tag, key: 'relationship_names', warning: false),
+      for (final tag in work.characters) (text: tag, key: 'character_names', warning: false),
+      for (final tag in work.additionalTags) (text: tag, key: 'freeform_names', warning: false),
     ];
   }
 
@@ -154,6 +163,12 @@ final class _WorkCardState extends State<WorkCard> {
                     spacing: 6,
                     runSpacing: 6,
                     children: [
+                      if (work.libraryFormats.isNotEmpty)
+                        _Pill(
+                          text: 'In library',
+                          color: scheme.primary,
+                          textColor: scheme.onPrimary,
+                        ),
                       if (work.rating != null) _Pill(text: work.rating!, color: scheme.tertiaryContainer, textColor: scheme.onTertiaryContainer),
                       if (work.complete == true)
                         _Pill(text: 'Complete', color: scheme.primaryContainer, textColor: scheme.onPrimaryContainer)
@@ -170,7 +185,13 @@ final class _WorkCardState extends State<WorkCard> {
                       runSpacing: 5,
                       children: [
                         for (final tag in visibleTags)
-                          _TagChip(text: tag.text, warning: tag.warning),
+                          InkWell(
+                            onTap: widget.onTag == null || tag.key == null
+                                ? null
+                                : () => widget.onTag!(tag.key!, tag.text),
+                            borderRadius: BorderRadius.circular(6),
+                            child: _TagChip(text: tag.text, warning: tag.warning),
+                          ),
                       ],
                     ),
                     if (tags.length > collapsedTagCount)
@@ -217,6 +238,12 @@ final class _WorkCardState extends State<WorkCard> {
                     spacing: 8,
                     runSpacing: 6,
                     children: [
+                      if (widget.onRead != null)
+                        FilledButton.icon(
+                          onPressed: widget.onRead,
+                          icon: const Icon(Icons.menu_book, size: 17),
+                          label: const Text('Read'),
+                        ),
                       FilledButton.tonalIcon(
                         onPressed: widget.onDownload,
                         icon: const Icon(Icons.download_rounded, size: 18),

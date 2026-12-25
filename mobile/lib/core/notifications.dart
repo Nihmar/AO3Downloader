@@ -104,6 +104,8 @@ final class JobNotificationService {
     List<QueueJob> jobs,
   ) async {
     final key = _keyFor(serverUrl);
+    // The background isolate writes the same snapshot.
+    await _prefs.reload();
     final raw = _prefs.getString(key);
     final previous = <String, String>{};
     if (raw != null && raw.isNotEmpty) {

@@ -26,7 +26,7 @@ final class ApiClient {
               baseUrl: baseUrl,
               connectTimeout: const Duration(seconds: 8),
               sendTimeout: const Duration(seconds: 20),
-              receiveTimeout: const Duration(seconds: 45),
+              receiveTimeout: const Duration(seconds: 120),
               headers: const {'Accept': 'application/json'},
               responseType: ResponseType.json,
             ),
@@ -137,7 +137,12 @@ final class ApiClient {
           path,
           tempPath,
           data: body,
-          options: Options(method: 'POST', contentType: Headers.jsonContentType),
+          options: Options(
+            method: 'POST',
+            contentType: Headers.jsonContentType,
+            // The server builds the whole archive before the first byte.
+            receiveTimeout: const Duration(minutes: 10),
+          ),
           cancelToken: cancelToken,
           onReceiveProgress: onProgress,
         );

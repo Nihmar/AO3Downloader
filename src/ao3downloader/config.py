@@ -105,7 +105,7 @@ def merge_runtime_settings(settings: Settings, updates: dict | None) -> None:
             raise ValueError(f"{label} must be a number.")
         try:
             number = caster(raw)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError(f"{label} must be a number.") from exc
         if not minimum <= number <= maximum:
             raise ValueError(f"{label} must be between {minimum:g} and {maximum:g}.")
@@ -177,7 +177,7 @@ class Settings:
         data_dir = Path(_env("AO3_DATA_DIR", str(default_data_dir()))).expanduser()
         bulk_max = max(1, _env_int("AO3_BULK_MAX", 200))
         bulk_collect_max = max(bulk_max, _env_int("AO3_BULK_COLLECT_MAX", 10000))
-        return cls(
+        settings = cls(
             data_dir=data_dir,
             host=_env("AO3_HOST", "0.0.0.0"),
             port=_env_int("AO3_PORT", 8000),
@@ -206,6 +206,12 @@ class Settings:
             wattpad_concurrency=max(1, _env_int("WATTPAD_CONCURRENCY", 2)),
             wattpad_job_workers=max(1, _env_int("WATTPAD_JOB_WORKERS", 2)),
         )
+        # Keep env values inside the bounds the settings API enforces; otherwise
+        # saving or resetting the settings later fails validation.
+        for field, (_caster, low, high, _label) in RUNTIME_NUMERIC_BOUNDS.items():
+            setattr(settings, field, type(low)(min(max(getattr(settings, field), low), high)))
+        settings.bulk_limit = min(settings.bulk_limit, settings.bulk_collect_max)
+        return settings
 
     def ensure_dirs(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)

@@ -14,6 +14,10 @@ final class AppPreferences {
   static const _serverUrlKey = 'server_url';
   static const _themeModeKey = 'theme_mode';
   static const _readerFontSizeKey = 'reader_font_size';
+  static const _readerPaletteKey = 'reader_palette';
+  static const _readerSerifKey = 'reader_serif';
+  static const _readerLineHeightKey = 'reader_line_height';
+  static const _readerMarginKey = 'reader_margin';
   static const _downloadFolderUriKey = 'download_folder_uri';
   static const _downloadFolderNameKey = 'download_folder_name';
   static const _lastSearchSourceKey = 'last_search_source';
@@ -76,6 +80,19 @@ final class AppPreferences {
   Future<void> setReaderFontSize(double size) {
     return _prefs.setDouble(_readerFontSizeKey, size.clamp(14, 32));
   }
+
+  /// `app`, `sepia`, or `black`.
+  String get readerPalette => _prefs.getString(_readerPaletteKey) ?? 'app';
+  Future<void> setReaderPalette(String value) => _prefs.setString(_readerPaletteKey, value);
+
+  bool get readerSerif => _prefs.getBool(_readerSerifKey) ?? false;
+  Future<void> setReaderSerif(bool value) => _prefs.setBool(_readerSerifKey, value);
+
+  double get readerLineHeight => _prefs.getDouble(_readerLineHeightKey) ?? 1.65;
+  Future<void> setReaderLineHeight(double value) => _prefs.setDouble(_readerLineHeightKey, value);
+
+  double get readerMargin => _prefs.getDouble(_readerMarginKey) ?? 16;
+  Future<void> setReaderMargin(double value) => _prefs.setDouble(_readerMarginKey, value);
 
   String get lastSearchSource {
     final value = _prefs.getString(_lastSearchSourceKey)?.trim().toLowerCase();

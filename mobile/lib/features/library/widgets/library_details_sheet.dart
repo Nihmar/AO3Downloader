@@ -23,6 +23,7 @@ Future<void> showLibraryWorkDetails(
   required ServerMeta meta,
   required ValueChanged<LibraryWork> onUpdated,
   required ValueChanged<LibraryWork> onDeleted,
+  void Function(String key, String value)? onFilter,
   bool offline = false,
 }) {
   return showModalBottomSheet<void>(
@@ -36,6 +37,7 @@ Future<void> showLibraryWorkDetails(
         meta: meta,
         onUpdated: onUpdated,
         onDeleted: onDeleted,
+        onFilter: onFilter,
         offline: offline,
       ),
     ),
@@ -48,6 +50,7 @@ final class _LibraryDetailsSheet extends ConsumerStatefulWidget {
     required this.meta,
     required this.onUpdated,
     required this.onDeleted,
+    this.onFilter,
     this.offline = false,
   });
 
@@ -55,6 +58,7 @@ final class _LibraryDetailsSheet extends ConsumerStatefulWidget {
   final ServerMeta meta;
   final ValueChanged<LibraryWork> onUpdated;
   final ValueChanged<LibraryWork> onDeleted;
+  final void Function(String key, String value)? onFilter;
   final bool offline;
 
   @override
@@ -319,6 +323,26 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
     }
   }
 
+  Future<void> _setFinished(bool finished) async {
+    if (_busy.contains('mark') || widget.offline) return;
+    setState(() {
+      _busy.add('mark');
+      _error = null;
+    });
+    try {
+      final updated = await ref
+          .read(libraryRepositoryProvider)
+          .setFinished(_work, finished: finished);
+      if (mounted) _setWork(updated);
+    } on ApiException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } on Object catch (error) {
+      if (mounted) setState(() => _error = 'Could not change the reading status: $error');
+    } finally {
+      if (mounted) setState(() => _busy.remove('mark'));
+    }
+  }
+
   Future<void> _deleteWork() async {
     if (_busy.contains('delete') || widget.offline) return;
     final confirmed = await showDialog<bool>(
@@ -451,6 +475,33 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
                 Text(work.summary!, style: theme.textTheme.bodyMedium),
               ],
               const SizedBox(height: 14),
+              Text('Reading', style: theme.textTheme.labelLarge),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(switch (_work.readingStatus) {
+                    'finished' => 'Finished',
+                    'reading' => 'Reading · ${_work.overallPercent.round()}%',
+                    _ => 'Unread',
+                  }),
+                  if (!_work.isFinished)
+                    OutlinedButton.icon(
+                      onPressed: busy || widget.offline ? null : () => _setFinished(true),
+                      icon: const Icon(Icons.done_all, size: 17),
+                      label: const Text('Mark as finished'),
+                    ),
+                  if (_work.progress != null)
+                    OutlinedButton.icon(
+                      onPressed: busy || widget.offline ? null : () => _setFinished(false),
+                      icon: const Icon(Icons.undo, size: 17),
+                      label: const Text('Mark as unread'),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 14),
               Text('Files', style: theme.textTheme.labelLarge),
               const SizedBox(height: 6),
               if (_work.files.isEmpty)
@@ -460,16 +511,16 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
               const SizedBox(height: 14),
               Text('Metadata', style: theme.textTheme.labelLarge),
               const SizedBox(height: 6),
-              if (work.fandoms.isNotEmpty) _tagBlock(theme, 'Fandoms', work.fandoms),
-              if (work.genres.isNotEmpty) _tagBlock(theme, 'Genres', work.genres),
+              if (work.fandoms.isNotEmpty) _tagBlock(theme, 'Fandoms', work.fandoms, filterKey: 'fandom_names'),
+              if (work.genres.isNotEmpty) _tagBlock(theme, 'Genres', work.genres, filterKey: 'genre_names'),
               if (work.archiveWarnings.isNotEmpty)
                 _tagBlock(theme, 'Archive warnings', work.archiveWarnings, warning: true),
               if (work.categories.isNotEmpty) _tagBlock(theme, 'Categories', work.categories),
               if (work.relationships.isNotEmpty)
-                _tagBlock(theme, 'Relationships', work.relationships),
-              if (work.characters.isNotEmpty) _tagBlock(theme, 'Characters', work.characters),
+                _tagBlock(theme, 'Relationships', work.relationships, filterKey: 'relationship_names'),
+              if (work.characters.isNotEmpty) _tagBlock(theme, 'Characters', work.characters, filterKey: 'character_names'),
               if (work.additionalTags.isNotEmpty)
-                _tagBlock(theme, 'Additional tags', work.additionalTags),
+                _tagBlock(theme, 'Additional tags', work.additionalTags, filterKey: 'freeform_names'),
               const SizedBox(height: 10),
               Wrap(
                 spacing: 8,
@@ -510,9 +561,9 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
           ),
         ),
         Container(
+          width: double.infinity,
           padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
           decoration: BoxDecoration(
-            color: scheme.surface,
             border: Border(top: BorderSide(color: scheme.outlineVariant)),
           ),
           child: Wrap(
@@ -558,6 +609,12 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
     );
   }
 
+  String _fileDate(String iso) {
+    final date = DateTime.tryParse(iso);
+    if (date == null) return iso;
+    return MaterialLocalizations.of(context).formatShortDate(date.toLocal());
+  }
+
   Widget _buildFileRow(ThemeData theme, LibraryFile file) {
     final scheme = theme.colorScheme;
     final offline = _offline[file.format];
@@ -587,7 +644,7 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
               if (offline != null) _Chip('offline', color: scheme.secondaryContainer),
               const Spacer(),
               Text(
-                '${_fmtBytes(file.size)} · ${file.downloadedAt}',
+                '${_fmtBytes(file.size)} · ${_fileDate(file.downloadedAt)}',
                 style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
               ),
             ],
@@ -648,7 +705,13 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
     );
   }
 
-  Widget _tagBlock(ThemeData theme, String label, List<String> tags, {bool warning = false}) {
+  Widget _tagBlock(
+    ThemeData theme,
+    String label,
+    List<String> tags, {
+    bool warning = false,
+    String? filterKey,
+  }) {
     final scheme = theme.colorScheme;
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
@@ -662,16 +725,25 @@ final class _LibraryDetailsSheetState extends ConsumerState<_LibraryDetailsSheet
             runSpacing: 5,
             children: [
               for (final tag in tags)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: warning ? scheme.errorContainer : scheme.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(
-                    tag,
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: warning ? scheme.onErrorContainer : scheme.onSurfaceVariant,
+                InkWell(
+                  onTap: filterKey == null || widget.onFilter == null
+                      ? null
+                      : () {
+                          Navigator.of(context).pop();
+                          widget.onFilter!(filterKey, tag);
+                        },
+                  borderRadius: BorderRadius.circular(6),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: warning ? scheme.errorContainer : scheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      tag,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: warning ? scheme.onErrorContainer : scheme.onSurfaceVariant,
+                      ),
                     ),
                   ),
                 ),
@@ -836,7 +908,7 @@ final class _MoreFormatsSheetState extends ConsumerState<_MoreFormatsSheet> {
                     children: [
                       SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
                       SizedBox(width: 12),
-                      Text('Checking available formats on AO3…'),
+                      Text('Checking available formats…'),
                     ],
                   ),
                 )

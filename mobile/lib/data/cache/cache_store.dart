@@ -28,27 +28,17 @@ final class CacheStore {
   }
 
   Future<void> _pruneResponses() async {
-    final rows = await (_db.select(_db.cachedResponses)
-          ..orderBy([(table) => OrderingTerm(expression: table.fetchedAt)]))
-        .get();
-    final overflow = rows.length - maxResponseEntries;
-    if (overflow <= 0) return;
-    for (final row in rows.take(overflow)) {
-      await (_db.delete(_db.cachedResponses)
-            ..where((table) => table.cacheKey.equals(row.cacheKey)))
-          .go();
-    }
+    await _db.customStatement(
+      'DELETE FROM cached_responses WHERE cache_key IN (SELECT cache_key '
+      'FROM cached_responses ORDER BY fetched_at DESC, rowid DESC LIMIT -1 OFFSET ?)',
+      [maxResponseEntries],
+    );
   }
 
   Future<void> deleteResponsePrefix(String prefix) async {
-    final rows = await (_db.select(_db.cachedResponses)
+    await (_db.delete(_db.cachedResponses)
           ..where((table) => table.cacheKey.like('$prefix%')))
-        .get();
-    for (final row in rows) {
-      await (_db.delete(_db.cachedResponses)
-            ..where((table) => table.cacheKey.equals(row.cacheKey)))
-          .go();
-    }
+        .go();
   }
 
   Future<Map<String, dynamic>?> getResponse(String key) async {
@@ -317,11 +307,11 @@ final class CacheStore {
     );
   }
 
+  /// Clears cached data. Pending progress is kept: it is unsent user data.
   Future<void> clear() async {
     await _db.transaction(() async {
       await _db.delete(_db.cachedResponses).go();
       await _db.delete(_db.libraryWorksCache).go();
-      await _db.delete(_db.pendingProgress).go();
       await _db.delete(_db.offlineFiles).go();
     });
   }

@@ -13,6 +13,7 @@ import 'package:pdfrx/pdfrx.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../app/providers.dart';
+import '../../app/theme.dart';
 import '../../core/api_exception.dart';
 import '../../core/preferences/app_preferences.dart';
 import '../../data/models/library_work.dart';
@@ -47,6 +48,8 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   double? _downloadProgress;
   int _chapterIndex = 0;
   bool _restoring = false;
+  double _restoreTarget = 0;
+  Future<void> _lastSave = Future.value();
   Timer? _saveTimer;
   Timer? _restoreTimer;
   late double _fontSize;
@@ -77,11 +80,17 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   }
 
   @override
+  void deactivate() {
+    // The scroll position is already detached in dispose(), so save here.
+    _saveProgressNow();
+    super.deactivate();
+  }
+
+  @override
   void dispose() {
     _saveTimer?.cancel();
     _restoreTimer?.cancel();
-    _saveProgressNow();
-    _libraryRefresh.bump();
+    unawaited(_lastSave.whenComplete(_libraryRefresh.bump));
     _scroll.removeListener(_onScroll);
     _scroll.dispose();
     super.dispose();
@@ -94,28 +103,28 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   }
 
   double _currentPercent() {
-    if (!_scroll.hasClients) return 0;
+    if (_restoring || !_scroll.hasClients) return _restoreTarget;
     final max = _scroll.position.maxScrollExtent;
-    if (max <= 0) return 0;
+    // A chapter that fits on one screen has been read completely.
+    if (max <= 0) return 100;
     return ((_scroll.offset / max) * 100).clamp(0, 100);
   }
 
   void _saveProgressNow() {
     final book = _book;
-    if (book == null || book.chapters.isEmpty) return;
+    if (_loading || book == null || book.chapters.isEmpty) return;
     final index = _chapterIndex.clamp(0, book.chapters.length - 1);
     final title = book.chapters[index].title;
     final percent = _currentPercent();
     if (_format == 'html') {
-      unawaited(
-        _repository.saveProgress(
-          workId: widget.workId,
-          chapterIndex: index,
-          scrollPercent: percent,
-          chapterTitle: title,
-          source: _source,
-        ),
+      _lastSave = _repository.saveProgress(
+        workId: widget.workId,
+        chapterIndex: index,
+        scrollPercent: percent,
+        chapterTitle: title,
+        source: _source,
       );
+      unawaited(_lastSave);
     } else {
       unawaited(
         _preferences.setReaderProgress(
@@ -216,6 +225,7 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 
   void _restoreScroll(double percent, {bool saveAfter = false}) {
     _restoring = true;
+    _restoreTarget = percent;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (_scroll.hasClients) {
@@ -269,11 +279,124 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     _restoreScroll(percent, saveAfter: true);
   }
 
+  /// Applies a display change without losing the reading position.
+  void _changeDisplay(Future<void> Function() change) {
+    final fits = _scroll.hasClients && _scroll.position.maxScrollExtent <= 0;
+    final percent = fits ? 0.0 : _currentPercent();
+    // Preferences update their in-memory value synchronously.
+    setState(() => unawaited(change()));
+    _restoreScroll(percent);
+  }
+
   void _changeFontSize(double delta) {
     final next = (_fontSize + delta).clamp(14.0, 32.0);
     if (next == _fontSize) return;
-    setState(() => _fontSize = next);
-    unawaited(_preferences.setReaderFontSize(next));
+    _changeDisplay(() {
+      _fontSize = next;
+      return _preferences.setReaderFontSize(next);
+    });
+  }
+
+  Future<void> _openDisplay() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setSheetState) {
+          Widget choices<T>(
+            String label,
+            T current,
+            List<(T, String)> options,
+            Future<void> Function(T) save,
+          ) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: Theme.of(context).textTheme.labelLarge),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    for (final (value, name) in options)
+                      ChoiceChip(
+                        label: Text(name),
+                        selected: current == value,
+                        onSelected: (_) {
+                          _changeDisplay(() => save(value));
+                          setSheetState(() {});
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+              ],
+            );
+          }
+
+          return SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Text size · ${_fontSize.round()}',
+                        style: Theme.of(context).textTheme.labelLarge,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Decrease text size',
+                      onPressed: _fontSize <= 14
+                          ? null
+                          : () {
+                              _changeFontSize(-2);
+                              setSheetState(() {});
+                            },
+                      icon: const Icon(Icons.text_decrease),
+                    ),
+                    IconButton(
+                      tooltip: 'Increase text size',
+                      onPressed: _fontSize >= 32
+                          ? null
+                          : () {
+                              _changeFontSize(2);
+                              setSheetState(() {});
+                            },
+                      icon: const Icon(Icons.text_increase),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                choices('Page colour', _preferences.readerPalette, const [
+                  ('app', 'App theme'),
+                  ('sepia', 'Sepia'),
+                  ('black', 'Black'),
+                ], _preferences.setReaderPalette),
+                choices('Font', _preferences.readerSerif, const [
+                  (false, 'Sans serif'),
+                  (true, 'Serif'),
+                ], _preferences.setReaderSerif),
+                choices('Line spacing', _preferences.readerLineHeight, const [
+                  (1.4, 'Compact'),
+                  (1.65, 'Normal'),
+                  (1.9, 'Relaxed'),
+                ], _preferences.setReaderLineHeight),
+                choices('Margins', _preferences.readerMargin, const [
+                  (16.0, 'Narrow'),
+                  (28.0, 'Medium'),
+                  (44.0, 'Wide'),
+                ], _preferences.setReaderMargin),
+              ],
+            ),
+          );
+        },
+      ),
+    );
   }
 
   Future<void> _openContents() async {
@@ -473,14 +596,17 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 
   MarkdownStyleSheet _markdownStyle(ThemeData theme) {
     final base = MarkdownStyleSheet.fromTheme(theme).copyWith(
-      p: theme.textTheme.bodyLarge?.copyWith(fontSize: _fontSize, height: 1.65),
+      p: theme.textTheme.bodyLarge?.copyWith(
+        fontSize: _fontSize,
+        height: _preferences.readerLineHeight,
+      ),
       h1: theme.textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w700),
       h2: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
       h3: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
       h4: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
       blockquote: theme.textTheme.bodyLarge?.copyWith(
         fontSize: _fontSize,
-        height: 1.6,
+        height: _preferences.readerLineHeight,
         color: theme.colorScheme.onSurfaceVariant,
       ),
       blockquoteDecoration: BoxDecoration(
@@ -503,11 +629,16 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    var theme = buildReaderTheme(_preferences.readerPalette) ?? Theme.of(context);
+    if (_preferences.readerSerif) {
+      theme = theme.copyWith(textTheme: theme.textTheme.apply(fontFamily: 'serif'));
+    }
     final book = _book;
     final title = book?.title ?? 'Reader';
     final canPop = Navigator.of(context).canPop();
-    return Scaffold(
+    return Theme(
+      data: theme,
+      child: Scaffold(
       appBar: AppBar(
         leading: IconButton(
           tooltip: 'Back',
@@ -524,14 +655,9 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         actions: [
           if (book != null) ...[
             IconButton(
-              tooltip: 'Decrease text size',
-              onPressed: () => _changeFontSize(-2),
-              icon: const Icon(Icons.text_decrease),
-            ),
-            IconButton(
-              tooltip: 'Increase text size',
-              onPressed: () => _changeFontSize(2),
-              icon: const Icon(Icons.text_increase),
+              tooltip: 'Text and display',
+              onPressed: _openDisplay,
+              icon: const Icon(Icons.text_format),
             ),
             IconButton(
               tooltip: 'Contents',
@@ -542,6 +668,7 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         ],
       ),
       body: _buildBody(theme, book),
+      ),
     );
   }
 
@@ -624,6 +751,7 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                 chapterIndex: page,
                 scrollPercent: 0,
                 chapterTitle: 'Page $page',
+                source: _source,
               ),
             );
           },
@@ -642,7 +770,12 @@ final class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         Expanded(
           child: SingleChildScrollView(
             controller: _scroll,
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
+            padding: EdgeInsets.fromLTRB(
+              _preferences.readerMargin,
+              14,
+              _preferences.readerMargin,
+              24,
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [

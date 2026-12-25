@@ -3,6 +3,19 @@ import 'package:ao3downloader_mobile/data/models/search_filters.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('library filter count works for every source', () {
+    final filters = SearchFilters.fromJson({
+      'source': 'wattpad',
+      'reading_status': 'reading',
+      'format': 'epub',
+      'fandom_names': ['A'],
+      'sort_column': 'last_read',
+    });
+    expect(filters.libraryFilterCount, 3);
+    expect(filters.toJson()['reading_status'], 'reading');
+    expect(SearchFilters.empty().withSource('ffn').libraryFilterCount, 0);
+  });
+
   test('empty filters match backend defaults', () {
     final filters = SearchFilters.empty();
     expect(filters.page, 1);

@@ -1,6 +1,8 @@
 /// Library work, file, progress, and facet models.
 library;
 
+import 'dart:math' show max;
+
 import 'ao3_work.dart';
 import 'search_filters.dart';
 import 'server_meta.dart';
@@ -76,6 +78,7 @@ final class LibraryWork {
     required this.folder,
     required this.firstDownloadedAt,
     required this.lastSyncedAt,
+    this.readingStatus = 'unread',
   });
 
   factory LibraryWork.fromJson(Map<String, dynamic> json) {
@@ -101,6 +104,8 @@ final class LibraryWork {
       folder: _asString(json['folder']),
       firstDownloadedAt: _asString(json['first_downloaded_at']),
       lastSyncedAt: _asString(json['last_synced_at']),
+      readingStatus:
+          _asString(json['reading_status']) ?? (json['progress'] == null ? 'unread' : 'reading'),
     );
   }
 
@@ -110,6 +115,22 @@ final class LibraryWork {
   final String? folder;
   final String? firstDownloadedAt;
   final String? lastSyncedAt;
+
+  /// `unread`, `reading`, or `finished`, computed by the server.
+  final String readingStatus;
+
+  bool get isFinished => readingStatus == 'finished';
+
+  /// Reading position over the whole work (0-100), not just its last chapter.
+  double get overallPercent {
+    final current = progress;
+    if (current == null) return 0;
+    if (isFinished) return 100;
+    final chapters = max(work.chaptersCurrent ?? 1, current.chapterIndex + 1);
+    return ((current.chapterIndex + current.scrollPercent / 100) / chapters * 100)
+        .clamp(0, 100)
+        .toDouble();
+  }
 
   int get id => work.id;
   String get title => work.title;
@@ -136,6 +157,7 @@ final class LibraryWork {
       folder: folder,
       firstDownloadedAt: firstDownloadedAt,
       lastSyncedAt: lastSyncedAt,
+      readingStatus: readingStatus,
     );
   }
 }
@@ -307,6 +329,7 @@ final class LibraryFacets {
 const List<ValueLabelOption> librarySortColumns = [
   ValueLabelOption(value: '_score', label: 'Last updated'),
   ValueLabelOption(value: 'downloaded_at', label: 'Last downloaded'),
+  ValueLabelOption(value: 'last_read', label: 'Last read'),
   ValueLabelOption(value: 'title_to_sort_on', label: 'Title'),
   ValueLabelOption(value: 'authors_to_sort_on', label: 'Author'),
   ValueLabelOption(value: 'fandom', label: 'Fandom'),

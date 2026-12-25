@@ -151,6 +151,8 @@ final class QueueJob {
   bool get canResume =>
       !cancelRequested && (status == 'paused' || (status == 'running' && pauseRequested));
   bool get canCancel => isPending && !cancelRequested;
+  bool get canRetry =>
+      kind != 'bulk' && const {'partial', 'failed', 'cancelled'}.contains(status);
   bool get canMove => status == 'queued' || status == 'paused';
 
   int? get resultsStart {

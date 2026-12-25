@@ -80,6 +80,16 @@ The UI is responsive (desktop and mobile) with dark and light themes.
     “Continue reading” with a progress bar
   - Internal endnote links, chapter notes above the text, endnotes after the
     chapter, images, and formatted text are preserved; unsafe markup is stripped
+- **Reading and queue shortcuts (web app and Android)**
+  - "Continue reading" shelf, All / Unread / Reading / Finished switch, "Last
+    read" sort, and mark as finished/unread in the work details
+  - Quick library search (press `/` on the web), clickable tags and authors, and
+    "Update works in progress" in Library actions; the web selection is kept
+    across pages
+  - "In library" badge on search results you already downloaded
+  - "Retry failed" / "Resume cancelled" on finished queue jobs
+  - Reader display options (page colour, font, line spacing, width/margins); on
+    the web ←/→ change chapter
 - **Convert to EPUB**
   - Per book, for selected library works, or for the whole library (all works
     that have HTML but no EPUB yet), with background jobs for selection/library

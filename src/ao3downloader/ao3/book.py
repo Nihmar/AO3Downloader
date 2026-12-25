@@ -420,7 +420,7 @@ def _preface_tags(preface: Tag) -> dict[str, list[Tag]]:
 def _apply_tag_metadata(book: Ao3Book, tags: dict[str, list[Tag]]) -> None:
     book.rating = _items_from_dds(tags.get("rating"))
     book.warnings = _items_from_dds(tags.get("archive warning"))
-    book.categories = _items_from_dds(tags.get("category"))
+    book.categories = _items_from_dds(tags.get("category") or tags.get("categories"))
     book.fandoms = _items_from_dds(tags.get("fandom"))
     book.relationships = _items_from_dds(tags.get("relationship"))
     book.characters = _items_from_dds(tags.get("character"))
@@ -640,7 +640,7 @@ def _parse_work_page_fallback(
                 if classes and dd is not None:
                     stats[classes[0]] = clean_text(dd.get_text(" ", strip=True)) or ""
             book.published = stats.get("published") or None
-            book.updated = stats.get("updated") or book.published
+            book.updated = stats.get("updated") or stats.get("status") or book.published
             words = (stats.get("words") or "").replace(",", "")
             if words.isdigit():
                 book.words = int(words)
@@ -653,7 +653,7 @@ def _parse_work_page_fallback(
             external_new_tab=reader_links,
         )
 
-    chapter_nodes = soup.select("#chapters div.chapter")
+    chapter_nodes = soup.select("#chapters div.chapter:not(.preface)")
     if chapter_nodes:
         for index, node in enumerate(chapter_nodes):
             heading = node.select_one("h3.title, h2.heading, h3.heading")

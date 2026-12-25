@@ -29,6 +29,26 @@ void main() {
     expect(await store.getResponse('server|GET|/api/meta'), isNull);
   });
 
+  test('clearing the cache keeps unsent reading progress', () async {
+    await store.putPendingProgress(
+      serverUrl: 'http://host:8000',
+      workId: 1,
+      chapterIndex: 2,
+      scrollPercent: 40,
+      chapterTitle: null,
+    );
+    await store.clear();
+    expect(await store.listPendingProgress('http://host:8000'), hasLength(1));
+  });
+
+  test('keeps only the newest cached responses', () async {
+    for (var i = 0; i < CacheStore.maxResponseEntries + 3; i++) {
+      await store.putResponse('k$i', {'i': i});
+    }
+    expect((await store.summary()).responseEntries, CacheStore.maxResponseEntries);
+    expect(await store.getResponse('k${CacheStore.maxResponseEntries + 2}'), isNotNull);
+  });
+
   test('stores cached library work snapshots', () async {
     await store.putLibraryWork('http://host:8000', 1001, {'title': 'A work'});
     final summary = await store.summary();

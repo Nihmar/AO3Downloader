@@ -72,6 +72,11 @@ final class JobsMonitorNotifier extends Notifier<JobsMonitorState>
 
   @override
   JobsMonitorState build() {
+    ref.listen<String?>(serverUrlProvider, (previous, next) {
+      if (!_started || previous == next) return;
+      state = JobsMonitorState.initial;
+      if (next != null) unawaited(refresh(initial: true));
+    });
     ref.onDispose(() {
       _pollTimer?.cancel();
       _pollTimer = null;
@@ -114,9 +119,12 @@ final class JobsMonitorNotifier extends Notifier<JobsMonitorState>
     } else {
       state = state.copyWith(refreshing: true);
     }
+    final serverUrl = ref.read(serverUrlProvider) ?? '';
+    // A reply from the previous server must not overwrite the new one's queue.
+    bool stale() => (ref.read(serverUrlProvider) ?? '') != serverUrl;
     try {
       final data = await ref.read(jobsRepositoryProvider).listAllJobs();
-      final serverUrl = ref.read(serverUrlProvider) ?? '';
+      if (stale()) throw const RequestCancelledException();
       final notifications = ref.read(notificationServiceProvider);
       var transitions = const <QueueJob>[];
       try {
@@ -137,6 +145,8 @@ final class JobsMonitorNotifier extends Notifier<JobsMonitorState>
       if (transitions.isNotEmpty) {
         unawaited(notifications.notifyFinished(transitions));
       }
+    } on RequestCancelledException {
+      _refreshQueued = true;
     } on ApiException catch (error) {
       state = state.copyWith(
         loading: false,

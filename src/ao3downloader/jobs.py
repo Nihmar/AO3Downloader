@@ -96,7 +96,10 @@ def list_jobs(
                     "SELECT * FROM job_items WHERE job_id = ? ORDER BY id", (row["id"],)
                 ).fetchall()
                 items = [_item_to_dict(item) for item in item_rows]
-            jobs.append(_job_to_dict(row, items))
+            job = _job_to_dict(row, items)
+            # Internal collector resume state: up to thousands of IDs per poll.
+            job["payload"].pop("bulk_state", None)
+            jobs.append(job)
         return jobs
 
 
@@ -109,6 +112,8 @@ def count_jobs(db_path: Path) -> int:
 def cancel_job(db_path: Path, job_id: int) -> dict | None:
     now = db.utcnow()
     with db.connect(db_path) as conn:
+        # Lock before reading so a worker cannot claim the job in between.
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         if row is None:
             return None
@@ -142,6 +147,7 @@ def cancel_all_jobs(db_path: Path) -> int:
     """
     now = db.utcnow()
     with db.connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
         rows = conn.execute(
             "SELECT id, status FROM jobs WHERE status IN ('queued', 'running', 'paused')"
         ).fetchall()
@@ -370,8 +376,9 @@ class DownloadManager:
     def _source_per_page(self, source: str, filters: dict | None = None) -> int:
         source = str(source or "ao3").lower()
         if source == "ffn":
-            query = (filters or {}).get("query") or (filters or {}).get("keywords") or ""
-            return 50 if query else 25
+            filters = filters or {}
+            query = filters.get("query") or filters.get("keywords")
+            return 25 if filters.get("category_path") and not query else 50
         return 20
 
     def _finish_job_insert(self, conn, job_id: int, source: str = "ao3") -> bool:
@@ -795,6 +802,37 @@ class DownloadManager:
             self._notify_workers()
         return get_job(self.db_path, job_id)
 
+    def retry_job(self, job_id: int) -> dict | None:
+        """Queue the failed and cancelled works of a finished job again."""
+        now = db.utcnow()
+        with db.connect(self.db_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if row is None:
+                return None
+            if row["status"] not in {"partial", "failed", "cancelled"}:
+                raise ValueError("Only finished jobs can be retried.")
+            source = row["source"] or "ao3"
+            if source != "local":
+                self._validate_source(source)
+            items = conn.execute(
+                "UPDATE job_items SET status = 'queued', error = NULL, message = NULL, "
+                "updated_at = ? WHERE job_id = ? AND status IN ('failed', 'cancelled')",
+                (now, job_id),
+            ).rowcount
+            if not items:
+                raise ValueError("This job has no failed works to retry.")
+            conn.execute(
+                "UPDATE jobs SET status = 'queued', error = NULL, message = NULL, "
+                "cancel_requested = 0, pause_requested = 0, updated_at = ? WHERE id = ?",
+                (now, job_id),
+            )
+            self._update_job_counts(conn, job_id)
+            queued = self._finish_job_insert(conn, job_id, source)
+        if queued:
+            self._notify_workers()
+        return get_job(self.db_path, job_id)
+
     def move_job(self, job_id: int, direction: str) -> dict | None:
         if direction not in {"up", "down"}:
             raise ValueError("Direction must be 'up' or 'down'.")
@@ -842,7 +880,7 @@ class DownloadManager:
                 self._extra_threads[source] = alive
                 target = self._pool_targets.get(source, 1)
                 if len(alive) > target and current in alive:
-                    threads.remove(current)
+                    alive.remove(current)
                     return True
         return False
 
@@ -859,12 +897,16 @@ class DownloadManager:
         while not self._stop.is_set():
             if self._worker_should_exit(source):
                 return
-            job_id = self._claim_next_job(source)
+            try:
+                job_id = self._claim_next_job(source)
+            except Exception:  # e.g. "database is locked": retry, don't lose the worker
+                logger.exception("Could not claim the next %s job", source)
+                job_id = None
             if job_id is None:
                 with self._wake:
                     if self._stop.is_set():
                         return
-                    self._wake.wait(timeout=0.25)
+                    self._wake.wait(timeout=1.0)
                 continue
             try:
                 self._run_job(job_id)
@@ -1072,19 +1114,24 @@ class DownloadManager:
                     ),
                 )
 
-        def persist_paused() -> None:
-            saved_payload = {
-                **base_payload,
-                "bulk_state": {
-                    "collected": [[wid, title] for wid, title in collected],
-                    "pending": [[wid, title] for wid, title in pending],
-                    "queued_job_ids": list(queued_job_ids),
-                    "page": page,
-                    "skip": skip,
-                    "first_page": first_page,
-                    "skipped": skipped,
-                },
-            }
+        def resumable_payload() -> str:
+            return db.json_dumps(
+                {
+                    **base_payload,
+                    "bulk_state": {
+                        "collected": [[wid, title] for wid, title in collected],
+                        "pending": [[wid, title] for wid, title in pending],
+                        "queued_job_ids": list(queued_job_ids),
+                        "page": page,
+                        "skip": skip,
+                        "first_page": first_page,
+                        "skipped": skipped,
+                    },
+                }
+            )
+
+        def persist_stopped(status: str = "paused") -> None:
+            """Save the collector state so a resume or a restart continues from here."""
             queued_note = (
                 f"; {len(queued_job_ids)} download job(s) queued" if queued_job_ids else ""
             )
@@ -1113,14 +1160,15 @@ class DownloadManager:
                     )
                     return
                 conn.execute(
-                    "UPDATE jobs SET status = 'paused', pause_requested = 0, total = ?, "
+                    "UPDATE jobs SET status = ?, pause_requested = 0, total = ?, "
                     "completed = ?, failed = 0, message = ?, error = NULL, payload = ?, "
                     "updated_at = ? WHERE id = ?",
                     (
+                        status,
                         limit,
                         len(collected),
                         f"Paused after collecting {len(collected)} / {limit} ID(s){queued_note}.",
-                        db.json_dumps(saved_payload),
+                        resumable_payload(),
                         now,
                         job_id,
                     ),
@@ -1145,6 +1193,11 @@ class DownloadManager:
             if created and created.get("id"):
                 queued_job_ids.append(int(created["id"]))
             queued_count += len(chunk)
+            # An abrupt restart must not queue this chunk a second time.
+            with db.connect(self.db_path) as conn:
+                conn.execute(
+                    "UPDATE jobs SET payload = ? WHERE id = ?", (resumable_payload(), job_id)
+                )
 
         with db.connect(self.db_path) as conn:
             conn.execute(
@@ -1165,8 +1218,8 @@ class DownloadManager:
                 if cancel:
                     finish_cancelled()
                     return
-                if paused:
-                    persist_paused()
+                if paused or self._stop.is_set():
+                    persist_stopped("paused" if paused else "queued")
                     return
                 page_filters = dict(filters)
                 page_filters["page"] = page
@@ -1175,14 +1228,13 @@ class DownloadManager:
                 if cancel:
                     finish_cancelled()
                     return
-                if paused:
-                    persist_paused()
+                if paused or self._stop.is_set():
+                    persist_stopped("paused" if paused else "queued")
                     return
                 works = result.get("works") or []
                 was_first_page = first_page
                 if was_first_page and skip:
                     works = works[skip:]
-                first_page = False
                 for work in works:
                     if len(collected) >= limit:
                         break
@@ -1230,7 +1282,15 @@ class DownloadManager:
                     break
                 page += 1
                 skip = 0
-        except AO3Error as exc:
+                first_page = False
+        except Exception as exc:
+            if self._stop.is_set():
+                # The client was closed under us by a shutdown: resume next start.
+                persist_stopped("queued")
+                return
+            if not isinstance(exc, AO3Error):
+                logger.exception("Bulk ID collection failed")
+                exc = AO3Error(f"Search failed: {exc}")
             with db.connect(self.db_path) as conn:
                 conn.execute(
                     "UPDATE jobs SET status = 'failed', error = ?, message = NULL, total = ?, "
@@ -1238,21 +1298,6 @@ class DownloadManager:
                     (
                         f"{exc} (after collecting {len(collected)} work ID(s), queueing "
                         f"{len(queued_job_ids)} download job(s))",
-                        len(collected),
-                        len(collected),
-                        db.utcnow(),
-                        job_id,
-                    ),
-                )
-            return
-        except Exception as exc:  # pragma: no cover - defensive
-            logger.exception("Bulk ID collection failed")
-            with db.connect(self.db_path) as conn:
-                conn.execute(
-                    "UPDATE jobs SET status = 'failed', error = ?, message = NULL, total = ?, "
-                    "completed = ?, pause_requested = 0, updated_at = ? WHERE id = ?",
-                    (
-                        f"Search failed: {exc}",
                         len(collected),
                         len(collected),
                         db.utcnow(),
@@ -1337,8 +1382,8 @@ class DownloadManager:
                 )
                 self._update_job_counts(conn, job_id)
             return
-        if paused:
-            # Leave this item queued so a later resume picks it up.
+        if paused or self._stop.is_set():
+            # Leave this item queued so a later resume or restart picks it up.
             return
 
         with db.connect(self.db_path) as conn:
@@ -1393,6 +1438,10 @@ class DownloadManager:
             logger.exception("Unexpected download error")
             status = "failed"
             error = f"Unexpected error: {exc}"
+
+        if status == "failed" and self._stop.is_set():
+            # Shutdown closes the source clients mid-download; retry on next start.
+            status, error = "queued", None
 
         with db.connect(self.db_path) as conn:
             conn.execute(
@@ -1619,10 +1668,19 @@ class DownloadManager:
                 raise fatal_login
             if not downloaded:
                 message = "; ".join(warnings) or "No requested formats could be downloaded."
-                if existing and available_urls:
-                    # Metadata was refreshed; report the per-format failures.
-                    pass
                 raise DownloadError(message)
+
+        fresh = {fmt for fmt, _, _ in downloaded}
+        old_epub = old_files.get("epub")
+        if "html" in fresh and "epub" not in fresh and old_epub:
+            if old_epub.get("origin") == "converted":
+                # Keep the locally converted EPUB in step with the new HTML.
+                from .library.epub import EpubConversionError, convert_work_to_epub
+
+                try:
+                    convert_work_to_epub(self.settings, work_id, source=source, force=True)
+                except EpubConversionError as exc:
+                    warnings.append(f"EPUB: {exc}")
 
         return {
             "status": "done",
@@ -1649,7 +1707,7 @@ class DownloadManager:
         except EpubConversionError as exc:
             if exc.skipped:
                 return {"status": "skipped", "files": [], "warnings": [str(exc)]}
-            raise
+            raise DownloadError(str(exc)) from exc
 
     def _update_one(self, source: str, item: dict, payload: dict, progress=None) -> dict:
         source = str(source or item.get("source") or "ao3").lower()
@@ -1674,7 +1732,8 @@ class DownloadManager:
             new_ts = work_meta.get("ao3_updated_at") or work_meta.get("source_updated_at")
         content_changed = bool(new_ts is not None and stored_ts != new_ts)
         chapter_changed = existing.get("chapters_current") != work_meta.get("chapters_current")
-        date_changed = existing.get("updated_at") != work_meta.get("updated_at")
+        # The displayed date is only a fallback: the timestamp above is authoritative.
+        date_changed = new_ts is None and existing.get("updated_at") != work_meta.get("updated_at")
         missing_files = False
         for file in existing.get("files", []):
             try:

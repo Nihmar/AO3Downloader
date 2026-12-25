@@ -108,6 +108,12 @@ final class JobsRepository {
     return QueueJob.fromJson(json);
   }
 
+  /// Queues the failed and cancelled works of a finished job again.
+  Future<QueueJob> retryJob(int jobId) async {
+    final json = await _client.postJson('/api/jobs/$jobId/retry');
+    return QueueJob.fromJson(json);
+  }
+
   Future<QueueJob> moveJob(int jobId, String direction) async {
     final json = await _client.postJson(
       '/api/jobs/$jobId/move',

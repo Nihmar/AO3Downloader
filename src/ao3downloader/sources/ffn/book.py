@@ -127,7 +127,7 @@ def parse_ffn_html(
 
     title_node = soup.select_one("#ffn-title")
     title = (
-        (clean_text(str(data.get("title"))) or None)
+        (clean_text(str(data.get("title") or "")) or None)
         or (clean_text(title_node.get_text(" ", strip=True)) if title_node else None)
         or fallback_title
         or "Untitled"

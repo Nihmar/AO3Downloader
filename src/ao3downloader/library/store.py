@@ -311,6 +311,67 @@ def get_progress(
     }
 
 
+def delete_progress(conn: sqlite3.Connection, *, source: str, work_id: int) -> bool:
+    return (
+        conn.execute(
+            "DELETE FROM reading_progress WHERE source = ? AND work_id = ?",
+            (normalize_source(source), int(work_id)),
+        ).rowcount
+        > 0
+    )
+
+
+# A work is finished near the end of its last known chapter, so a finished WIP
+# goes back to "reading" when an update brings new chapters.
+FINISHED_PERCENT = 95
+_FINISHED_SQL = (
+    f"rp.chapter_index + 1 >= COALESCE(w.chapters_current, 1) "
+    f"AND rp.scroll_percent >= {FINISHED_PERCENT}"
+)
+_PROGRESS_SQL = (
+    "EXISTS (SELECT 1 FROM reading_progress rp WHERE rp.source = w.source AND rp.work_id = w.id"
+)
+_READING_STATUS_SQL = {
+    "unread": f"NOT {_PROGRESS_SQL})",
+    "reading": f"{_PROGRESS_SQL} AND NOT ({_FINISHED_SQL}))",
+    "finished": f"{_PROGRESS_SQL} AND {_FINISHED_SQL})",
+}
+
+
+def reading_status(work: dict) -> str:
+    progress = work.get("progress")
+    if not progress:
+        return "unread"
+    last_chapter = progress["chapter_index"] + 1 >= (work.get("chapters_current") or 1)
+    if last_chapter and progress["scroll_percent"] >= FINISHED_PERCENT:
+        return "finished"
+    return "reading"
+
+
+def formats_for_works(
+    conn: sqlite3.Connection, source: str, work_ids: list[int]
+) -> dict[int, list[str]]:
+    """Downloaded formats of the given works; works not in the library are absent."""
+    if not work_ids:
+        return {}
+    formats: dict[int, list[str]] = {}
+    for row in conn.execute(
+        f"SELECT work_id, format FROM files WHERE source = ? "
+        f"AND work_id IN ({','.join('?' for _ in work_ids)}) ORDER BY format",
+        (source, *work_ids),
+    ):
+        formats.setdefault(int(row["work_id"]), []).append(row["format"])
+    return formats
+
+
+def incomplete_work_keys(conn: sqlite3.Connection, source: str | None = None) -> list[dict]:
+    rows = conn.execute(
+        "SELECT source, id FROM works WHERE complete = 0 AND (? IS NULL OR source = ?) ORDER BY id",
+        (source, source),
+    )
+    return [{"source": row["source"], "id": int(row["id"])} for row in rows]
+
+
 def progress_for_works(
     conn: sqlite3.Connection, keys: list[tuple[str, int]]
 ) -> dict[tuple[str, int], dict]:
@@ -560,17 +621,11 @@ def _relative_cutoff(expression: str) -> str | None:
     if not match:
         return None
     amount = int(match.group(1) or 1)
-    unit = match.group(2)
-    today = date.today()
-    if unit == "day":
-        cutoff = today - timedelta(days=amount)
-    elif unit == "week":
-        cutoff = today - timedelta(weeks=amount)
-    elif unit == "month":
-        cutoff = today - timedelta(days=30 * amount)
-    else:
-        cutoff = today - timedelta(days=365 * amount)
-    return cutoff.isoformat()
+    days = amount * {"day": 1, "week": 7, "month": 30, "year": 365}[match.group(2)]
+    try:
+        return (date.today() - timedelta(days=days)).isoformat()
+    except OverflowError:
+        return None
 
 
 def _build_filters(filters: dict) -> tuple[list[str], list[Any], dict]:
@@ -579,6 +634,9 @@ def _build_filters(filters: dict) -> tuple[list[str], list[Any], dict]:
     f = normalize_filters(raw_filters)
     if raw_source:
         f["source"] = str(raw_source).strip().lower()
+    # Library-only sorts (downloaded_at, fandom, chapters) are unknown to AO3.
+    if raw_filters.get("sort_column") in _SORT_COLUMNS:
+        f["sort_column"] = raw_filters["sort_column"]
     # FFN/source-specific extras are kept outside AO3's normalized filter set.
     genre_names = _as_names(raw_filters.get("genre_names") or raw_filters.get("genres"))
     exclude_genre_names = _as_names(raw_filters.get("exclude_genre_names"))
@@ -661,10 +719,15 @@ def _build_filters(filters: dict) -> tuple[list[str], list[Any], dict]:
 
     if f["rating_id"] and rating_name(f["rating_id"]):
         tag_exists("rating", rating_name(f["rating_id"]) or "")
+    # AO3 renamed "Underage" to "Underage Sex"; the library can hold both.
+    warning_match = (
+        "EXISTS (SELECT 1 FROM work_tags t WHERE t.source = w.source AND t.work_id = w.id "
+        "AND t.kind = 'warning' AND t.name COLLATE NOCASE IN (?, ?))"
+    )
     for warning_id in f["archive_warning_ids"]:
         name = warning_name(warning_id)
         if name:
-            tag_exists("warning", name)
+            add(warning_match, [name, name.removesuffix(" Sex")])
     for category_id in f["category_ids"]:
         name = category_name(category_id)
         if name:
@@ -687,7 +750,7 @@ def _build_filters(filters: dict) -> tuple[list[str], list[Any], dict]:
     for warning_id in f["exclude_archive_warning_ids"]:
         name = warning_name(warning_id)
         if name:
-            tag_excludes("warning", name)
+            add(f"NOT {warning_match}", [name, name.removesuffix(" Sex")])
     for category_id in f["exclude_category_ids"]:
         name = category_name(category_id)
         if name:
@@ -730,7 +793,9 @@ def _build_filters(filters: dict) -> tuple[list[str], list[Any], dict]:
     if f["revised_at"]:
         cutoff = _relative_cutoff(f["revised_at"])
         if cutoff:
-            add(f"{date_col} >= ?", [cutoff])
+            # AO3 semantics: "< 2 weeks ago" is recent, "> 2 weeks ago" is older.
+            older = f["revised_at"].replace("&gt;", ">").lstrip().startswith(">")
+            add(f"{date_col} {'<=' if older else '>='} ?", [cutoff])
 
     words_from = f["words_from"] if f["words_from"].isdigit() else None
     words_to = f["words_to"] if f["words_to"].isdigit() else None
@@ -754,6 +819,11 @@ def _build_filters(filters: dict) -> tuple[list[str], list[Any], dict]:
             for clause, values in _parse_constraint(column, f[field]):
                 add(clause, values)
 
+    status = str(raw_filters.get("reading_status") or "").strip().lower()
+    if status in _READING_STATUS_SQL:
+        add(_READING_STATUS_SQL[status])
+        f["reading_status"] = status
+
     return where, params, f
 
 
@@ -767,7 +837,14 @@ _SORT_COLUMNS = {
     "kudos_count": "COALESCE(w.kudos, 0)",
     "comments_count": "COALESCE(w.comments, 0)",
     "bookmarks_count": "COALESCE(w.bookmarks, 0)",
-    "downloaded_at": "w.first_downloaded_at",
+    "downloaded_at": (
+        "(SELECT MAX(fi.downloaded_at) FROM files fi "
+        "WHERE fi.source = w.source AND fi.work_id = w.id)"
+    ),
+    "last_read": (
+        "(SELECT rp.updated_at FROM reading_progress rp "
+        "WHERE rp.source = w.source AND rp.work_id = w.id)"
+    ),
     "fandom": "w.fandoms COLLATE NOCASE",
     "chapters": "w.chapters_current",
 }

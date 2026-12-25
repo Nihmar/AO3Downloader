@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import threading
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -65,7 +66,7 @@ def fetch_reader_image(cache_dir: Path, src: str, fetcher) -> tuple[Path, str] |
         return None
     cache_dir.mkdir(parents=True, exist_ok=True)
     dest = _cache_file(cache_dir, src, ext)
-    temp = dest.with_name(f".{dest.name}.{os.getpid()}.tmp")
+    temp = dest.with_name(f".{dest.name}.{os.getpid()}-{threading.get_ident()}.tmp")
     try:
         temp.write_bytes(data)
         os.replace(temp, dest)

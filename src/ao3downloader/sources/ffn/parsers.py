@@ -279,8 +279,6 @@ def _parse_meta_node(meta_node: Tag | None) -> dict:
             token = rating_text.split()[0] if rating_text.split() else ""
             rating = normalize_rating(token) or normalize_rating(rating_text) or token or None
             continue
-        if " - rated:" in f" - {lower}" and fandom_text is None:
-            pass
         if lower.startswith("chapters:"):
             chapters = _to_int(segment.split(":", 1)[1])
             continue
@@ -319,8 +317,8 @@ def _parse_meta_node(meta_node: Tag | None) -> dict:
             language_seen = True
             language = segment
             continue
-        if rating is not None and language_seen and not genres and not after_published:
-            if _segment_is_genres(segment):
+        if rating is not None and language_seen and not after_published:
+            if not genres and not characters and _segment_is_genres(segment):
                 genres = _parse_genres(segment)
                 continue
             # Might be a character list on a single-chapter story page.
@@ -461,8 +459,6 @@ def parse_search_page(
 ) -> tuple[list[dict], int]:
     soup = BeautifulSoup(html, "lxml")
     page_text = collapse(soup.get_text(" ", strip=True))
-    if re.search(r"no results found|no stories found", page_text, re.I):
-        return [], 0
     total = _parse_total(page_text)
     works: list[dict] = []
     seen: set[int] = set()
@@ -567,19 +563,11 @@ def _chapter_title_from_select(soup: BeautifulSoup, chapter_index: int | None = 
     return None
 
 
-def parse_story_page(
-    html: str,
-    work_id: int,
-    base_url: str = FFN_BASE_URL,
-    page_url: str | None = None,
-) -> dict:
-    soup = BeautifulSoup(html, "lxml")
-    page_text = collapse(soup.get_text(" ", strip=True))
-    lowered = page_text.lower()
-    if "story not found" in lowered or "unable to locate story" in lowered:
-        raise WorkNotFoundError(f"Story {work_id} was not found on FanFiction.Net.")
+def _raise_missing_story(soup: BeautifulSoup, work_id: int, message: str) -> None:
+    """Explain a page without story text (never call this on a real story page)."""
+    text = collapse(soup.get_text(" ", strip=True)).lower()
     if any(
-        phrase in lowered
+        phrase in text
         for phrase in (
             "this story is only available to registered users",
             "you must be logged in",
@@ -588,10 +576,22 @@ def parse_story_page(
         )
     ):
         raise LoginRequiredError("This FanFiction.Net story requires a logged-in account.")
+    if "story not found" in text or "unable to locate story" in text:
+        raise WorkNotFoundError(f"Story {work_id} was not found on FanFiction.Net.")
+    raise WorkNotFoundError(message)
+
+
+def parse_story_page(
+    html: str,
+    work_id: int,
+    base_url: str = FFN_BASE_URL,
+    page_url: str | None = None,
+) -> dict:
+    soup = BeautifulSoup(html, "lxml")
     profile = soup.select_one("#profile_top")
     storytext = soup.find(id="storytext")
     if profile is None or not isinstance(storytext, Tag):
-        raise WorkNotFoundError(f"Could not load story {work_id} from FanFiction.Net.")
+        _raise_missing_story(soup, work_id, f"Could not load story {work_id} from FanFiction.Net.")
 
     title_node = profile.select_one("b.xcontrast_txt")
     title = text_of(title_node)
@@ -709,22 +709,11 @@ def parse_chapter_page(
     default_title: str | None = None,
 ) -> dict:
     soup = BeautifulSoup(html, "lxml")
-    page_text = collapse(soup.get_text(" ", strip=True)).lower()
-    if "story not found" in page_text or "unable to locate story" in page_text:
-        raise WorkNotFoundError(f"Story {work_id} was not found on FanFiction.Net.")
-    if any(
-        phrase in page_text
-        for phrase in (
-            "this story is only available to registered users",
-            "you must be logged in",
-            "log in to read",
-            "login required",
-        )
-    ):
-        raise LoginRequiredError("This FanFiction.Net story requires a logged-in account.")
     story = soup.find(id="storytext")
     if not isinstance(story, Tag):
-        raise WorkNotFoundError(f"Could not load chapter for story {work_id} from FanFiction.Net.")
+        _raise_missing_story(
+            soup, work_id, f"Could not load chapter for story {work_id} from FanFiction.Net."
+        )
     title = (
         _chapter_title_from_select(soup, chapter_index)
         or default_title

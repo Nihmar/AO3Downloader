@@ -61,6 +61,10 @@ final class ReaderRepository {
 
   Future<ReaderBook> fetchHtmlBook(int workId, {String source = 'ao3'}) async {
     final src = _normSource(source);
+    // Unsent offline progress is newer than whatever the server returns.
+    final pending = (await _cache.listPendingProgress(_client.baseUrl, source: src))
+        .where((record) => record.workId == workId)
+        .firstOrNull;
     final json = await _fetchReaderJson(workId, source: src);
     final rawChapters = json['chapters'];
     final rawChapterList = <Map<String, String>>[];
@@ -119,7 +123,16 @@ final class ReaderRepository {
       ],
       pictures: const {},
       linkChapters: const [],
-      progress: json['progress'] == null ? null : ReadingProgress.fromJson(json['progress']),
+      progress: pending != null
+          ? ReadingProgress(
+              chapterIndex: pending.chapterIndex,
+              scrollPercent: pending.scrollPercent,
+              chapterTitle: pending.chapterTitle,
+              updatedAt: '',
+            )
+          : json['progress'] == null
+          ? null
+          : ReadingProgress.fromJson(json['progress']),
     );
   }
 
@@ -271,8 +284,16 @@ final class ReaderRepository {
           record.workId,
           source: record.source,
         );
-      } on ApiException {
-        return;
+      } on ApiException catch (error) {
+        final status = error.statusCode ?? 0;
+        if (status < 400 || status >= 500) return;
+        // The server rejected this record (e.g. deleted work): drop it so it
+        // does not block the others forever.
+        await _cache.deletePendingProgress(
+          _client.baseUrl,
+          record.workId,
+          source: record.source,
+        );
       }
     }
   }

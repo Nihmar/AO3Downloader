@@ -1,10 +1,28 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from ..ao3.client import RateLimiter
+
+_CHALLENGE_TITLE = re.compile(
+    r"<title[^>]*>\s*(?:just a moment|attention required! \| cloudflare)", re.I
+)
+
+
+def looks_like_challenge(html: str, status: int | None = None) -> bool:
+    """Detect an anti-bot page without tripping over the same words in a story."""
+    head = (html or "")[:12000]
+    if _CHALLENGE_TITLE.search(head):
+        return True
+    head = head.lower()
+    if "cf-chl" in head or "cf-error-details" in head:
+        return True
+    if "checking your browser before accessing" in head:
+        return True
+    return status == 403 and ("cloudflare" in head or "captcha" in head)
 
 
 @dataclass(frozen=True)

@@ -104,6 +104,9 @@ class UpdateRequest(BaseModel):
     items: list[DownloadItemRequest] | None = None
     force: bool = False
     source: str = "ao3"
+    # Every work in progress in the library (optionally only of ``only_source``).
+    all_incomplete: bool = False
+    only_source: str | None = None
 
 
 class MoveJobRequest(BaseModel):
@@ -190,6 +193,7 @@ def _public_work(work: dict) -> dict:
     result = dict(work)
     result["source"] = source
     result["files"] = files
+    result["reading_status"] = store.reading_status(work)
     return result
 
 
@@ -231,6 +235,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         client.username = username
 
     manager = DownloadManager(settings, clients=registry.clients)
+
+    # Export ZIPs left behind by a crash or an interrupted transfer.
+    for stale in (settings.data_dir / "tmp").glob("export-*.zip"):
+        stale.unlink(missing_ok=True)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -277,6 +285,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(SourceNotAvailableError)
     async def source_not_available_handler(_request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=400)
+
+    @app.exception_handler(OverflowError)
+    async def overflow_handler(_request, _exc):
+        # e.g. a work ID larger than SQLite's 64-bit integers.
+        return JSONResponse({"detail": "Number out of range."}, status_code=400)
 
     @app.exception_handler(RequestValidationError)
     async def validation_handler(_request, exc):
@@ -435,8 +448,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/auth/login")
     def auth_login(payload: LoginRequest):
-        username = client.login(payload.username, payload.password)
-        _persist_auth()
+        try:
+            username = client.login(payload.username, payload.password)
+        finally:
+            # A failed login drops the previous session; keep the DB in step.
+            _persist_auth()
         return {"authenticated": True, "username": username}
 
     @app.post("/api/auth/{source}/login")
@@ -446,8 +462,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/auth/cookie")
     def auth_cookie(payload: CookieRequest):
-        username = client.login_with_cookie(payload.cookie)
-        _persist_auth()
+        try:
+            username = client.login_with_cookie(payload.cookie)
+        finally:
+            _persist_auth()
         return {"authenticated": True, "username": username}
 
     @app.post("/api/auth/{source}/cookie")
@@ -506,6 +524,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         result = dict(result)
         result["source"] = source
         result.setdefault("cached", False)
+        works = result.get("works") or []
+        with db.connect(settings.db_path) as conn:
+            formats = store.formats_for_works(conn, source, [int(work["id"]) for work in works])
+        # Copies: the client may keep these dicts in its search cache.
+        result["works"] = [
+            {**work, "library_formats": formats.get(int(work["id"]), [])} for work in works
+        ]
         return result
 
     def _looks_like_ffn_url(raw: str) -> bool:
@@ -534,11 +559,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/search/parse-url")
     def search_parse_url(payload: UrlRequest):
-        if _looks_like_wattpad_url(payload.url):
-            return parse_wattpad_url(payload.url)
-        if _looks_like_ffn_url(payload.url):
-            return parse_ffn_url(payload.url)
-        return parse_search_url(payload.url)
+        try:
+            if _looks_like_wattpad_url(payload.url):
+                return parse_wattpad_url(payload.url)
+            if _looks_like_ffn_url(payload.url):
+                return parse_ffn_url(payload.url)
+            return parse_search_url(payload.url)
+        except ValueError as exc:  # urlsplit() rejects some malformed URLs
+            raise HTTPException(status_code=400, detail=f"Invalid URL: {exc}") from exc
 
     @app.get("/api/autocomplete")
     def autocomplete(
@@ -553,13 +581,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         actual_term = term if term is not None else q
         if not getattr(source_client.capabilities, "autocomplete", False):
             return {"results": [], "source": normalize_source_id(source)}
-        try:
-            results = source_client.autocomplete(actual_kind, actual_term)
-        except AO3Error:
-            raise
+        results = source_client.autocomplete(actual_kind, actual_term)
         return {"results": results, "source": normalize_source_id(source)}
 
     def _work_payload(source: str, work_id: int, *, include_source: bool) -> dict:
+        source = normalize_source_id(source)
         source_client = registry.get(source)
         data = source_client.fetch_work(work_id, priority="high")
         result = {
@@ -567,7 +593,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "formats": data["formats"],
         }
         if include_source:
-            result["source"] = normalize_source_id(source)
+            result["source"] = source
         if source == "ffn":
             result["ffn_url"] = data.get("ffn_url")
             result["chapter_count"] = data.get("chapter_count", len(data.get("chapters") or []))
@@ -669,6 +695,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/library/update", status_code=202)
     def library_update(payload: UpdateRequest):
         try:
+            if payload.all_incomplete:
+                only = _lib_source(payload.only_source) if payload.only_source else None
+                with db.connect(settings.db_path) as conn:
+                    items = store.incomplete_work_keys(conn, only)
+                # Works of a source that has since been disabled cannot be updated.
+                items = [item for item in items if registry.entry(item["source"])["enabled"]]
+                if not items:
+                    raise ValueError("There are no works in progress to update.")
+                return _job_response(manager.submit_update_items(items, payload.force))
             if payload.items:
                 items = []
                 for entry in payload.items:
@@ -757,6 +792,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Job not found.")
         return job
 
+    @app.post("/api/jobs/{job_id}/retry")
+    def jobs_retry(job_id: int):
+        try:
+            job = manager.retry_job(job_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if job is None:
+            raise HTTPException(status_code=404, detail="Job not found.")
+        return job
+
     @app.post("/api/jobs/{job_id}/move")
     def jobs_move(job_id: int, payload: MoveJobRequest):
         job = manager.move_job(job_id, payload.direction)
@@ -816,8 +861,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not path.is_file():
             raise HTTPException(status_code=404, detail="File is missing from disk.")
         inline = fmt in INLINE_FORMATS and not download
+        # Downloaded pages open on the app's origin: never let them run scripts.
+        headers = (
+            {"Content-Security-Policy": "script-src 'none'; object-src 'none'"}
+            if fmt == "html"
+            else None
+        )
         return FileResponse(
             path,
+            headers=headers,
             media_type=MEDIA_TYPES.get(fmt, "application/octet-stream"),
             filename=path.name,
             content_disposition_type="inline" if inline else "attachment",
@@ -922,6 +974,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 chapter_title=title,
             )
 
+    def _progress_clear_response(source: str, work_id: int) -> dict:
+        with db.connect(settings.db_path) as conn:
+            return {"deleted": store.delete_progress(conn, source=source, work_id=work_id)}
+
     def _convert_one_response(source: str, work_id: int, force: bool = False) -> dict:
         try:
             work = convert_work_to_epub(settings, work_id, source=source, force=force)
@@ -982,6 +1038,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/library/works/{work_id}/progress")
     def library_progress(work_id: int, payload: ProgressRequest):
         return _progress_response("ao3", work_id, payload)
+
+    @app.delete("/api/library/works/{work_id}/progress")
+    def library_progress_clear(work_id: int):
+        return _progress_clear_response("ao3", work_id)
 
     @app.post("/api/library/export")
     def library_export(payload: ExportRequest):
@@ -1145,6 +1205,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/library/works/{source}/{work_id}/progress")
     def library_progress_source(source: str, work_id: int, payload: ProgressRequest):
         return _progress_response(_lib_source(source), work_id, payload)
+
+    @app.delete("/api/library/works/{source}/{work_id}/progress")
+    def library_progress_clear_source(source: str, work_id: int):
+        return _progress_clear_response(_lib_source(source), work_id)
 
     @app.post("/api/library/works/{source}/{work_id}/convert-epub")
     def library_convert_epub_one_source(source: str, work_id: int, force: bool = False):

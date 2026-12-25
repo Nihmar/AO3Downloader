@@ -19,6 +19,13 @@ import 'library_providers.dart';
 import 'widgets/library_details_sheet.dart';
 import 'widgets/library_work_card.dart';
 
+const _readingStatuses = [
+  ('', 'All'),
+  ('unread', 'Unread'),
+  ('reading', 'Reading'),
+  ('finished', 'Finished'),
+];
+
 final class LibraryScreen extends ConsumerStatefulWidget {
   const LibraryScreen({super.key});
 
@@ -44,6 +51,9 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
   bool _cancellingSave = false;
   CancelToken? _saveSelectedCancelToken;
   bool _selectingAll = false;
+  List<LibraryWork> _continueReading = const [];
+  final TextEditingController _queryController = TextEditingController();
+  Timer? _queryTimer;
 
   String _workKey(LibraryWork work) => '${work.source}:${work.id}';
 
@@ -54,11 +64,14 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
   void initState() {
     super.initState();
     unawaited(_loadFacets());
+    unawaited(_loadContinueReading());
     unawaited(_runSearch(initial: true));
   }
 
   @override
   void dispose() {
+    _queryTimer?.cancel();
+    _queryController.dispose();
     _cancelToken?.cancel();
     _selectAllCancelToken?.cancel();
     _saveSelectedCancelToken?.cancel();
@@ -89,6 +102,108 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
     );
   }
 
+  Future<void> _loadContinueReading() async {
+    try {
+      final response = await ref
+          .read(libraryRepositoryProvider)
+          .search(
+            SearchFilters.fromJson({
+              'source': _filters.source,
+              'reading_status': 'reading',
+              'sort_column': 'last_read',
+            }),
+            page: 1,
+            perPage: 10,
+          );
+      if (!mounted) return;
+      setState(() {
+        // Older servers ignore the filter, so check the works too.
+        _continueReading = response.works
+            .where((work) => work.progress != null && _readableFormat(work) != null)
+            .toList(growable: false);
+      });
+    } on Object {
+      // The shelf is optional; the library list reports connection problems.
+    }
+  }
+
+  void _onQueryChanged(String value) {
+    _queryTimer?.cancel();
+    _queryTimer = Timer(const Duration(milliseconds: 400), _applyQuery);
+  }
+
+  void _applyQuery() {
+    _queryTimer?.cancel();
+    final query = _queryController.text.trim();
+    if (!mounted || query == _filters.query) return;
+    unawaited(
+      _runSearch(filters: _withFilter('query', query), page: 1, clearSelection: true, silent: true),
+    );
+  }
+
+  SearchFilters _withFilter(String key, Object value) =>
+      SearchFilters.fromJson({..._filters.toJson(), key: value});
+
+  /// Shows every work with this tag or author, replacing the other filters.
+  void _filterBy(String key, String value) {
+    unawaited(
+      _runSearch(
+        filters: SearchFilters.fromJson({
+          'source': _filters.source,
+          key: key == 'creators' ? value : [value],
+        }),
+        page: 1,
+        clearSelection: true,
+      ),
+    );
+  }
+
+  void _clearFilters() {
+    unawaited(
+      _runSearch(
+        filters: SearchFilters.empty().withSource(_filters.source),
+        page: 1,
+        clearSelection: true,
+      ),
+    );
+  }
+
+  void _openReader(LibraryWork work) {
+    context.push(
+      '/read/${work.id}?format=${_readableFormat(work)}'
+      '${work.source == 'ao3' ? '' : '&source=${work.source}'}',
+    );
+  }
+
+  Future<void> _updateIncomplete() async {
+    if (_fromCache) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Update works in progress?'),
+        content: const Text(
+          'Check every unfinished work for new chapters and download them again. '
+          'Requests are spaced out, so a large library takes a while.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.of(context).pop(true), child: const Text('Update')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      final job = await ref
+          .read(libraryRepositoryProvider)
+          .updateIncomplete(source: _filters.source);
+      _showMessage('Update queued (job #${job.id}).', action: _queueAction());
+    } on ApiException catch (error) {
+      _showMessage(error.message);
+    } on Object catch (error) {
+      _showMessage('Could not queue update: $error');
+    }
+  }
+
   Future<void> _loadFacets() async {
     try {
       final source = _filters.source.trim();
@@ -109,6 +224,10 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
     bool silent = false,
     SearchFilters? filters,
   }) async {
+    if (filters != null && filters.query != _queryController.text.trim()) {
+      _queryTimer?.cancel();
+      _queryController.text = filters.query;
+    }
     final requestedPage = page ?? filters?.page ?? _filters.page;
     final nextFilters = (filters ?? _filters).withPage(requestedPage);
     _cancelToken?.cancel();
@@ -177,8 +296,11 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
   }
 
   Future<void> _refreshAll() async {
-    await _loadFacets();
-    await _runSearch(page: _filters.page, silent: true);
+    await Future.wait([
+      _loadFacets(),
+      _loadContinueReading(),
+      _runSearch(page: _filters.page, silent: true),
+    ]);
   }
 
   Future<List<String>> _suggest(String kind, String query) async {
@@ -267,8 +389,11 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
       meta: meta,
       onUpdated: _replaceWork,
       onDeleted: _removeWork,
+      onFilter: _filterBy,
       offline: _fromCache,
     );
+    // Reading status may have changed, or the work may be gone.
+    if (mounted && !_fromCache) unawaited(_loadContinueReading());
   }
 
   Future<void> _convertSingle(LibraryWork work) async {
@@ -683,6 +808,7 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
     super.build(context);
     ref.listen<int>(libraryRefreshTickProvider, (previous, next) {
       if (!mounted) return;
+      unawaited(_loadContinueReading());
       unawaited(_runSearch(page: _filters.page, silent: true));
     });
     final metaAsync = ref.watch(metaProvider);
@@ -698,7 +824,7 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
     final scheme = theme.colorScheme;
     final response = _response;
     final works = response?.works ?? const <LibraryWork>[];
-    final activeFilters = _filters.activeFilterCount;
+    final activeFilters = _filters.libraryFilterCount;
     final allSelected = response != null &&
         response.total > 0 &&
         _selected.length >= response.total;
@@ -715,9 +841,41 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text(
-                    'Library',
-                    style: theme.textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w700),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Library',
+                          style: theme.textTheme.headlineMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Refresh library',
+                        onPressed: _loading ? null : _refreshAll,
+                        icon: const Icon(Icons.refresh),
+                      ),
+                      PopupMenuButton<VoidCallback>(
+                        tooltip: 'Library actions',
+                        enabled: !_fromCache,
+                        onSelected: (action) => action(),
+                        itemBuilder: (context) => [
+                          PopupMenuItem(
+                            value: _updateIncomplete,
+                            child: const Text('Update works in progress'),
+                          ),
+                          PopupMenuItem(
+                            value: _convertAll,
+                            child: const Text('Convert all to EPUB'),
+                          ),
+                          PopupMenuItem(
+                            value: () => _convertAll(force: true),
+                            child: const Text('Rebuild all EPUBs'),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 6),
                   Text(
@@ -725,6 +883,55 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
                     style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
                   ),
                   const SizedBox(height: 12),
+                  TextField(
+                    controller: _queryController,
+                    onChanged: _onQueryChanged,
+                    onSubmitted: (_) => _applyQuery(),
+                    textInputAction: TextInputAction.search,
+                    decoration: InputDecoration(
+                      isDense: true,
+                      hintText: 'Title, author, summary, tags…',
+                      prefixIcon: const Icon(Icons.search),
+                      suffixIcon: ValueListenableBuilder(
+                        valueListenable: _queryController,
+                        builder: (context, value, _) => value.text.isEmpty
+                            ? const SizedBox.shrink()
+                            : IconButton(
+                                tooltip: 'Clear search',
+                                onPressed: () {
+                                  _queryController.clear();
+                                  _applyQuery();
+                                },
+                                icon: const Icon(Icons.close),
+                              ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      for (final (value, label) in _readingStatuses)
+                        ChoiceChip(
+                          label: Text(label),
+                          showCheckmark: false,
+                          visualDensity: VisualDensity.compact,
+                          selected: _filters.readingStatus == value,
+                          onSelected: (_) {
+                            if (_filters.readingStatus == value) return;
+                            unawaited(
+                              _runSearch(
+                                filters: _withFilter('reading_status', value),
+                                page: 1,
+                                clearSelection: true,
+                              ),
+                            );
+                          },
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
@@ -735,6 +942,8 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
                         icon: const Icon(Icons.tune, size: 18),
                         label: Text(activeFilters == 0 ? 'Filters' : 'Filters ($activeFilters)'),
                       ),
+                      if (activeFilters > 0)
+                        TextButton(onPressed: _clearFilters, child: const Text('Clear filters')),
                       SegmentedButton<String>(
                         showSelectedIcon: false,
                         style: ButtonStyle(
@@ -768,26 +977,29 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
                                 setState(_clearSelection);
                                 _filters = updated;
                                 unawaited(_loadFacets());
+                                unawaited(_loadContinueReading());
                                 _runSearch(filters: updated, page: 1, clearSelection: true);
                               },
                       ),
-                      OutlinedButton.icon(
-                        onPressed: _fromCache ? null : _convertAll,
-                        icon: const Icon(Icons.menu_book_outlined, size: 18),
-                        label: const Text('Convert all to EPUB'),
-                      ),
-                      TextButton.icon(
-                        onPressed: _fromCache ? null : () => _convertAll(force: true),
-                        icon: const Icon(Icons.replay_outlined, size: 18),
-                        label: const Text('Force reconvert all'),
-                      ),
-                      IconButton(
-                        tooltip: 'Refresh library',
-                        onPressed: _loading ? null : _refreshAll,
-                        icon: const Icon(Icons.refresh),
-                      ),
                     ],
                   ),
+                  if (_continueReading.isNotEmpty && activeFilters == 0 && _filters.page == 1) ...[
+                    const SizedBox(height: 14),
+                    Text(
+                      'Continue reading',
+                      style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 8),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          for (final work in _continueReading)
+                            _ContinueCard(work: work, onTap: () => _openReader(work)),
+                        ],
+                      ),
+                    ),
+                  ],
                   if (_fromCache) ...[
                     const SizedBox(height: 10),
                     Container(
@@ -1002,11 +1214,15 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
                         const SizedBox(height: 12),
                         if (activeFilters > 0 || _filters.source.isNotEmpty)
                           OutlinedButton.icon(
-                            onPressed: () => _runSearch(
-                              filters: SearchFilters.empty(),
-                              page: 1,
-                              clearSelection: true,
-                            ),
+                            onPressed: () {
+                              _runSearch(
+                                filters: SearchFilters.empty(),
+                                page: 1,
+                                clearSelection: true,
+                              );
+                              unawaited(_loadFacets());
+                              unawaited(_loadContinueReading());
+                            },
                             icon: const Icon(Icons.tune, size: 18),
                             label: const Text('Clear filters'),
                           )
@@ -1039,10 +1255,8 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
                         onOpenDetails: () => _openDetails(work, meta),
                         onRead: _readableFormat(work) == null
                             ? null
-                            : () => context.push(
-                                '/read/${work.id}?format=${_readableFormat(work)}'
-                                '${work.isFfn ? '&source=ffn' : work.isWattpad ? '&source=wattpad' : ''}',
-                              ),
+                            : () => _openReader(work),
+                        onFilter: _filterBy,
                         onUpdate: () => _updateWorks([work]),
                         onDelete: () => _deleteWork(work),
                         onConvertEpub: () => _convertSingle(work),
@@ -1084,6 +1298,57 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
           ],
           const SliverToBoxAdapter(child: SizedBox(height: 28)),
         ],
+      ),
+    );
+  }
+}
+
+final class _ContinueCard extends StatelessWidget {
+  const _ContinueCard({required this.work, required this.onTap});
+
+  final LibraryWork work;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final progress = work.progress;
+    return Padding(
+      padding: const EdgeInsets.only(right: 10),
+      child: SizedBox(
+        width: 220,
+        child: Card(
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    work.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '${work.overallPercent.round()}% · '
+                    '${progress?.chapterTitle ?? 'Chapter ${(progress?.chapterIndex ?? 0) + 1}'}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  LinearProgressIndicator(value: work.overallPercent / 100, minHeight: 4),
+                ],
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

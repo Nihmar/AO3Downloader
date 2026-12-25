@@ -399,3 +399,27 @@ def test_ffn_client_search_fetch_download_and_errors(tmp_path):
         with pytest.raises(AO3RateLimited):
             client.search({"query": "test"})
         client.close()
+
+
+def test_challenge_detection_ignores_story_text():
+    from ao3downloader.sources.base import looks_like_challenge
+
+    assert looks_like_challenge("<html><title>Just a moment...</title>", 200)
+    assert looks_like_challenge("<p>captcha</p>", 403)
+    assert not looks_like_challenge('<title>Story</title><p>"Just a moment," she said.</p>', 200)
+
+
+def test_story_phrases_and_characters_next_to_genres():
+    html = fixture("ffn_story.html").replace(
+        "</body>", "<p>You must be logged in. Story not found.</p></body>"
+    )
+    assert ffn_parsers.parse_story_page(html, 2001)["work"]["title"]
+    from bs4 import BeautifulSoup
+
+    node = BeautifulSoup(
+        "<div>Rated: T - English - Romance/Humor - Harry P., Hermione G. - Words: 5</div>",
+        "html.parser",
+    ).div
+    meta = ffn_parsers._parse_meta_node(node)
+    assert meta["genres"] == ["Romance", "Humor"]
+    assert meta["characters"] == ["Harry P.", "Hermione G."]

@@ -9,6 +9,7 @@ const SCALAR_FILTER_FIELDS = [
   'query', 'title', 'creators', 'revised_at', 'complete', 'crossover', 'word_count',
   'words_from', 'words_to', 'date_from', 'date_to', 'language_id', 'rating_id', 'hits',
   'kudos_count', 'comments_count', 'bookmarks_count', 'sort_column', 'sort_direction', 'format',
+  'reading_status',
 ];
 const LIST_FILTER_FIELDS = [
   'fandom_names', 'character_names', 'relationship_names', 'freeform_names', 'other_tag_names',
@@ -18,6 +19,13 @@ const LIST_FILTER_FIELDS = [
   'fandom_ids', 'character_ids', 'relationship_ids', 'freeform_ids', 'exclude_fandom_ids',
   'exclude_character_ids', 'exclude_relationship_ids', 'exclude_freeform_ids',
   'genre_names', 'exclude_genre_names',
+];
+
+const READING_STATUSES = [
+  { value: '', label: 'All' },
+  { value: 'unread', label: 'Unread' },
+  { value: 'reading', label: 'Reading' },
+  { value: 'finished', label: 'Finished' },
 ];
 
 const FORMAT_DESCRIPTIONS = {
@@ -31,6 +39,7 @@ const FORMAT_DESCRIPTIONS = {
 const LIBRARY_SORT_COLUMNS = [
   { value: '_score', label: 'Last updated' },
   { value: 'downloaded_at', label: 'Last downloaded' },
+  { value: 'last_read', label: 'Last read' },
   { value: 'title_to_sort_on', label: 'Title' },
   { value: 'authors_to_sort_on', label: 'Author' },
   { value: 'fandom', label: 'Fandom' },
@@ -55,6 +64,7 @@ const ICONS = {
   book: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>',
   queue: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>',
   alert: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.3 3.7 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.7a2 2 0 0 0-3.4 0z"/></svg>',
+  save: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-6-4-6 4z"/></svg>',
   check: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4.5 4.5L19 7"/></svg>',
 };
 
@@ -134,7 +144,7 @@ function normalizeFilters(raw) {
     const value = Array.isArray(raw.rating_ids) ? raw.rating_ids[0] : raw.rating_ids;
     if (value) f.rating_id = String(value).trim();
   }
-  f.single_chapter = raw.single_chapter === true || ['1', 'true', 'yes', 'on', 'T'].includes(String(raw.single_chapter).toLowerCase());
+  f.single_chapter = raw.single_chapter === true || ['1', 'true', 'yes', 'on', 't'].includes(String(raw.single_chapter).toLowerCase());
   for (const key of LIST_FILTER_FIELDS) {
     let value = raw[key];
     if (value === null || value === undefined || value === '') continue;
@@ -494,7 +504,9 @@ function openModal({
   title, subtitle = '', bodyHtml = '', footHtml = '', size = '', onClose = null,
 }) {
   const root = document.getElementById('modal-root');
+  const shell = document.querySelector('.app-shell');
   const prevFocus = document.activeElement;
+  closeModal();
   root.innerHTML = `
     <div class="modal-backdrop">
       <div class="modal ${size}" role="dialog" aria-modal="true" aria-labelledby="modal-title">
@@ -511,11 +523,13 @@ function openModal({
     </div>`;
   const backdrop = root.querySelector('.modal-backdrop');
   const modalEl = root.querySelector('.modal');
+  if (shell) shell.inert = true;
   let closed = false;
   const close = () => {
     if (closed) return;
     closed = true;
     root.innerHTML = '';
+    if (shell) shell.inert = false;
     if (modalState && modalState.close === close) modalState = null;
     if (onClose) { try { onClose(); } catch (err) { console.error(err); } }
     if (prevFocus && typeof prevFocus.focus === 'function') {
@@ -586,6 +600,7 @@ const state = {
   view: 'search',
   jobs: [],
   jobStatuses: {},
+  jobCompleted: null, // null until the first poll, which is only a baseline
   queuePaused: false,
   queueOpen: {},
   jobDetails: {},
@@ -625,7 +640,8 @@ const state = {
     panel: null,
     ensurePanel: null,
     resultsEl: null,
-    selected: new Set(),
+    selected: new Map(), // "source:id" -> work, so a selection can span pages
+    continueReading: [],
   },
   reader: {
     workId: null,
@@ -636,6 +652,8 @@ const state = {
     chapterIndex: 0,
     fontSize: 18,
     restoring: false,
+    restorePercent: 0,
+    saving: null,
     renderToken: 0,
     saveTimer: null,
     scrollMax: 0,
@@ -655,11 +673,16 @@ const state = {
  *  Theme, drawer, navigation, chrome
  * ------------------------------------------------------------------------- */
 
+function syncThemeColor() {
+  const theme = document.documentElement.dataset.theme;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', theme === 'dark' ? '#0d1015' : '#f4f5f7');
+}
+
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
   try { localStorage.setItem('ao3-theme', theme); } catch (err) { /* ignore */ }
-  const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', theme === 'dark' ? '#0d1015' : '#f4f5f7');
+  syncThemeColor();
 }
 
 function toggleTheme() {
@@ -758,6 +781,7 @@ function handleRoute() {
   state.readerRouteWorkId = route.workId;
   state.readerRouteSource = route.source || 'ao3';
   closeDrawer();
+  closeModal();
   renderCurrentView();
 }
 
@@ -870,6 +894,7 @@ class TokenInput {
     this.input.setAttribute('aria-label', placeholder || field);
     this.suggest = document.createElement('div');
     this.suggest.className = 'suggestions hidden';
+    this.suggest.setAttribute('role', 'listbox');
     this.wrap.appendChild(this.box);
     this.wrap.appendChild(this.suggest);
 
@@ -898,6 +923,11 @@ class TokenInput {
 
   getValues() {
     return [...this.values];
+  }
+
+  // Text typed but not confirmed with Enter still counts when filters are applied.
+  commitPending() {
+    if (this.input.value.trim()) this.addValue(this.input.value.replace(/[,;]+$/, ''));
   }
 
   notifyChange() {
@@ -935,16 +965,18 @@ class TokenInput {
   addValue(rawValue) {
     const text = String(rawValue ?? '').trim();
     if (!text) return;
+    // Drop pending lookups so their suggestions cannot reopen the list.
+    window.clearTimeout(this.debounceTimer);
+    this.suggestionRequest += 1;
     if (this.maxValues && this.values.length >= this.maxValues) {
       this.values = [];
     }
+    this.input.value = '';
+    this.hideSuggestions();
     if (this.addInternal(text)) {
-      this.input.value = '';
       this.renderChips();
-      this.hideSuggestions();
       this.notifyChange();
     } else {
-      this.input.value = '';
       toast(`"${text}" is already selected.`, 'info', { duration: 2200 });
     }
   }
@@ -959,7 +991,7 @@ class TokenInput {
     const requestId = ++this.suggestionRequest;
     const fetchNow = () => {
       suggestionsFor(this.kind, this.source, this.input.value).then((items) => {
-        if (requestId !== this.suggestionRequest) return;
+        if (requestId !== this.suggestionRequest || document.activeElement !== this.input) return;
         this.suggestions = items.filter(
           (item) => !this.values.some((v) => v.toLowerCase() === item.name.toLowerCase()),
         );
@@ -1040,6 +1072,7 @@ class TokenInput {
     if (event.key === 'Backspace' && !this.input.value && this.values.length) {
       this.values.pop();
       this.renderChips();
+      this.notifyChange();
       return;
     }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -1116,6 +1149,12 @@ class FilterPanel {
     this.el.className = 'filters-panel';
     this.el.id = `${mode}-filters-panel`;
     this.el.setAttribute('aria-label', 'Filters');
+    this.el.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && event.target.matches('input[data-filter], select[data-filter]')) {
+        event.preventDefault();
+        this.apply();
+      }
+    });
     this.render();
   }
 
@@ -1137,8 +1176,8 @@ class FilterPanel {
   tokenHtml(field, kind) {
     return `
       <div class="field">
-        <label>${esc(({
-          fandom_names: 'Fandoms', character_names: 'Characters', relationship_names: 'Relationships',
+        <label for="${this.mode}-token-${field}">${esc(({
+          genre_names: 'Genres', exclude_genre_names: 'Genres', fandom_names: 'Fandoms', character_names: 'Characters', relationship_names: 'Relationships',
           freeform_names: 'Additional Tags', other_tag_names: 'Other tags to include',
           excluded_tag_names: 'Other tags to exclude', exclude_fandom_names: 'Fandoms',
           exclude_character_names: 'Characters', exclude_relationship_names: 'Relationships',
@@ -1163,7 +1202,8 @@ class FilterPanel {
       f.excluded_tag_names.length || f.exclude_fandom_names.length ||
       f.exclude_character_names.length || f.exclude_relationship_names.length ||
       f.exclude_freeform_names.length || f.exclude_rating_ids.length ||
-      f.exclude_archive_warning_ids.length || f.exclude_category_ids.length
+      f.exclude_archive_warning_ids.length || f.exclude_category_ids.length ||
+      f.exclude_genre_names.length
     );
     const moreActive = Boolean(
       f.complete || f.crossover || f.single_chapter || f.words_from || f.words_to ||
@@ -1220,7 +1260,7 @@ class FilterPanel {
           <option value="">${panelPresets.length ? 'Presets…' : 'No saved presets'}</option>
           ${presetOptions}
         </select>
-        <button type="button" class="icon-btn" data-preset-save title="Save current filters as preset" aria-label="Save preset">${ICONS.book}</button>
+        <button type="button" class="icon-btn" data-preset-save title="Save current filters as preset" aria-label="Save preset">${ICONS.save}</button>
         <button type="button" class="icon-btn" data-preset-delete title="Delete selected preset" aria-label="Delete preset">${ICONS.trash}</button>
       </div>
 
@@ -1244,11 +1284,11 @@ class FilterPanel {
       </div>
 
       <div class="filter-section filter-section-stack">
-        <div class="field">
-          <label for="${mode}-query">${mode === 'library' ? 'Search within library' : 'Search within results'}</label>
+        ${mode === 'library' ? '' : `<div class="field">
+          <label for="${mode}-query">Search within results</label>
           <input class="input" id="${mode}-query" type="text" data-filter="query" value="${esc(f.query)}"
-            placeholder="${mode === 'library' ? 'Title, author, summary, tags…' : 'Words or tags…'}" />
-        </div>
+            placeholder="Words or tags…" />
+        </div>`}
         ${this.tokenHtml('fandom_names', 'fandom')}
         ${mode === 'library' ? this.tokenHtml('genre_names', 'genre') : ''}
       </div>
@@ -1413,6 +1453,7 @@ class FilterPanel {
         values: this.filters[field] || [],
         placeholder: placeholders[field] || 'Add tag…',
       });
+      token.input.id = `${mode}-token-${field}`;
       mount.replaceWith(token.wrap);
       this.tokenInputs.push(token);
     });
@@ -1422,12 +1463,6 @@ class FilterPanel {
     this.el.querySelector('[data-filter-reset]').addEventListener('click', () => this.reset());
     this.el.querySelectorAll('[data-filter-close]').forEach((btn) => {
       btn.addEventListener('click', closeDrawer);
-    });
-    this.el.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' && event.target.matches('input[data-filter], select[data-filter]')) {
-        event.preventDefault();
-        this.apply();
-      }
     });
 
     // Preset controls
@@ -1443,6 +1478,7 @@ class FilterPanel {
       this.filters = loaded;
       this.page = 1;
       this.render();
+      closeDrawer();
       this.onApply(loaded);
     });
     this.el.querySelector('[data-preset-save]').addEventListener('click', () => this.savePresetDialog());
@@ -1469,7 +1505,12 @@ class FilterPanel {
       if (f[field] && !f[field].includes(value)) f[field].push(value);
     });
     for (const token of this.tokenInputs) {
+      token.commitPending();
       f[token.field] = token.getValues();
+    }
+    // The library has these controls outside the panel: carry their values over.
+    if (this.mode === 'library') {
+      for (const key of ['source', 'reading_status', 'query']) f[key] = this.filters[key];
     }
     f.page = this.page || 1;
     return normalizeFilters(f);
@@ -1584,6 +1625,12 @@ class FFNFiltersPanel {
     this.el.className = 'filters-panel';
     this.el.id = 'ffn-filters-panel';
     this.el.setAttribute('aria-label', 'FanFiction.Net filters');
+    this.el.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && event.target.matches('input[data-ffn-filter]')) {
+        event.preventDefault();
+        this.apply();
+      }
+    });
     this.render();
   }
 
@@ -1623,7 +1670,7 @@ class FFNFiltersPanel {
           <option value="">${panelPresets.length ? 'Presets…' : 'No saved presets'}</option>
           ${presetOptions}
         </select>
-        <button type="button" class="icon-btn" data-preset-save title="Save current filters as preset" aria-label="Save preset">${ICONS.book}</button>
+        <button type="button" class="icon-btn" data-preset-save title="Save current filters as preset" aria-label="Save preset">${ICONS.save}</button>
         <button type="button" class="icon-btn" data-preset-delete title="Delete selected preset" aria-label="Delete preset">${ICONS.trash}</button>
       </div>
       <div class="filter-section filter-section-stack">
@@ -1638,7 +1685,7 @@ class FFNFiltersPanel {
           </select>
         </div>
         <div class="field">
-          <label>Fandom</label>
+          <label for="ffn-token-fandom">Fandom</label>
           <div data-ffn-token-field="fandom_names"></div>
         </div>
         <p class="hint">FanFiction.Net search needs keywords, a fandom, or a category URL path below (for example <span class="mono">/book/Harry-Potter/</span>). You can also paste a category URL in the URL bar above.</p>
@@ -1715,12 +1762,6 @@ class FFNFiltersPanel {
     this.el.querySelector('[data-filter-apply]').addEventListener('click', () => this.apply());
     this.el.querySelector('[data-filter-reset]').addEventListener('click', () => this.reset());
     this.el.querySelectorAll('[data-filter-close]').forEach((btn) => btn.addEventListener('click', closeDrawer));
-    this.el.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' && event.target.matches('input[data-ffn-filter]')) {
-        event.preventDefault();
-        this.apply();
-      }
-    });
     const presetSelect = this.el.querySelector('[data-preset-select]');
     presetSelect.addEventListener('change', () => {
       this.selectedPresetId = presetSelect.value || null;
@@ -1731,6 +1772,7 @@ class FFNFiltersPanel {
       this.filters = loaded;
       this.page = 1;
       this.render();
+      closeDrawer();
       this.onApply(loaded);
     });
     this.el.querySelector('[data-preset-save]').addEventListener('click', () => this.savePresetDialog());
@@ -1752,6 +1794,7 @@ class FFNFiltersPanel {
           if (pathInput) pathInput.value = '';
         },
       });
+      fandomInput.input.id = 'ffn-token-fandom';
       fandomHost.appendChild(fandomInput.wrap);
       this.tokenInputs.push(fandomInput);
     }
@@ -1759,6 +1802,8 @@ class FFNFiltersPanel {
 
   values() {
     const f = emptyFFNFilters();
+    // Commit first: a new fandom clears the category fields read below.
+    this.tokenInputs.forEach((token) => token.commitPending());
     this.el.querySelectorAll('[data-ffn-filter]').forEach((el) => {
       const field = el.dataset.ffnFilter;
       if (field === 'character_ids') {
@@ -1884,6 +1929,12 @@ class WattpadFiltersPanel {
     this.el.className = 'filters-panel';
     this.el.id = 'wattpad-filters-panel';
     this.el.setAttribute('aria-label', 'Wattpad filters');
+    this.el.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && event.target.matches('input[data-wattpad-filter]')) {
+        event.preventDefault();
+        this.apply();
+      }
+    });
     this.render();
   }
 
@@ -1911,7 +1962,7 @@ class WattpadFiltersPanel {
           <option value="">${panelPresets.length ? 'Presets…' : 'No saved presets'}</option>
           ${presetOptions}
         </select>
-        <button type="button" class="icon-btn" data-preset-save title="Save current filters as preset" aria-label="Save preset">${ICONS.book}</button>
+        <button type="button" class="icon-btn" data-preset-save title="Save current filters as preset" aria-label="Save preset">${ICONS.save}</button>
         <button type="button" class="icon-btn" data-preset-delete title="Delete selected preset" aria-label="Delete preset">${ICONS.trash}</button>
       </div>
       <div class="filter-section filter-section-stack">
@@ -1935,12 +1986,6 @@ class WattpadFiltersPanel {
     this.el.querySelector('[data-filter-apply]').addEventListener('click', () => this.apply());
     this.el.querySelector('[data-filter-reset]').addEventListener('click', () => this.reset());
     this.el.querySelectorAll('[data-filter-close]').forEach((btn) => btn.addEventListener('click', closeDrawer));
-    this.el.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' && event.target.matches('input[data-wattpad-filter]')) {
-        event.preventDefault();
-        this.apply();
-      }
-    });
     const presetSelect = this.el.querySelector('[data-preset-select]');
     presetSelect.addEventListener('change', () => {
       this.selectedPresetId = presetSelect.value || null;
@@ -1951,6 +1996,7 @@ class WattpadFiltersPanel {
       this.filters = loaded;
       this.page = 1;
       this.render();
+      closeDrawer();
       this.onApply(loaded);
     });
     this.el.querySelector('[data-preset-save]').addEventListener('click', () => this.savePresetDialog());
@@ -2081,19 +2127,69 @@ function completeBadge(complete) {
   return '';
 }
 
-function tagListHtml(label, tags, { max = 8, className = '', showLabel = true } = {}) {
+// With `field`, every tag is a button that adds itself to that filter field.
+function tagListHtml(label, tags, { max = 8, className = '', showLabel = true, field = '' } = {}) {
   if (!tags || !tags.length) return '';
-  const visible = tags.slice(0, max);
   const extras = tags.slice(max);
-  const chips = [...visible, ...extras].map((tag, idx) => (
-    `<span class="tag ${className}${idx >= max ? ' tag-extra' : ''}">${esc(tag)}</span>`
-  )).join('');
+  const chips = tags.map((tag, idx) => {
+    const cls = `tag ${className}${idx >= max ? ' tag-extra' : ''}`;
+    return field
+      ? `<button type="button" class="${cls} tag-filter" data-action="filter-tag" data-field="${field}" data-value="${esc(tag)}" title="Filter by ${esc(tag)}">${esc(tag)}</button>`
+      : `<span class="${cls}">${esc(tag)}</span>`;
+  }).join('');
   const more = extras.length
     ? `<button type="button" class="tag tag-more" data-action="toggle-tags" data-extra="${extras.length}">+${extras.length} more</button>`
     : '';
   return `<div class="tag-list${extras.length ? ' collapsed' : ''}">
     ${showLabel ? `<span class="tag-list-label">${esc(label)}</span>` : ''}${chips}${more}
   </div>`;
+}
+
+function workTagsHtml(work, { filterable = false } = {}) {
+  const genres = work.genres || workSourceMeta(work).genres || [];
+  const field = (name) => (filterable ? name : '');
+  return [
+    tagListHtml('Fandoms', work.fandoms, { max: 5, className: 'tag-fandom', field: field('fandom_names') }),
+    tagListHtml('Genres', genres, { max: 4 }),
+    tagListHtml('Warnings', work.archive_warnings, { max: 4, className: 'tag-warning' }),
+    tagListHtml('Relationships', work.relationships, { max: 5, field: field('relationship_names') }),
+    tagListHtml('Characters', work.characters, { max: 6, field: field('character_names') }),
+    tagListHtml('Additional Tags', work.additional_tags, { max: 8, field: field('freeform_names') }),
+  ].join('');
+}
+
+function addTagFilter(filters, { field, value }) {
+  if (field === 'creators') return { ...filters, creators: value };
+  const current = filters[field] || [];
+  return current.includes(value) ? filters : { ...filters, [field]: [...current, value] };
+}
+
+function filtersButtonHtml(count) {
+  return `<button type="button" class="btn btn-sm btn-secondary mobile-filter-btn" data-action="open-filters">${ICONS.filter} Filters${count ? ` (${count})` : ''}</button>`;
+}
+
+// Share of the whole work already read, and a label for the current position.
+function readingPosition(work) {
+  const progress = work.progress;
+  if (!progress) return null;
+  const chapter = Number(progress.chapter_index) || 0;
+  const scroll = Math.max(0, Math.min(100, Number(progress.scroll_percent) || 0));
+  const total = Math.max(Number(work.chapters_current) || 0, chapter + 1);
+  return {
+    label: progress.chapter_title || `Chapter ${chapter + 1}`,
+    percent: work.reading_status === 'finished' ? 100 : Math.round(((chapter + scroll / 100) / total) * 100),
+  };
+}
+
+function readingProgressHtml(work) {
+  const position = readingPosition(work);
+  if (!position) return '';
+  return `<div class="reading-progress">
+      <div class="reading-progress-head">
+        <span>${esc(position.label)}</span><span>${position.percent}%</span>
+      </div>
+      <div class="progress"><div class="progress-bar" style="width:${Math.max(2, position.percent)}%"></div></div>
+    </div>`;
 }
 
 function summaryBlock(summary) {
@@ -2117,8 +2213,8 @@ function searchWorkCard(work) {
     ? `https://www.fanfiction.net/s/${work.id}/1/`
     : source === 'wattpad' ? `https://www.wattpad.com/story/${work.id}` : `https://archiveofourown.org/works/${work.id}`);
   const selected = state.search.selected.has(work.id);
+  const owned = work.library_formats || [];
   const meta = workSourceMeta(work);
-  const genres = work.genres || meta.genres || [];
   const stats = [];
   if (work.word_count !== null && work.word_count !== undefined) stats.push(`<span class="stat-item"><strong>${fmtNum(work.word_count)}</strong> words</span>`);
   if (work.chapters_current !== null && work.chapters_current !== undefined) stats.push(`<span class="stat-item"><strong>${esc(fmtChapters(work))}</strong> chapters</span>`);
@@ -2143,6 +2239,7 @@ function searchWorkCard(work) {
             <div class="work-title-line">
               <a class="work-title" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(work.title)}</a>
               ${sourceBadge(source)}
+              ${owned.length ? `<span class="badge badge-success" title="Downloaded as ${esc(owned.join(', ').toUpperCase())}">In library</span>` : ''}
               ${work.restricted ? '<span class="badge badge-outline" title="Restricted to logged-in AO3 users">Restricted</span>' : ''}
             </div>
             <div class="work-authors">by ${authorHtml}</div>
@@ -2152,17 +2249,13 @@ function searchWorkCard(work) {
           ${ratingBadge(work.rating)}
           ${completeBadge(work.complete)}
         </div>
-        ${tagListHtml('Fandoms', work.fandoms, { max: 5, className: 'tag-fandom' })}
-        ${tagListHtml('Genres', genres, { max: 4 })}
-        ${tagListHtml('Warnings', work.archive_warnings, { max: 4, className: 'tag-warning' })}
-        ${tagListHtml('Relationships', work.relationships, { max: 5 })}
-        ${tagListHtml('Characters', work.characters, { max: 6 })}
-        ${tagListHtml('Additional Tags', work.additional_tags, { max: 8 })}
+        ${workTagsHtml(work, { filterable: source === 'ao3' })}
         ${summaryBlock(work.summary)}
         <div class="work-stats">${stats.join('')}</div>
         <div class="work-foot">
           <div class="work-actions">
-            <button type="button" class="btn btn-primary btn-sm" data-action="download-work" data-work-id="${work.id}" data-work-source="${esc(source)}" data-title="${esc(work.title)}">${ICONS.download} Download</button>
+            ${owned.includes('html') ? `<a class="btn btn-primary btn-sm" href="${readerHref(work.id, source)}">${ICONS.book} Read</a>` : ''}
+            <button type="button" class="btn ${owned.length ? '' : 'btn-primary'} btn-sm" data-action="download-work" data-work-id="${work.id}" data-work-source="${esc(source)}" data-title="${esc(work.title)}">${ICONS.download} Download</button>
             <a class="btn btn-ghost btn-sm" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${ICONS.external} ${esc(sourceLabel(source))}</a>
           </div>
         </div>
@@ -2176,6 +2269,10 @@ function formatOrder(fmt) {
   return index === -1 ? 99 : index;
 }
 
+function readLabel(work) {
+  return { reading: 'Continue reading', finished: 'Read again' }[work.reading_status] || 'Read';
+}
+
 function libraryWorkCard(work) {
   const lib = state.library;
   const source = String(work.source || 'ao3').toLowerCase();
@@ -2183,10 +2280,9 @@ function libraryWorkCard(work) {
   const selected = lib.selected.has(workKey);
   const authors = work.authors || [];
   const authorHtml = authors.length
-    ? authors.map((a) => `<span>${esc(a)}</span>`).join(', ')
+    ? authors.map((a) => `<button type="button" class="link-btn" data-action="filter-tag" data-field="creators" data-value="${esc(a)}" title="Show works by ${esc(a)}">${esc(a)}</button>`).join(', ')
     : '<em>Anonymous</em>';
   const meta = workSourceMeta(work);
-  const genres = work.genres || meta.genres || [];
   const stats = [];
   if (work.word_count !== null && work.word_count !== undefined) stats.push(`<span class="stat-item"><strong>${fmtNum(work.word_count)}</strong> words</span>`);
   if (work.chapters_current !== null && work.chapters_current !== undefined) stats.push(`<span class="stat-item"><strong>${esc(fmtChapters(work))}</strong> chapters</span>`);
@@ -2209,21 +2305,8 @@ function libraryWorkCard(work) {
     `<a class="file-chip" href="${esc(file.open_url)}" target="_blank" rel="noopener" title="${file.origin === 'converted' ? 'Converted ' : ''}Open ${esc(file.format.toUpperCase())} (${fmtBytes(file.size)})">${ICONS.download} ${esc(file.format)}</a>`
   )).join('');
 
-  const progress = work.progress;
-  let progressHtml = '';
-  if (progress) {
-    const pct = Math.max(0, Math.min(100, Number(progress.scroll_percent) || 0));
-    const chapterLabel = progress.chapter_title || `Chapter ${Number(progress.chapter_index || 0) + 1}`;
-    progressHtml = `<div class="reading-progress">
-      <div class="reading-progress-head">
-        <span>${esc(chapterLabel)}</span><span>${Math.round(pct)}%</span>
-      </div>
-      <div class="progress"><div class="progress-bar" style="width:${Math.max(2, pct)}%"></div></div>
-    </div>`;
-  }
-
   const readAction = htmlFile
-    ? `<a class="btn btn-sm ${progress ? 'btn-primary' : ''}" href="${readerHref(work)}">${progress ? 'Continue reading' : 'Read'}</a>`
+    ? `<a class="btn btn-sm btn-primary" href="${readerHref(work)}">${readLabel(work)}</a>`
     : '';
   const convertAction = htmlFile && !epubFile
     ? `<button type="button" class="btn btn-sm" data-action="convert-epub" data-work-id="${work.id}" data-work-source="${esc(source)}">Convert EPUB</button>`
@@ -2248,17 +2331,13 @@ function libraryWorkCard(work) {
         <div class="detail-meta">
           ${ratingBadge(work.rating)}
           ${completeBadge(work.complete)}
+          ${work.reading_status === 'finished' ? `<span class="badge badge-info">Finished reading</span>` : ''}
           ${files.map((file) => `<span class="badge badge-neutral">${esc(file.format.toUpperCase())}</span>`).join('')}
         </div>
-        ${tagListHtml('Fandoms', work.fandoms, { max: 5, className: 'tag-fandom' })}
-        ${tagListHtml('Genres', genres, { max: 4 })}
-        ${tagListHtml('Warnings', work.archive_warnings, { max: 4, className: 'tag-warning' })}
-        ${tagListHtml('Relationships', work.relationships, { max: 5 })}
-        ${tagListHtml('Characters', work.characters, { max: 6 })}
-        ${tagListHtml('Additional Tags', work.additional_tags, { max: 8 })}
+        ${workTagsHtml(work, { filterable: true })}
         ${summaryBlock(work.summary)}
         <div class="work-stats">${stats.join('')}</div>
-        ${progressHtml}
+        ${work.reading_status === 'reading' ? readingProgressHtml(work) : ''}
         ${work.folder ? `<div class="folder-path" title="${esc(work.folder)}">${ICONS.book} <span class="mono">${esc(work.folder)}</span></div>` : ''}
         <div class="work-foot">
           <div class="file-row">${fileChips || '<span class="muted">No files</span>'}</div>
@@ -2279,6 +2358,25 @@ function libraryWorkCard(work) {
  *  Search view
  * ------------------------------------------------------------------------- */
 
+function clearSearchResults() {
+  const s = state.search;
+  // Invalidate any search still in flight: its answer belongs to old filters.
+  s.requestId += 1;
+  if (s.controller) {
+    try { s.controller.abort(); } catch (err) { /* ignore */ }
+    s.controller = null;
+  }
+  s.loading = false;
+  s.results = null;
+  s.total = 0;
+  s.page = 1;
+  s.pages = 0;
+  s.error = null;
+  s.search_url = null;
+  s.selected.clear();
+  s.selectedTitles.clear();
+}
+
 function setSearchSource(source) {
   const id = String(source || 'ao3').toLowerCase();
   const info = sourceInfo(id);
@@ -2291,14 +2389,7 @@ function setSearchSource(source) {
   s.source = id;
   try { localStorage.setItem('ao3-search-source', id); } catch (err) { /* ignore */ }
   s.filters = emptySearchFilters(id);
-  s.results = null;
-  s.total = 0;
-  s.page = 1;
-  s.pages = 0;
-  s.error = null;
-  s.search_url = null;
-  s.selected.clear();
-  s.selectedTitles.clear();
+  clearSearchResults();
   s.panel = null;
   s.ensurePanel = null;
   renderCurrentView();
@@ -2367,13 +2458,7 @@ function renderSearchView(root) {
         },
         onReset: (empty) => {
           s.filters = normalizeFFNFilters(empty);
-          s.page = 1;
-          s.results = null;
-          s.error = null;
-          s.total = 0;
-          s.pages = 0;
-          s.selected.clear();
-          s.selectedTitles.clear();
+          clearSearchResults();
           renderSearchResults();
         },
       });
@@ -2386,13 +2471,7 @@ function renderSearchView(root) {
         },
         onReset: (empty) => {
           s.filters = normalizeWattpadFilters(empty);
-          s.page = 1;
-          s.results = null;
-          s.error = null;
-          s.total = 0;
-          s.pages = 0;
-          s.selected.clear();
-          s.selectedTitles.clear();
+          clearSearchResults();
           renderSearchResults();
         },
       });
@@ -2405,13 +2484,7 @@ function renderSearchView(root) {
         },
         onReset: (empty) => {
           s.filters = emptyFilters();
-          s.page = 1;
-          s.results = null;
-          s.error = null;
-          s.total = 0;
-          s.pages = 0;
-          s.selected.clear();
-          s.selectedTitles.clear();
+          clearSearchResults();
           renderSearchResults();
         },
       });
@@ -2468,11 +2541,8 @@ function renderSearchView(root) {
         s.source = targetSource;
         try { localStorage.setItem('ao3-search-source', targetSource); } catch (err) { /* ignore */ }
         s.filters = filters;
+        clearSearchResults();
         s.page = filters.page || 1;
-        s.results = null;
-        s.error = null;
-        s.selected.clear();
-        s.selectedTitles.clear();
         s.pendingRun = true;
         renderCurrentView();
         return;
@@ -2521,7 +2591,7 @@ function renderSearchResults() {
     container.innerHTML = `
       <div class="results-toolbar">
         <div class="results-meta">
-          <button type="button" class="btn btn-sm btn-secondary mobile-filter-btn" data-action="open-filters">${ICONS.filter} Filters</button>
+          ${filtersButtonHtml(countSearchFilters(s.source, s.filters))}
           <span class="search-loading-label"><span class="spinner"></span> Searching ${esc(sourceLabel(s.source))}…</span>
         </div>
         <div class="results-actions">
@@ -2535,7 +2605,7 @@ function renderSearchResults() {
     container.innerHTML = `
       <div class="results-toolbar">
         <div class="results-meta">
-          <button type="button" class="btn btn-sm btn-secondary mobile-filter-btn" data-action="open-filters">${ICONS.filter} Filters</button>
+          ${filtersButtonHtml(countSearchFilters(s.source, s.filters))}
         </div>
       </div>
       <div class="empty-state">
@@ -2551,7 +2621,7 @@ function renderSearchResults() {
     container.innerHTML = `
       <div class="results-toolbar">
         <div class="results-meta">
-          <button type="button" class="btn btn-sm btn-secondary mobile-filter-btn" data-action="open-filters">${ICONS.filter} Filters</button>
+          ${filtersButtonHtml(countSearchFilters(s.source, s.filters))}
         </div>
       </div>
       <div class="empty-state">
@@ -2574,7 +2644,7 @@ function renderSearchResults() {
   let html = `
     <div class="results-toolbar">
       <div class="results-meta">
-        <button type="button" class="btn btn-sm btn-secondary mobile-filter-btn" data-action="open-filters">${ICONS.filter} Filters</button>
+        ${filtersButtonHtml(countSearchFilters(s.source, s.filters))}
         <label class="check-row" style="align-items:center">
           <input type="checkbox" id="select-all-results" ${selectAllChecked ? 'checked' : ''} ${works.length ? '' : 'disabled'} />
           <span>Select page</span>
@@ -2671,6 +2741,7 @@ async function runSearch({ resetPage = true, clearSelection = true } = {}) {
     }));
     s.total = data.total || 0;
     s.page = data.page || 1;
+    s.resultsPage = s.page;
     s.pages = data.pages || 0;
     s.search_url = data.search_url || null;
     if (data.filters) {
@@ -2701,6 +2772,10 @@ function stopSearch() {
   }
   s.loading = false;
   s.error = null;
+  if (s.results !== null) {
+    s.page = s.resultsPage || 1;
+    s.filters.page = s.page;
+  }
   if (state.view === 'search') renderSearchResults();
   toast('Search stopped.', 'info', { duration: 2200 });
 }
@@ -2736,6 +2811,14 @@ function onSearchResultsClick(event) {
     list.classList.toggle('collapsed');
     const extra = target.dataset.extra || '';
     target.textContent = list.classList.contains('collapsed') ? `+${extra} more` : 'Show less';
+    return;
+  }
+  if (action === 'filter-tag') {
+    s.filters = normalizeSearchFilters(s.source, addTagFilter(s.filters, target.dataset));
+    s.page = 1;
+    if (s.panel) s.panel.setFilters(s.filters);
+    runSearch({ resetPage: true });
+    window.scrollTo({ top: 0, behavior: 'auto' });
     return;
   }
   if (action === 'download-selected') {
@@ -3155,9 +3238,13 @@ function renderLibraryView(root) {
     <div class="page-header">
       <div>
         <h1 class="page-title">Library</h1>
-        <p class="page-subtitle">Your downloaded AO3 and FanFiction.Net works. Filter them like on AO3, open files, or update from the source.</p>
+        <p class="page-subtitle">Everything you have downloaded. Filter it like on AO3, read it here, or update it from the source.</p>
       </div>
+      <form class="library-quick-search" role="search">
+        <input class="input" type="search" id="library-quick-search" placeholder="Title, author, summary, tags…" aria-label="Search your library" title="Press / to search" value="${esc(lib.filters.query)}" />
+      </form>
     </div>
+    <section id="library-continue" aria-label="Continue reading" hidden></section>
     <div class="workspace">
       <div id="library-filter-slot"></div>
       <section class="results-panel" id="library-results" aria-live="polite"></section>
@@ -3187,7 +3274,25 @@ function renderLibraryView(root) {
   lib.ensurePanel = () => lib.panel || buildPanel();
   if (!isMobileFilterLayout()) lib.ensurePanel();
   lib.resultsEl = wrap.querySelector('#library-results');
-  lib.filterCountEl = null;
+  lib.continueEl = wrap.querySelector('#library-continue');
+  lib.quickSearchEl = wrap.querySelector('#library-quick-search');
+  let quickSearchTimer = null;
+  const quickSearch = () => {
+    window.clearTimeout(quickSearchTimer);
+    const query = lib.quickSearchEl.value.trim();
+    if (state.view !== 'library' || query === lib.filters.query) return;
+    applyLibraryFilters({ query }, { silent: true });
+  };
+  lib.quickSearchEl.addEventListener('input', () => {
+    window.clearTimeout(quickSearchTimer);
+    quickSearchTimer = window.setTimeout(quickSearch, 300);
+  });
+  wrap.querySelector('.library-quick-search').addEventListener('submit', (event) => {
+    event.preventDefault();
+    quickSearch();
+  });
+  renderContinueReading();
+  loadContinueReading();
 
   lib.resultsEl.addEventListener('click', onLibraryResultsClick);
   lib.resultsEl.addEventListener('change', onLibraryResultsChange);
@@ -3207,6 +3312,49 @@ function renderLibraryView(root) {
   }
 }
 
+function applyLibraryFilters(changes, { silent = false } = {}) {
+  const lib = state.library;
+  lib.filters = normalizeFilters({ ...lib.filters, ...changes, page: 1 });
+  lib.page = 1;
+  lib.selected.clear();
+  if (lib.panel) lib.panel.setFilters(lib.filters);
+  // While typing the field is the source of truth, otherwise the filters are.
+  if (!silent && lib.quickSearchEl) lib.quickSearchEl.value = lib.filters.query;
+  return runLibrarySearch({ resetPage: false, silent });
+}
+
+function renderContinueReading() {
+  const lib = state.library;
+  if (!lib.continueEl) return;
+  const show = lib.continueReading.length > 0 && !countActiveFilters(lib.filters) && lib.page === 1;
+  lib.continueEl.hidden = !show;
+  if (!show) return;
+  lib.continueEl.innerHTML = `<h2 class="shelf-title">Continue reading</h2>
+    <div class="shelf">${lib.continueReading.map((work) => `
+      <a class="card shelf-card" href="${readerHref(work)}">
+        <span class="shelf-card-title">${esc(work.title)}</span>
+        <span class="shelf-card-author">${esc((work.authors || []).join(', ') || 'Anonymous')}</span>
+        ${readingProgressHtml(work)}
+      </a>`).join('')}</div>`;
+}
+
+async function loadContinueReading() {
+  const lib = state.library;
+  try {
+    await state.reader.saving;
+    const data = await api('/api/library/search', {
+      method: 'POST',
+      body: { filters: { reading_status: 'reading', sort_column: 'last_read' }, per_page: 10 },
+    });
+    lib.continueReading = (data.works || []).filter((work) => (
+      (work.files || []).some((file) => file.format === 'html')
+    ));
+  } catch (err) {
+    return; // The shelf is a shortcut; the library below reports real errors.
+  }
+  if (state.view === 'library') renderContinueReading();
+}
+
 async function loadLibraryFacets() {
   try {
     const source = (state.library.filters && state.library.filters.source) || '';
@@ -3222,6 +3370,7 @@ async function loadLibraryFacets() {
 async function refreshLibraryCurrent({ silent = false } = {}) {
   await loadLibraryFacets();
   if (state.view === 'library') {
+    loadContinueReading();
     await runLibrarySearch({ resetPage: false, silent });
   }
 }
@@ -3238,15 +3387,44 @@ function libraryResultsSkeleton() {
   return html;
 }
 
+// Selection actions replace the library-wide menu while works are selected.
+function libraryActionsHtml() {
+  const count = state.library.selected.size;
+  if (count) {
+    return `
+        <strong class="selection-count">${count} selected</strong>
+        <button type="button" class="btn btn-sm" data-action="update-selected">${ICONS.refresh} Update</button>
+        <button type="button" class="btn btn-sm" data-action="save-selected">${ICONS.download} Save ZIP</button>
+        <button type="button" class="btn btn-sm" data-action="convert-selected">Convert to EPUB</button>
+        <button type="button" class="btn btn-sm btn-secondary" data-action="convert-selected-force" title="Rebuild converted EPUBs from HTML">Rebuild EPUB</button>
+        <button type="button" class="btn btn-sm btn-danger" data-action="delete-selected">${ICONS.trash} Delete</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-action="clear-selection">Clear</button>`;
+  }
+  return `
+        <button type="button" class="btn btn-sm" data-action="refresh-library">${ICONS.refresh} Refresh</button>
+        <details class="menu">
+          <summary class="btn btn-sm">Library actions</summary>
+          <div class="menu-list card">
+            <button type="button" data-action="update-wips">Update works in progress</button>
+            <button type="button" data-action="convert-all">Convert all to EPUB</button>
+            <button type="button" data-action="convert-all-force">Rebuild all converted EPUBs</button>
+          </div>
+        </details>`;
+}
+
 function renderLibraryResults() {
   const lib = state.library;
   const container = lib.resultsEl;
   if (!container) return;
+  renderContinueReading();
+  if (lib.quickSearchEl && document.activeElement !== lib.quickSearchEl) {
+    lib.quickSearchEl.value = lib.filters.query;
+  }
   if (lib.loading) {
     container.innerHTML = `
       <div class="results-toolbar">
         <div class="results-meta">
-          <button type="button" class="btn btn-sm btn-secondary mobile-filter-btn" data-action="open-filters">${ICONS.filter} Filters</button>
+          ${filtersButtonHtml(countActiveFilters(lib.filters))}
           <span>Loading library…</span>
         </div>
       </div>
@@ -3257,7 +3435,7 @@ function renderLibraryResults() {
     container.innerHTML = `
       <div class="results-toolbar">
         <div class="results-meta">
-          <button type="button" class="btn btn-sm btn-secondary mobile-filter-btn" data-action="open-filters">${ICONS.filter} Filters</button>
+          ${filtersButtonHtml(countActiveFilters(lib.filters))}
         </div>
       </div>
       <div class="empty-state">
@@ -3270,7 +3448,7 @@ function renderLibraryResults() {
   }
   const works = lib.results || [];
   const pageInfo = lib.pages > 0 ? `· Page ${lib.page} of ${lib.pages}` : '';
-  const selectedCount = lib.selected.size;
+  const activeFilters = countActiveFilters(lib.filters);
   const selectAllChecked = works.length > 0 && works.every((work) => lib.selected.has(libraryWorkKey(work)));
   const someSelected = works.some((work) => lib.selected.has(libraryWorkKey(work)));
   const sourceFilter = lib.filters.source || '';
@@ -3284,26 +3462,24 @@ function renderLibraryResults() {
   const sourceSwitch = `<div class="source-switch library-source-switch" role="group" aria-label="Filter library by source">
     ${librarySourceEntries.map((entry) => `<button type="button" class="btn btn-sm ${sourceFilter === entry.id ? 'btn-primary' : ''}" data-action="library-source" data-library-source="${esc(entry.id)}" aria-pressed="${sourceFilter === entry.id ? 'true' : 'false'}">${esc(entry.label)}</button>`).join('')}
   </div>`;
+  const statusSwitch = `<div class="source-switch library-source-switch" role="group" aria-label="Filter library by reading status">
+    ${READING_STATUSES.map((entry) => `<button type="button" class="btn btn-sm ${lib.filters.reading_status === entry.value ? 'btn-primary' : ''}" data-action="library-status" data-status="${entry.value}" aria-pressed="${lib.filters.reading_status === entry.value}">${entry.label}</button>`).join('')}
+  </div>`;
   let html = `
-    <div class="results-toolbar">
+    <div class="results-toolbar library-toolbar${lib.selected.size ? ' has-selection' : ''}">
       <div class="results-meta">
-        <button type="button" class="btn btn-sm btn-secondary mobile-filter-btn" data-action="open-filters">${ICONS.filter} Filters</button>
+        ${filtersButtonHtml(activeFilters)}
         ${sourceSwitch}
+        ${statusSwitch}
         <label class="check-row" style="align-items:center">
           <input type="checkbox" id="library-select-all" ${selectAllChecked ? 'checked' : ''} ${works.length ? '' : 'disabled'} />
           <span>Select page</span>
         </label>
         <span><strong>${fmtNum(lib.total)}</strong> work${lib.total === 1 ? '' : 's'}</span>
         ${pageInfo ? `<span class="muted">${pageInfo}</span>` : ''}
+        ${activeFilters ? '<button type="button" class="btn btn-sm btn-ghost" data-action="clear-library-filters">Clear filters</button>' : ''}
       </div>
-      <div class="results-actions">
-        <button type="button" class="btn btn-sm" data-action="convert-selected" ${selectedCount ? '' : 'disabled'}>Convert selected${selectedCount ? ` (${selectedCount})` : ''}</button>
-        <button type="button" class="btn btn-sm btn-secondary" data-action="convert-selected-force" ${selectedCount ? '' : 'disabled'}>Force reconvert${selectedCount ? ` (${selectedCount})` : ''}</button>
-        <button type="button" class="btn btn-sm" data-action="save-selected" ${selectedCount ? '' : 'disabled'}>${ICONS.download} Save selected${selectedCount ? ` (${selectedCount})` : ''}</button>
-        <button type="button" class="btn btn-sm" data-action="convert-all">Convert all to EPUB</button>
-        <button type="button" class="btn btn-sm btn-secondary" data-action="convert-all-force">Force reconvert all</button>
-        <button type="button" class="btn btn-sm" data-action="refresh-library">${ICONS.refresh} Refresh</button>
-      </div>
+      <div class="results-actions">${libraryActionsHtml()}</div>
     </div>`;
   if (lib.results === null) {
     html += `<div class="empty-state">
@@ -3311,13 +3487,13 @@ function renderLibraryResults() {
         <div class="empty-title">Loading library…</div>
       </div>`;
   } else if (!works.length) {
-    const isFiltered = countActiveFilters(lib.filters) > 0 || Boolean(lib.filters.source);
+    const isFiltered = activeFilters > 0 || Boolean(lib.filters.source);
     html += `<div class="empty-state">
         <div class="empty-icon">${ICONS.book}</div>
         <div class="empty-title">${isFiltered ? 'No matching works' : 'Your library is empty'}</div>
         <div class="empty-text">${isFiltered
           ? 'No downloaded works match these filters. Try loosening the filters or clearing them.'
-          : 'Search AO3 or FanFiction.Net for a work and download it — it will appear here with all of its formats and metadata.'}</div>
+          : 'Search for a work and download it — it will appear here with all of its formats and metadata.'}</div>
         ${isFiltered ? '<button type="button" class="btn btn-secondary" data-action="clear-library-filters">Clear filters</button>' : '<button type="button" class="btn btn-primary" data-action="go-search">Search works</button>'}
       </div>`;
   } else {
@@ -3354,12 +3530,25 @@ async function runLibrarySearch({ resetPage = true, silent = false } = {}) {
     lib.loading = false;
   }
   try {
-    const data = await api('/api/library/search', {
+    await state.reader.saving;
+    let data = await api('/api/library/search', {
       method: 'POST',
       body: { filters: lib.filters, page: lib.page, per_page: 20 },
     });
     if (requestId !== lib.requestId) return;
+    if (data.pages > 0 && lib.page > data.pages) {
+      // The last page emptied, for example after deleting its works.
+      data = await api('/api/library/search', {
+        method: 'POST',
+        body: { filters: lib.filters, page: data.pages, per_page: 20 },
+      });
+      if (requestId !== lib.requestId) return;
+    }
     lib.results = data.works || [];
+    for (const work of lib.results) {
+      const key = libraryWorkKey(work);
+      if (lib.selected.has(key)) lib.selected.set(key, work);
+    }
     lib.total = data.total || 0;
     lib.page = data.page || 1;
     lib.pages = data.pages || 0;
@@ -3402,16 +3591,10 @@ function updateLibrarySelectionUi() {
     const card = checkbox.closest('.work-card');
     if (card) card.classList.toggle('selected', checked);
   });
-  for (const action of ['convert-selected', 'convert-selected-force', 'save-selected']) {
-    const button = container.querySelector(`[data-action="${action}"]`);
-    if (!button) continue;
-    button.disabled = lib.selected.size === 0;
-    if (action === 'save-selected') {
-      button.innerHTML = `${ICONS.download} Save selected${lib.selected.size ? ` (${lib.selected.size})` : ''}`;
-    } else {
-      const label = action === 'convert-selected' ? 'Convert selected' : 'Force reconvert';
-      button.textContent = `${label}${lib.selected.size ? ` (${lib.selected.size})` : ''}`;
-    }
+  const actions = container.querySelector('.library-toolbar .results-actions');
+  if (actions) {
+    actions.innerHTML = libraryActionsHtml();
+    actions.parentElement.classList.toggle('has-selection', lib.selected.size > 0);
   }
   const selectAll = container.querySelector('#library-select-all');
   if (selectAll) {
@@ -3429,7 +3612,8 @@ function onLibraryResultsChange(event) {
     const id = Number(target.dataset.workId);
     const source = target.dataset.workSource || 'ao3';
     const key = `${source}:${id}`;
-    if (target.checked) lib.selected.add(key);
+    const work = libraryWorkById(id, source);
+    if (target.checked && work) lib.selected.set(key, work);
     else lib.selected.delete(key);
     updateLibrarySelectionUi();
     return;
@@ -3438,7 +3622,7 @@ function onLibraryResultsChange(event) {
     const works = lib.results || [];
     for (const work of works) {
       const key = libraryWorkKey(work);
-      if (target.checked) lib.selected.add(key);
+      if (target.checked) lib.selected.set(key, work);
       else lib.selected.delete(key);
     }
     updateLibrarySelectionUi();
@@ -3544,7 +3728,7 @@ async function queueWholeLibraryConversion({ force = false } = {}) {
 
 function openSaveSelectedModal() {
   const lib = state.library;
-  const works = (lib.results || []).filter((work) => lib.selected.has(libraryWorkKey(work)));
+  const works = [...lib.selected.values()];
   if (!works.length) {
     toast('Select at least one work to save.', 'info');
     return;
@@ -3680,13 +3864,17 @@ async function onLibraryResultsClick(event) {
     return;
   }
   if (action === 'clear-library-filters') {
-    const keepSource = lib.filters.source || '';
-    lib.filters = emptyFilters();
-    lib.filters.source = keepSource;
-    lib.page = 1;
-    if (lib.panel) lib.panel.setFilters(lib.filters);
-    loadLibraryFacets();
-    runLibrarySearch({ resetPage: false });
+    const { source, sort_column, sort_direction } = lib.filters;
+    applyLibraryFilters({ ...emptyFilters(), source, sort_column, sort_direction });
+    return;
+  }
+  if (action === 'library-status') {
+    applyLibraryFilters({ reading_status: target.dataset.status || '' });
+    return;
+  }
+  if (action === 'filter-tag') {
+    applyLibraryFilters(addTagFilter(lib.filters, target.dataset));
+    window.scrollTo({ top: 0, behavior: 'auto' });
     return;
   }
   if (action === 'library-page') {
@@ -3695,23 +3883,40 @@ async function onLibraryResultsClick(event) {
     lib.page = page;
     lib.filters.page = page;
     runLibrarySearch({ resetPage: false });
+    window.scrollTo({ top: 0, behavior: 'auto' });
     return;
   }
   if (action === 'library-source') {
     const nextSource = target.dataset.librarySource || '';
     if ((lib.filters.source || '') === nextSource) return;
-    lib.filters.source = nextSource;
-    lib.page = 1;
-    lib.selected.clear();
-    if (lib.panel) lib.panel.setFilters(lib.filters);
-    runLibrarySearch({ resetPage: false });
+    applyLibraryFilters({ source: nextSource });
     loadLibraryFacets().then(() => {
       if (state.view === 'library' && lib.panel) lib.panel.setFilters(lib.filters);
     });
     return;
   }
   if (action === 'convert-selected') {
-    queueLibraryConversion([...lib.selected]);
+    queueLibraryConversion([...lib.selected.keys()]);
+    return;
+  }
+  if (action === 'clear-selection') {
+    lib.selected.clear();
+    updateLibrarySelectionUi();
+    return;
+  }
+  if (action === 'update-selected') {
+    if (await triggerUpdate([...lib.selected.values()].map((work) => ({ source: work.source || 'ao3', id: work.id })))) {
+      lib.selected.clear();
+      updateLibrarySelectionUi();
+    }
+    return;
+  }
+  if (action === 'delete-selected') {
+    deleteWorksWithConfirm([...lib.selected.values()]);
+    return;
+  }
+  if (action === 'update-wips') {
+    updateWorksInProgress();
     return;
   }
   if (action === 'save-selected') {
@@ -3719,7 +3924,7 @@ async function onLibraryResultsClick(event) {
     return;
   }
   if (action === 'convert-selected-force') {
-    queueLibraryConversion([...lib.selected], { force: true });
+    queueLibraryConversion([...lib.selected.keys()], { force: true });
     return;
   }
   if (action === 'convert-all') {
@@ -3767,7 +3972,7 @@ async function onLibraryResultsClick(event) {
   if (action === 'delete-work') {
     const work = libraryWorkById(workId, workSource);
     if (!work) return;
-    deleteWorkWithConfirm(work);
+    deleteWorksWithConfirm([work]);
   }
 }
 
@@ -3857,21 +4062,45 @@ function openLibraryDetails(workId, source = 'ao3') {
         ${(work.fandoms || []).map((f) => `<span class="tag tag-fandom">${esc(f)}</span>`).join('')}
       </div>
       ${work.summary ? `<div class="detail-section"><h4>Summary</h4><p class="summary-text" style="margin-top:0">${esc(work.summary)}</p></div>` : ''}
+      <div class="detail-section"><h4>Reading</h4>
+        ${readingProgressHtml(work) || '<p class="muted">Not started yet.</p>'}
+        <div class="work-actions" style="margin-top:8px">
+          ${work.reading_status === 'finished' ? '' : '<button type="button" class="btn btn-sm" data-detail-mark="finished">Mark as finished</button>'}
+          ${work.progress ? '<button type="button" class="btn btn-sm" data-detail-mark="unread">Mark as unread</button>' : ''}
+        </div>
+      </div>
       <div class="detail-section"><h4>Files</h4>${filesDetailHtml(work)}</div>
       <div class="detail-section"><h4>Metadata</h4>${publicMetaTagsHtml(work)}${detailStatsHtml(work)}</div>
-      ${work.folder ? `<div class="detail-section"><h4>Folder</h4><div class="folder-path mono">${esc(work.folder)}</div></div>` : ''}
-      <div class="modal-note error hidden" data-detail-error style="margin-top:12px"></div>`,
+      ${work.folder ? `<div class="detail-section"><h4>Folder</h4><div class="folder-path mono">${esc(work.folder)}</div></div>` : ''}`,
     footHtml: `
       <a class="btn btn-ghost" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${ICONS.external} Open on ${esc(sourceLabel(workSource))}</a>
       <span class="spacer"></span>
       <button type="button" class="btn btn-danger" data-detail-delete-work>${ICONS.trash} Delete work</button>
       <button type="button" class="btn" data-detail-more-formats>Add format</button>
-      ${htmlFile ? `<a class="btn btn-primary" href="${readerHref(work)}" data-close>${work.progress ? 'Continue reading' : 'Read'}</a>` : ''}
+      ${htmlFile ? `<a class="btn btn-primary" href="${readerHref(work)}" data-close>${readLabel(work)}</a>` : ''}
       ${htmlFile && (!epubFile || convertedEpub) ? `<button type="button" class="btn" data-detail-convert-epub>${convertedEpub ? 'Rebuild EPUB' : 'Convert to EPUB'}</button>` : ''}
       <button type="button" class="btn" data-detail-update>${ICONS.refresh} Update</button>
       <button type="button" class="btn" data-close>Close</button>`,
   });
   bindModalCloseButtons(modal);
+  modal.modalEl.querySelectorAll('[data-detail-mark]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const unread = btn.dataset.detailMark === 'unread';
+      const chapter = Math.max(1, Number(work.chapters_current) || 1) - 1;
+      btn.disabled = true;
+      try {
+        await api(libraryWorkApi(workSource, work.id, '/progress'), unread
+          ? { method: 'DELETE' }
+          : { method: 'POST', body: { chapter_index: chapter, scroll_percent: 100 } });
+        modal.close();
+        toast(`"${work.title}" marked as ${unread ? 'unread' : 'finished'}.`, 'success');
+        await refreshLibraryCurrent({ silent: true });
+      } catch (err) {
+        toast(err.message, 'error');
+        btn.disabled = false;
+      }
+    });
+  });
   const detailConvertBtn = modal.modalEl.querySelector('[data-detail-convert-epub]');
   if (detailConvertBtn) {
     detailConvertBtn.addEventListener('click', () => {
@@ -3889,7 +4118,7 @@ function openLibraryDetails(workId, source = 'ao3') {
   });
   modal.modalEl.querySelector('[data-detail-delete-work]').addEventListener('click', () => {
     modal.close();
-    deleteWorkWithConfirm(work);
+    deleteWorksWithConfirm([work]);
   });
   modal.modalEl.querySelectorAll('[data-detail-delete-file]').forEach((btn) => {
     btn.addEventListener('click', async () => {
@@ -3900,18 +4129,16 @@ function openLibraryDetails(workId, source = 'ao3') {
         confirmLabel: 'Delete file',
         danger: true,
       });
-      if (!ok) return;
+      // The confirmation replaced this dialog: bring it back when declined.
+      if (!ok) {
+        if (state.view === 'library') openLibraryDetails(work.id, workSource);
+        return;
+      }
       try {
         await api(libraryWorkApi(workSource, work.id, `/files/${fmt}`), { method: 'DELETE' });
         toast(`Deleted ${fmt.toUpperCase()} file.`, 'success');
-        modal.close();
-        await refreshLibraryCurrent();
+        await refreshLibraryCurrent({ silent: true });
       } catch (err) {
-        const errorBox = modal.modalEl.querySelector('[data-detail-error]');
-        if (errorBox) {
-          errorBox.textContent = err.message;
-          errorBox.classList.remove('hidden');
-        }
         toast(err.message, 'error');
       }
     });
@@ -4018,10 +4245,35 @@ async function triggerUpdate(items, force = false) {
     if (entry && typeof entry === 'object') return entry;
     return { source: 'ao3', id: Number(entry) };
   }).filter((entry) => Number.isFinite(Number(entry.id)));
-  if (!normalized.length) return;
+  if (!normalized.length) return false;
   try {
     await api('/api/library/update', { method: 'POST', body: { items: normalized, force } });
     toast(`Update queued for ${normalized.length} work${normalized.length === 1 ? '' : 's'}.`, 'success', {
+      action: { label: 'View queue', run: () => navigate('queue') },
+    });
+    refreshJobs(false);
+    return true;
+  } catch (err) {
+    toast(err.message, 'error');
+    return false;
+  }
+}
+
+async function updateWorksInProgress() {
+  const source = state.library.filters.source || '';
+  const ok = await confirmDialog({
+    title: 'Update works in progress?',
+    message: `Check every incomplete ${source ? `${sourceLabel(source)} ` : ''}work in your library for new chapters. Requests stay politely spaced, so a large library can take a while; follow it in the Queue.`,
+    confirmLabel: 'Check for updates',
+  });
+  if (!ok) return;
+  try {
+    const data = await api('/api/library/update', {
+      method: 'POST',
+      body: { all_incomplete: true, only_source: source || null },
+    });
+    const total = (data.jobs || [data]).reduce((sum, job) => sum + (job.total || 0), 0);
+    toast(`Update queued for ${total} work${total === 1 ? '' : 's'} in progress.`, 'success', {
       action: { label: 'View queue', run: () => navigate('queue') },
     });
     refreshJobs(false);
@@ -4030,21 +4282,31 @@ async function triggerUpdate(items, force = false) {
   }
 }
 
-async function deleteWorkWithConfirm(work) {
+async function deleteWorksWithConfirm(works) {
+  if (!works.length) return;
+  const many = works.length > 1;
+  const what = many ? `${works.length} works` : `"${works[0].title}"`;
   const ok = await confirmDialog({
-    title: 'Delete work from library?',
-    message: `Delete "${work.title}" and all of its downloaded files from disk? This cannot be undone.`,
-    confirmLabel: 'Delete work',
+    title: many ? `Delete ${what} from library?` : 'Delete work from library?',
+    message: `Delete ${what} and all of ${many ? 'their' : 'its'} downloaded files from disk? This cannot be undone.`,
+    confirmLabel: many ? `Delete ${what}` : 'Delete work',
     danger: true,
   });
   if (!ok) return;
-  try {
-    await api(libraryWorkApi(work.source || 'ao3', work.id), { method: 'DELETE' });
-    toast(`Deleted "${work.title}" from the library.`, 'success');
-    await refreshLibraryCurrent();
-  } catch (err) {
-    toast(err.message, 'error');
+  let deleted = 0;
+  let error = null;
+  for (const work of works) {
+    try {
+      await api(libraryWorkApi(work.source || 'ao3', work.id), { method: 'DELETE' });
+      state.library.selected.delete(libraryWorkKey(work));
+      deleted += 1;
+    } catch (err) {
+      error = err;
+    }
   }
+  if (deleted) toast(`Deleted ${many ? `${deleted} work${deleted === 1 ? '' : 's'}` : what} from the library.`, 'success');
+  if (error) toast(error.message, 'error');
+  await refreshLibraryCurrent({ silent: true });
 }
 
 /* ------------------------------------------------------------------------- *
@@ -4067,14 +4329,66 @@ function changeReaderFontSize(delta) {
   r.fontSize = next;
   try { localStorage.setItem('ao3-reader-font-size', String(next)); } catch (err) { /* ignore */ }
   if (r.el) {
+    const percent = currentReaderScrollPercent();
     r.el.style.setProperty('--reader-font-size', `${next}px`);
     requestAnimationFrame(() => {
       if (state.view === 'read' && state.reader.data) {
-        measureReaderLayout();
+        window.scrollTo(0, Math.round(measureReaderLayout() * percent / 100));
         updateReaderProgressBar();
       }
     });
   }
+}
+
+const READER_DISPLAY_OPTIONS = {
+  tone: { label: 'Page colour', values: [['', 'Match app theme'], ['sepia', 'Sepia'], ['black', 'Black']] },
+  font: { label: 'Font', values: [['', 'Serif'], ['sans', 'Sans serif']] },
+  spacing: { label: 'Line spacing', values: [['compact', 'Compact'], ['', 'Normal'], ['relaxed', 'Relaxed']] },
+  width: { label: 'Text width', values: [['narrow', 'Narrow'], ['', 'Normal'], ['wide', 'Wide']] },
+};
+
+function loadReaderDisplay() {
+  try {
+    return JSON.parse(localStorage.getItem('ao3-reader-display')) || {};
+  } catch (err) {
+    return {};
+  }
+}
+
+function applyReaderDisplay(display) {
+  const el = state.reader.el;
+  if (!el) return;
+  // CSS does the rest: .reader-view[data-reader-tone="sepia"] and so on.
+  for (const key of Object.keys(READER_DISPLAY_OPTIONS)) {
+    el.setAttribute(`data-reader-${key}`, display[key] || '');
+  }
+}
+
+function openReaderDisplayModal() {
+  const display = loadReaderDisplay();
+  const modal = openModal({
+    title: 'Reading display',
+    bodyHtml: `<div class="form-grid">${Object.entries(READER_DISPLAY_OPTIONS).map(([key, option]) => `
+      <div class="field">
+        <label for="reader-display-${key}">${option.label}</label>
+        <select class="select" id="reader-display-${key}" data-reader-display="${key}">
+          ${option.values.map(([value, label]) => `<option value="${value}" ${(display[key] || '') === value ? 'selected' : ''}>${label}</option>`).join('')}
+        </select>
+      </div>`).join('')}</div>
+      <p class="hint" style="margin-top:12px">Changes apply immediately and are remembered in this browser. Use ← and → to move between chapters.</p>`,
+    footHtml: '<button type="button" class="btn btn-primary" data-close>Done</button>',
+  });
+  modal.modalEl.querySelectorAll('[data-reader-display]').forEach((select) => {
+    select.addEventListener('change', () => {
+      // Keep the reader on the same passage while the text reflows.
+      const percent = currentReaderScrollPercent();
+      display[select.dataset.readerDisplay] = select.value;
+      try { localStorage.setItem('ao3-reader-display', JSON.stringify(display)); } catch (err) { /* ignore */ }
+      applyReaderDisplay(display);
+      window.scrollTo(0, Math.round(measureReaderLayout() * percent / 100));
+      updateReaderProgressBar();
+    });
+  });
 }
 
 function measureReaderLayout() {
@@ -4086,7 +4400,9 @@ function measureReaderLayout() {
 
 function currentReaderScrollPercent() {
   const r = state.reader;
-  const max = Math.max(1, r.scrollMax || measureReaderLayout());
+  const max = r.scrollMax || measureReaderLayout();
+  // A chapter that fits on screen cannot scroll: it is all visible, so all read.
+  if (max <= 0) return 100;
   return Math.max(0, Math.min(100, (window.scrollY / max) * 100));
 }
 
@@ -4096,9 +4412,11 @@ function readerProgressPayload() {
   if (!data) return null;
   const chapters = data.chapters || [];
   const chapter = chapters[r.chapterIndex];
+  // While the saved position is being restored the page is still at the top.
+  const percent = r.restoring ? r.restorePercent : currentReaderScrollPercent();
   return {
     chapter_index: r.chapterIndex,
-    scroll_percent: Math.round(currentReaderScrollPercent() * 100) / 100,
+    scroll_percent: Math.round(percent * 100) / 100,
     chapter_title: chapter ? chapter.title : null,
   };
 }
@@ -4112,7 +4430,8 @@ async function persistReaderProgress({ keepalive = false } = {}) {
   const url = libraryWorkApi(r.source || 'ao3', r.workId, '/progress');
   try {
     if (keepalive) {
-      fetch(url, {
+      // Views opened next wait for this so they show the position just saved.
+      r.saving = fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -4207,6 +4526,7 @@ function renderReaderChapter({ restorePercent = null } = {}) {
 
   const targetPercent = restorePercent !== null ? Math.max(0, Math.min(100, Number(restorePercent) || 0)) : 0;
   r.restoring = true;
+  r.restorePercent = targetPercent;
   const applyScroll = () => {
     if (r.renderToken !== token) return;
     const max = measureReaderLayout();
@@ -4257,7 +4577,7 @@ function renderReaderChapter({ restorePercent = null } = {}) {
   updateReaderProgressBar();
 }
 
-async function goToReaderChapter(index, { anchor = null } = {}) {
+function goToReaderChapter(index, { anchor = null } = {}) {
   const r = state.reader;
   const data = r.data;
   if (!data) return;
@@ -4269,7 +4589,6 @@ async function goToReaderChapter(index, { anchor = null } = {}) {
     window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
     return;
   }
-  await persistReaderProgress();
   r.chapterIndex = target;
   r.pendingAnchor = anchor;
   renderReaderChapter({ restorePercent: 0 });
@@ -4307,6 +4626,7 @@ function onReaderClick(event) {
   if (actionTarget) {
     const action = actionTarget.dataset.readerAction;
     if (action === 'toc') { openReaderTocModal(); return; }
+    if (action === 'display') { openReaderDisplayModal(); return; }
     if (action === 'font-dec') { changeReaderFontSize(-2); return; }
     if (action === 'font-inc') { changeReaderFontSize(2); return; }
     if (action === 'prev') { goToReaderChapter(r.chapterIndex - 1); return; }
@@ -4344,6 +4664,7 @@ function buildReaderDom(wrap, data) {
         <button type="button" class="btn btn-sm" data-reader-action="toc">Contents</button>
         <button type="button" class="icon-btn" data-reader-action="font-dec" title="Smaller text" aria-label="Decrease font size">A−</button>
         <button type="button" class="icon-btn" data-reader-action="font-inc" title="Larger text" aria-label="Increase font size">A+</button>
+        <button type="button" class="btn btn-sm" data-reader-action="display">Display</button>
       </div>
     </div>
     <div class="reader-progress-strip" aria-hidden="true"><div class="reader-progress-fill" data-reader-progress></div></div>
@@ -4391,6 +4712,7 @@ function renderReaderView(root, workId, source = 'ao3') {
   wrap.innerHTML = `<div class="card reader-loading-card"><span class="spinner"></span> Loading work…</div>`;
   root.appendChild(wrap);
   r.el = wrap;
+  applyReaderDisplay(loadReaderDisplay());
   api(libraryWorkApi(r.source, workId, '/reader')).then((data) => {
     if (state.view !== 'read' || state.reader.workId !== workId || state.reader.source !== r.source || state.reader.el !== wrap) return;
     r.data = data;
@@ -4463,6 +4785,7 @@ function updateQueueToolbar() {
   const pauseBtn = document.getElementById('queue-pause-all-btn');
   const resumeBtn = document.getElementById('queue-resume-all-btn');
   const cancelBtn = document.getElementById('queue-cancel-all-btn');
+  const clearBtn = document.getElementById('queue-clear-btn');
   const banner = document.getElementById('queue-paused-banner');
   if (!pauseBtn && !resumeBtn && !cancelBtn && !banner) return;
   const jobs = state.jobs || [];
@@ -4480,6 +4803,7 @@ function updateQueueToolbar() {
   if (pauseBtn) pauseBtn.disabled = state.queuePaused && pausable === 0;
   if (resumeBtn) resumeBtn.disabled = !state.queuePaused && resumable === 0;
   if (cancelBtn) cancelBtn.disabled = cancellable === 0;
+  if (clearBtn) clearBtn.disabled = jobs.every(isPendingJob);
   if (banner) banner.hidden = !state.queuePaused;
 }
 
@@ -4571,6 +4895,11 @@ function renderQueueView(root) {
   renderQueueList();
   updateQueueToolbar();
   refreshJobs(false);
+}
+
+function jobDetailsStale(job) {
+  const detail = state.jobDetails[String(job.id)];
+  return !detail || isActiveJob(job) || detail.updated_at !== job.updated_at;
 }
 
 function fetchJobDetails(jobId, force = false) {
@@ -4678,6 +5007,8 @@ function queueJobHtml(job) {
     </details>`;
   }
   const canCancel = isPendingJob(job) && !job.cancel_requested;
+  // Bulk collectors have no per-work items to retry.
+  const canRetry = job.kind !== 'bulk' && ['partial', 'failed', 'cancelled'].includes(job.status);
   const canPause = !job.cancel_requested && (
     job.status === 'queued' || (job.status === 'running' && !job.pause_requested)
   );
@@ -4708,6 +5039,7 @@ function queueJobHtml(job) {
         ${moveButtons}
         ${canResume ? `<button type="button" class="btn btn-sm" data-action="resume-job" data-job-id="${job.id}">Resume</button>` : ''}
         ${canPause ? `<button type="button" class="btn btn-sm" data-action="pause-job" data-job-id="${job.id}">Pause</button>` : ''}
+        ${canRetry ? `<button type="button" class="btn btn-sm" data-action="retry-job" data-job-id="${job.id}">${ICONS.refresh} ${job.status === 'cancelled' ? 'Resume cancelled' : `Retry failed${job.failed ? ` (${job.failed})` : ''}`}</button>` : ''}
         ${canCancel ? `<button type="button" class="btn btn-sm btn-danger" data-action="cancel-job" data-job-id="${job.id}">Cancel</button>` : ''}
         ${job.cancel_requested && isPendingJob(job) ? '<span class="badge badge-warning">Cancelling…</span>' : ''}
         ${job.status === 'running' && job.pause_requested && !job.cancel_requested ? '<span class="badge badge-warning">Pausing…</span>' : ''}
@@ -4756,10 +5088,17 @@ function renderQueueList() {
       <div class="empty-icon">${ICONS.queue}</div>
       <div class="empty-title">No jobs yet</div>
       <div class="empty-text">Downloads you start from Search or the Library will appear here with live progress and per-work status.</div>
+      <a class="btn btn-primary" href="#/search">Search works</a>
     </div>`;
     return;
   }
+  const itemScroll = new Map([...container.querySelectorAll('details[data-job-details]')].map((details) => (
+    [details.dataset.jobDetails, details.querySelector('.job-items').scrollTop]
+  )));
   container.innerHTML = `<div class="queue-list">${jobs.map(queueJobHtml).join('')}</div>`;
+  container.querySelectorAll('details[data-job-details]').forEach((details) => {
+    details.querySelector('.job-items').scrollTop = itemScroll.get(details.dataset.jobDetails) || 0;
+  });
   container.querySelectorAll('details[data-job-details]').forEach((details) => {
     details.addEventListener('toggle', async () => {
       const jobId = Number(details.dataset.jobDetails);
@@ -4768,9 +5107,8 @@ function renderQueueList() {
       state.queueOpen[jobId] = details.open;
       if (!details.open) return;
       const job = (state.jobs || []).find((entry) => entry.id === jobId);
-      const active = Boolean(job && isActiveJob(job));
-      if (active || !state.jobDetails[String(jobId)]) {
-        const detail = await fetchJobDetails(jobId, active);
+      if (job && jobDetailsStale(job)) {
+        const detail = await fetchJobDetails(jobId, true);
         if (detail && state.view === 'queue') renderQueueList();
       }
     });
@@ -4781,6 +5119,19 @@ function renderQueueList() {
       try {
         await api(`/api/jobs/${btn.dataset.jobId}/cancel`, { method: 'POST' });
         toast('Job cancellation requested.', 'success');
+        await refreshJobs(false);
+      } catch (err) {
+        toast(err.message, 'error');
+        btn.disabled = false;
+      }
+    });
+  });
+  container.querySelectorAll('[data-action="retry-job"]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        await api(`/api/jobs/${btn.dataset.jobId}/retry`, { method: 'POST' });
+        toast('Unfinished works queued again.', 'success');
         await refreshJobs(false);
       } catch (err) {
         toast(err.message, 'error');
@@ -4884,9 +5235,15 @@ async function refreshJobs(notify = true) {
   const jobs = data.jobs || [];
   state.queuePaused = Boolean(data.paused);
   const oldStatuses = state.jobStatuses || {};
+  const oldCompleted = state.jobCompleted;
   let libraryNeedsRefresh = false;
   for (const job of jobs) {
     const old = oldStatuses[job.id];
+    const changedLibrary = Boolean(oldCompleted) && job.kind !== 'bulk'
+      && (job.completed || 0) !== (oldCompleted[job.id] || 0);
+    // Re-rendering for every finished work would be distracting: the visible
+    // library updates once the job is over, the cached one on its next visit.
+    if (changedLibrary) state.library.dirty = true;
     const wasActive = old === 'queued' || old === 'running' || old === 'paused';
     const nowFinished = ['completed', 'partial', 'failed', 'cancelled'].includes(job.status);
     if (notify && wasActive && nowFinished) {
@@ -4898,12 +5255,11 @@ async function refreshJobs(notify = true) {
         ? { label: 'View queue', run: () => navigate('queue') }
         : { label: 'Open library', run: () => navigate('library') };
       toast(jobSummaryMessage(job), type, action ? { action } : {});
-      if (!isBulkCollector && job.status !== 'failed' && job.status !== 'cancelled') {
-        libraryNeedsRefresh = true;
-      }
     }
+    if (nowFinished && old !== job.status && state.library.dirty) libraryNeedsRefresh = true;
   }
   state.jobStatuses = Object.fromEntries(jobs.map((job) => [job.id, job.status]));
+  state.jobCompleted = Object.fromEntries(jobs.map((job) => [job.id, job.completed || 0]));
   const currentIds = new Set(jobs.map((job) => String(job.id)));
   for (const key of Object.keys(state.jobDetails)) {
     if (!currentIds.has(key)) delete state.jobDetails[key];
@@ -4913,22 +5269,13 @@ async function refreshJobs(notify = true) {
   if (state.view === 'queue') {
     updateQueueToolbar();
     await Promise.all(jobs.map(async (job) => {
-      if (!state.queueOpen[job.id]) return;
-      const key = String(job.id);
-      if (isActiveJob(job)) {
-        await fetchJobDetails(job.id, true);
-      } else if (!state.jobDetails[key]) {
-        await fetchJobDetails(job.id);
-      }
+      if (state.queueOpen[job.id] && jobDetailsStale(job)) await fetchJobDetails(job.id, true);
     }));
     if (state.view === 'queue' && queueRenderSignature() !== state.queueRenderKey) {
       renderQueueList();
     }
   }
-  if (libraryNeedsRefresh) {
-    state.library.dirty = true;
-    if (state.view === 'library') refreshLibraryCurrent({ silent: true });
-  }
+  if (libraryNeedsRefresh && state.view === 'library') refreshLibraryCurrent({ silent: true });
   scheduleJobsPoll();
 }
 
@@ -4994,11 +5341,11 @@ function renderSettingsView(root) {
               <div class="info-row"><dt>Data directory</dt><dd class="mono">${esc(meta.data_dir)}</dd></div>
               <div class="info-row"><dt>Downloads folder</dt><dd class="mono">${esc(meta.downloads_dir)}</dd></div>
             </dl>
-            <p class="hint" style="margin-top:12px">Listen address, port, data directory, source base URLs, and <span class="mono">FFN_ENABLED</span>/<span class="mono">WATTPAD_ENABLED</span> come from environment variables and need a restart to change. Per-source spacing, workers, concurrency, retries, bulk limits, and timeout are editable in the card on the left and apply immediately.</p>
+            <p class="hint" style="margin-top:12px">Listen address, port, data directory, source base URLs, and <span class="mono">FFN_ENABLED</span>/<span class="mono">WATTPAD_ENABLED</span> come from environment variables and need a restart to change. Per-source spacing, workers, concurrency, retries, bulk limits, and timeout are editable in the download settings card and apply immediately.</p>
           </section>
           <section class="card settings-card">
             <h2>Respectful use</h2>
-            <p class="hint">Each source has its own request limiter and background workers; requests are spaced out and downloads run in the background to avoid hammering AO3 or FanFiction.Net. Please download responsibly, respect authors' wishes, and follow each site's Terms of Service and robots.txt. The app never bypasses logins, CAPTCHAs, or anti-bot challenges.</p>
+            <p class="hint">Each source has its own request limiter and background workers; requests are spaced out and downloads run in the background to avoid hammering the sites. Please download responsibly, respect authors' wishes, and follow each site's Terms of Service and robots.txt. The app never bypasses logins, CAPTCHAs, or anti-bot challenges.</p>
           </section>
         </div>
       </div>
@@ -5045,8 +5392,6 @@ function renderSettingsView(root) {
         const wrap = document.getElementById('settings-presets');
         if (wrap) {
           wrap.innerHTML = settingsPresetsHtml();
-          const card = wrap.closest('.settings-card');
-          if (card) card.querySelector('.hint').style.display = state.presets.length ? '' : '';
         }
         toast('Preset deleted.', 'success');
       } catch (err) {
@@ -5234,7 +5579,7 @@ function renderSettingsRuntime() {
   card.querySelector('[data-runtime-reset]').addEventListener('click', async () => {
     const ok = await confirmDialog({
       title: 'Reset download settings?',
-      message: 'Reset AO3 and FanFiction.Net download, worker, bulk, timeout, and User-Agent settings to the values from the environment (and built-in defaults)?',
+      message: 'Reset the download, worker, bulk, timeout, and User-Agent settings of every source to the values from the environment (and built-in defaults)?',
       confirmLabel: 'Reset settings',
       danger: true,
     });
@@ -5395,8 +5740,31 @@ function bindStaticEvents() {
       } else if (document.body.classList.contains('drawer-open')) {
         closeDrawer();
       }
+      return;
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey || modalState) return;
+    if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable]')) return;
+    if (event.key === '/') {
+      const field = document.getElementById(state.view === 'library' ? 'library-quick-search' : 'search-url-input');
+      if (!field) return;
+      event.preventDefault();
+      field.focus();
+    } else if (state.view === 'read' && state.reader.data && !event.shiftKey
+      && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      const next = state.reader.chapterIndex + (event.key === 'ArrowLeft' ? -1 : 1);
+      if (next >= 0 && next < state.reader.data.chapters.length) goToReaderChapter(next);
     }
   });
+  document.addEventListener('click', (event) => {
+    document.querySelectorAll('details.menu[open]').forEach((menu) => {
+      if (!event.target.closest('summary') || !menu.contains(event.target)) menu.open = false;
+    });
+  });
+  const backToTop = document.getElementById('back-to-top');
+  backToTop.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'auto' }));
+  window.addEventListener('scroll', () => {
+    backToTop.hidden = window.scrollY < 1200;
+  }, { passive: true });
   window.addEventListener('hashchange', handleRoute);
   if (typeof window.matchMedia === 'function') {
     const filterMql = window.matchMedia('(max-width: 920px)');
@@ -5441,6 +5809,7 @@ function bindStaticEvents() {
 }
 
 async function init() {
+  syncThemeColor();
   bindStaticEvents();
   try {
     const [meta, auth, presets] = await Promise.all([

@@ -33,6 +33,7 @@ final class Ao3Work {
     required this.url,
     this.source = 'ao3',
     this.sourceMeta = const <String, dynamic>{},
+    this.libraryFormats = const [],
   });
 
   factory Ao3Work.fromJson(Map<String, dynamic> json) {
@@ -67,6 +68,7 @@ final class Ao3Work {
       sourceMeta: json['source_meta'] is Map
           ? (json['source_meta'] as Map).map((key, value) => MapEntry('$key', value))
           : const <String, dynamic>{},
+      libraryFormats: _asStringList(json['library_formats']),
     );
   }
 
@@ -98,6 +100,9 @@ final class Ao3Work {
   final String url;
   final String source;
   final Map<String, dynamic> sourceMeta;
+
+  /// Formats already downloaded; only filled in by the search endpoint.
+  final List<String> libraryFormats;
 
   bool get isFfn => source == 'ffn';
   bool get isWattpad => source == 'wattpad';

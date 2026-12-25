@@ -471,8 +471,9 @@ a:focus-visible {
 }
 
 .btn-danger-solid {
-  background: var(--danger);
-  border-color: var(--danger);
+  /* --danger is a light text colour in the dark theme: white needs a solid red. */
+  background: #b91c1c;
+  border-color: #b91c1c;
   color: #fff;
 }
 
@@ -689,7 +690,7 @@ a:focus-visible {
 
 .filter-section {
   border-top: 1px solid var(--border);
-  padding: 12px 0 4px;
+  padding: 12px 0;
 }
 
 .filter-section:first-of-type {
@@ -984,6 +985,156 @@ a:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+@media (min-width: 921px) {
+  .library-toolbar.has-selection {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: var(--bg);
+    padding: 8px 0;
+  }
+}
+
+.selection-count {
+  font-size: 13.5px;
+}
+
+.menu {
+  position: relative;
+}
+
+.menu > summary {
+  list-style: none;
+}
+
+.menu > summary::-webkit-details-marker {
+  display: none;
+}
+
+.menu > summary::after {
+  content: "▾";
+}
+
+.menu-list {
+  position: absolute;
+  z-index: 30;
+  right: 0;
+  top: calc(100% + 5px);
+  min-width: 230px;
+  padding: 5px;
+  box-shadow: var(--shadow-lg);
+}
+
+.menu-list button {
+  display: block;
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 13.5px;
+  text-align: left;
+}
+
+.menu-list button:hover,
+.menu-list button:focus-visible {
+  outline: none;
+  background: var(--surface-2);
+}
+
+.library-view .page-header > div {
+  flex: 1 1 320px;
+}
+
+.library-quick-search {
+  flex: 0 1 320px;
+}
+
+.shelf-title {
+  margin-bottom: 8px;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.shelf {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(210px, 250px);
+  gap: 10px;
+  margin-bottom: 18px;
+  padding-bottom: 6px;
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+}
+
+.shelf-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 12px 13px;
+  box-shadow: none;
+  color: var(--text);
+  scroll-snap-align: start;
+}
+
+.shelf-card:hover {
+  border-color: var(--accent);
+  text-decoration: none;
+}
+
+.shelf-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.shelf-card-title,
+.shelf-card-author,
+.reading-progress-head span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shelf-card-title {
+  font-weight: 650;
+}
+
+.shelf-card-author {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.shelf-card .reading-progress {
+  margin-top: auto;
+  padding-top: 10px;
+}
+
+.tag-filter {
+  cursor: pointer;
+}
+
+.tag-filter:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.back-to-top {
+  position: fixed;
+  z-index: 40;
+  right: 22px;
+  bottom: 22px;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+  font-size: 18px;
+}
+
+.back-to-top[hidden] {
+  display: none;
 }
 
 /* -------------------------------------------------------------- work cards */
@@ -2322,7 +2473,54 @@ details.job-details[open] summary::before {
   margin: 0 auto;
   font-family: Georgia, "Iowan Old Style", "Palatino Linotype", "Book Antiqua", "Noto Serif", serif;
   font-size: var(--reader-font-size, 18px);
-  line-height: 1.75;
+  line-height: var(--reader-line-height, 1.75);
+}
+
+.reader-view[data-reader-font="sans"] .reader-paper {
+  font-family: var(--font);
+}
+
+.reader-view[data-reader-spacing="compact"] {
+  --reader-line-height: 1.5;
+}
+
+.reader-view[data-reader-spacing="relaxed"] {
+  --reader-line-height: 2;
+}
+
+.reader-view[data-reader-width="narrow"] .reader-paper {
+  max-width: 640px;
+}
+
+.reader-view[data-reader-width="wide"] .reader-paper {
+  max-width: 1100px;
+}
+
+/* Page tones override the theme colours for everything inside the page. */
+.reader-view[data-reader-tone="sepia"] .reader-paper {
+  color-scheme: light;
+  --surface: #f6ecd9;
+  --surface-2: #eee1c8;
+  --border: #dccbab;
+  --border-strong: #c4ae86;
+  --text: #40321f;
+  --text-soft: #5b4a33;
+  --muted: #75624a;
+  --accent: #9a3412;
+  color: var(--text);
+}
+
+.reader-view[data-reader-tone="black"] .reader-paper {
+  color-scheme: dark;
+  --surface: #000;
+  --surface-2: #14161a;
+  --border: #262a31;
+  --border-strong: #3a404a;
+  --text: #cfd3da;
+  --text-soft: #b3b9c3;
+  --muted: #8c94a1;
+  --accent: #f25a5f;
+  color: var(--text);
 }
 
 .reader-chapter-title {
@@ -2337,13 +2535,21 @@ details.job-details[open] summary::before {
   overflow-wrap: anywhere;
 }
 
+.reader-chapter {
+  overflow-wrap: break-word;
+}
+
+.reader-chapter pre {
+  white-space: pre-wrap;
+}
+
 .reader-chapter p {
   margin: 0 0 1em;
   overflow-wrap: break-word;
 }
 
 .reader-chapter br {
-  line-height: 1.75;
+  line-height: inherit;
 }
 
 .reader-chapter h1,
@@ -2364,7 +2570,8 @@ details.job-details[open] summary::before {
   color: var(--text-soft);
 }
 
-.reader-chapter img {
+.reader-chapter img,
+.reader-intro-body img {
   max-width: 100%;
   height: auto;
   border-radius: 6px;
@@ -2650,15 +2857,52 @@ details.job-details[open] summary::before {
     padding-bottom: 8px;
   }
 
+  /* iOS zooms the page when a focused field is smaller than 16px. */
+  .input,
+  .select,
+  .textarea,
+  .token-wrap input {
+    font-size: 16px;
+  }
+
   .results-toolbar {
     position: sticky;
-    top: 53px;
+    top: calc(43px + max(10px, env(safe-area-inset-top)));
     z-index: 20;
     background: var(--bg);
     margin-left: -13px;
     margin-right: -13px;
     padding: 8px 13px;
     border-bottom: 1px solid var(--border);
+  }
+
+  /* The library toolbar is tall: pin it only while it holds selection actions. */
+  .library-toolbar:not(.has-selection) {
+    position: static;
+  }
+
+  .library-toolbar.has-selection .results-meta > :not(.check-row) {
+    display: none;
+  }
+
+  .library-toolbar.has-selection .results-actions {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    margin: 0 -13px;
+    padding: 0 13px 2px;
+  }
+
+  .library-toolbar.has-selection .results-actions > * {
+    flex: none;
+  }
+
+  .library-view .page-header > .library-quick-search {
+    flex-basis: 100%;
+  }
+
+  .back-to-top {
+    right: 14px;
+    bottom: calc(80px + env(safe-area-inset-bottom));
   }
 
   .work-card {
@@ -2728,6 +2972,11 @@ details.job-details[open] summary::before {
 
   .page-actions {
     width: 100%;
+  }
+
+  /* The × in the header already closes the dialog. */
+  .modal-lg .modal-foot > [data-close].btn:not(.btn-primary) {
+    display: none;
   }
 
   .format-grid {

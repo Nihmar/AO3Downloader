@@ -263,4 +263,69 @@ void main() {
       isTrue,
     );
   });
+
+  testWidgets('shelf, quick search, reading status, and tags drive the filters', (tester) async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final searches = <Map<String, dynamic>>[];
+    final dio = Dio(BaseOptions(baseUrl: 'http://test:8000'));
+    dio.httpClientAdapter = _FakeAdapter((options) {
+      if (options.path != '/api/library/search') {
+        return _json({'fandoms': [], 'total_works': 1});
+      }
+      final body = Map<String, dynamic>.from(options.data as Map);
+      final filters = Map<String, dynamic>.from(body['filters'] as Map);
+      if (body['per_page'] != 10) searches.add(filters);
+      return _json({
+        'works': [
+          {
+            ..._workJson(1),
+            'chapters_current': 2,
+            'progress': {'chapter_index': 0, 'scroll_percent': 50, 'chapter_title': 'Start'},
+            'reading_status': 'reading',
+          },
+        ],
+        'total': 1,
+        'page': 1,
+        'pages': 1,
+        'per_page': body['per_page'],
+        'filters': filters,
+      });
+    });
+    final client = ApiClient(baseUrl: 'http://test:8000', dio: dio);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          metaProvider.overrideWith((ref) async => sampleMeta()),
+          libraryRepositoryProvider.overrideWithValue(LibraryRepository(client, CacheStore(db))),
+        ],
+        child: const MaterialApp(home: Scaffold(body: LibraryScreen())),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('25% · Start'), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField), 'moon');
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    expect(searches.last['query'], 'moon');
+    expect(find.text('Filters (1)'), findsOneWidget);
+    expect(find.textContaining('25% · Start'), findsNothing);
+
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Finished'));
+    await tester.pumpAndSettle();
+    expect(searches.last['reading_status'], 'finished');
+    expect(searches.last['query'], 'moon');
+
+    await tester.scrollUntilVisible(
+      find.text('Fluff'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('Fluff'));
+    await tester.pumpAndSettle();
+    expect(searches.last['freeform_names'], ['Fluff']);
+    expect(searches.last['query'], '');
+    expect(searches.last['reading_status'], '');
+  });
 }

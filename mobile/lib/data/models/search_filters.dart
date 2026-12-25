@@ -22,6 +22,7 @@ const List<String> scalarFilterKeys = [
   'sort_column',
   'sort_direction',
   'format',
+  'reading_status',
 ];
 
 const List<String> listFilterKeys = [
@@ -206,6 +207,7 @@ final class SearchFilters {
   String get ratingId => scalar('rating_id');
   String get sortColumn => scalar('sort_column');
   String get sortDirection => scalar('sort_direction');
+  String get readingStatus => scalar('reading_status');
   String get source => scalar('_source');
   bool get isFfn => source == 'ffn';
   bool get isWattpad => source == 'wattpad';
@@ -291,8 +293,19 @@ final class SearchFilters {
   int get activeFilterCount {
     if (isFfn) return ffnActiveFilterCount;
     if (isWattpad) return wattpadActiveFilterCount;
+    return _commonFilterCount(const {
+      'sort_column',
+      'sort_direction',
+      'format',
+      'reading_status',
+    });
+  }
+
+  /// The library uses the common filters for every source, plus its own two.
+  int get libraryFilterCount => _commonFilterCount(const {'sort_column', 'sort_direction'});
+
+  int _commonFilterCount(Set<String> excluded) {
     var count = 0;
-    const excluded = {'sort_column', 'sort_direction', 'page', 'format'};
     for (final key in scalarFilterKeys) {
       if (!excluded.contains(key) && scalar(key).isNotEmpty) count += 1;
     }

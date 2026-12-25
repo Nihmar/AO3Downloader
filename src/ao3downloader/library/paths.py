@@ -5,7 +5,11 @@ import unicodedata
 from pathlib import Path
 
 ILLEGAL_CHARS = re.compile(r'[\x00-\x1f\x7f<>:"/\\|?*]')
+# Reserved device names on Windows, with or without an extension.
+WINDOWS_RESERVED = re.compile(r"^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?=\.|$)", re.I)
 MAX_COMPONENT = 80
+# Filesystems limit a name to 255 bytes; leave room for " (id)" and extensions.
+MAX_COMPONENT_BYTES = 200
 
 
 def sanitize_component(value: str | None, fallback: str, max_length: int = MAX_COMPONENT) -> str:
@@ -15,9 +19,13 @@ def sanitize_component(value: str | None, fallback: str, max_length: int = MAX_C
     text = text.strip(". ")
     if not text or text in {".", ".."}:
         text = fallback
-    # Keep well below typical filesystem component limits (255 bytes); truncate by characters.
+    if WINDOWS_RESERVED.match(text):
+        text = f"_{text}"
     if len(text) > max_length:
         text = text[:max_length].rstrip(". ")
+    encoded = text.encode("utf-8", "ignore")
+    if len(encoded) > MAX_COMPONENT_BYTES:
+        text = encoded[:MAX_COMPONENT_BYTES].decode("utf-8", "ignore").rstrip(". ")
     return text or fallback
 
 

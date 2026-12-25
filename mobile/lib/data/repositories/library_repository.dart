@@ -163,6 +163,33 @@ final class LibraryRepository {
     return SubmittedJob.fromJson(json);
   }
 
+  /// Updates every work in progress, optionally only those of [source].
+  Future<SubmittedJob> updateIncomplete({String source = ''}) async {
+    final json = await _client.postJson(
+      '/api/library/update',
+      body: {'all_incomplete': true, if (source.isNotEmpty) 'only_source': source},
+    );
+    await _invalidateLibraryCache();
+    return SubmittedJob.fromJson(json);
+  }
+
+  /// Marks a work as finished or unread and returns its refreshed payload.
+  Future<LibraryWork> setFinished(LibraryWork work, {required bool finished}) async {
+    final path = _workApi(work.source, work.id, '/progress');
+    if (finished) {
+      final chapters = work.work.chaptersCurrent ?? 1;
+      await _client.postJson(
+        path,
+        body: {'chapter_index': chapters < 1 ? 0 : chapters - 1, 'scroll_percent': 100},
+      );
+    } else {
+      await _client.deleteJson(path);
+    }
+    await _cache.deletePendingProgress(_baseUrl, work.id, source: work.source);
+    await _invalidateLibraryCache();
+    return getWork(work.id, source: work.source);
+  }
+
   Future<void> deleteWork(int workId, {String source = 'ao3'}) async {
     final src = _normSource(source);
     await _client.deleteJson(_workApi(src, workId));

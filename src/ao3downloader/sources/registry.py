@@ -93,8 +93,8 @@ class SourceRegistry:
         entry = self.entries[source]
         if require_enabled and not entry["enabled"]:
             raise SourceNotAvailableError(
-                "FanFiction.Net support is disabled. Set FFN_ENABLED=true on the server to "
-                "enable it."
+                f"{entry['name']} support is disabled. Set {source.upper()}_ENABLED=true on the "
+                "server to enable it."
             )
         client = self.clients.get(source)
         if client is None:

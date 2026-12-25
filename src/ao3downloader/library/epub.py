@@ -13,8 +13,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import ipaddress
 import os
 import re
+import socket
 import unicodedata
 import uuid
 import zipfile
@@ -90,6 +92,18 @@ def _decode_data_image(src: str) -> tuple[bytes, str] | None:
     return (data, sniffed[1]) if sniffed else None
 
 
+def _is_public_host(url: str) -> bool:
+    """Work HTML is untrusted: its images must not reach the server's own network."""
+    try:
+        host = urlsplit(url).hostname
+        if not host:
+            return False
+        addresses = {info[4][0].split("%")[0] for info in socket.getaddrinfo(host, None)}
+        return bool(addresses) and all(ipaddress.ip_address(a).is_global for a in addresses)
+    except (OSError, ValueError):
+        return False
+
+
 class EpubImageFetcher:
     """Bounded best-effort fetcher for remote images embedded in a work."""
 
@@ -99,12 +113,15 @@ class EpubImageFetcher:
         self.session = curl_requests.Session()
 
     def fetch(self, url: str) -> tuple[bytes, str] | None:
+        if not _is_public_host(url):
+            return None
         try:
             response = self.session.get(
                 url,
                 headers={"User-Agent": self.user_agent, "Accept": "image/*,*/*;q=0.8"},
                 timeout=self.timeout,
-                allow_redirects=True,
+                allow_redirects="safe",
+                stream=True,
             )
         except Exception:
             return None
@@ -114,16 +131,17 @@ class EpubImageFetcher:
             length = response.headers.get("Content-Length")
             if length and length.isdigit() and int(length) > MAX_IMAGE_BYTES:
                 return None
-            content_type = response.headers.get("Content-Type")
-            if content_type and not content_type.lower().startswith("image/"):
-                sniffed = _sniff_image(response.content[:64], content_type)
-                if sniffed is None:
+            data = bytearray()
+            for chunk in response.iter_content():
+                data += chunk
+                if len(data) > MAX_IMAGE_BYTES:
                     return None
-            data = response.content
-            if not data or len(data) > MAX_IMAGE_BYTES:
+            if not data:
                 return None
-            sniffed = _sniff_image(data, content_type)
-            return (data, sniffed[1]) if sniffed else None
+            sniffed = _sniff_image(bytes(data), response.headers.get("Content-Type"))
+            return (bytes(data), sniffed[1]) if sniffed else None
+        except Exception:
+            return None
         finally:
             response.close()
 
@@ -139,7 +157,6 @@ class _ImageStore:
         self.fetcher = fetcher
         self.images: dict[str, tuple[str, bytes]] = {}
         self.by_src: dict[str, str | None] = {}
-        self.limit_reached = False
 
     def add_image(self, data: bytes, ext: str) -> str:
         digest = hashlib.sha256(data).hexdigest()[:16]
@@ -153,8 +170,8 @@ class _ImageStore:
             src = f"https:{src}"
         if src in self.by_src:
             return self.by_src[src]
-        if len(self.images) >= MAX_IMAGES_PER_BOOK:
-            self.limit_reached = True
+        # Count attempts, not successes: 40 dead hosts must not stall a conversion further.
+        if len(self.by_src) >= MAX_IMAGES_PER_BOOK:
             self.by_src[src] = None
             return None
         if src.lower().startswith("data:"):
@@ -302,7 +319,7 @@ def _split_br_paragraphs(soup: BeautifulSoup) -> None:
 def _clean_block_whitespace(soup: BeautifulSoup) -> None:
     for text_node in list(soup.find_all(string=True)):
         parent = text_node.parent
-        if isinstance(parent, Tag) and parent.name == "pre":
+        if isinstance(parent, Tag) and (parent.name == "pre" or parent.find_parent("pre")):
             continue
         collapsed = re.sub(r"\s+", " ", str(text_node))
         if collapsed != str(text_node):
@@ -324,10 +341,8 @@ def _serialize_inline(node: object) -> str:
     if not isinstance(node, Tag):
         return ""
     name = node.name
-    if name == "br":
-        return ""
     attrs = _attrs_text(node)
-    if name in {"img", "hr"}:
+    if name in {"img", "hr", "br"}:
         return f"<{name}{attrs} />"
     inner = "".join(_serialize_inline(child) for child in node.children)
     return f"<{name}{attrs}>{inner}</{name}>"
@@ -370,8 +385,8 @@ def _serialize_block(node: object) -> str:
             + "".join(_serialize_inline(child) for child in node.children)
             + f"</{name}>"
         )
-    if name == "hr":
-        return f"<hr{attrs} />"
+    if name in {"hr", "br"}:
+        return f"<{name}{attrs} />"
     if name in {"blockquote", "ul", "ol"}:
         children: list[str] = []
         for child in node.children:
@@ -897,4 +912,12 @@ def convert_work_to_epub(
             size=len(data),
             origin="converted",
         )
+        if epub_file is not None and epub_file["relative_path"] != relative:
+            # The title changed since the last conversion: drop the old copy.
+            try:
+                safe_join(settings.downloads_dir, epub_file["relative_path"]).unlink(
+                    missing_ok=True
+                )
+            except (OSError, ValueError):
+                pass
         return store.get_work(conn, source=source, work_id=work_id) or work

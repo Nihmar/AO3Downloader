@@ -15,6 +15,7 @@ final class LibraryWorkCard extends StatelessWidget {
     required this.onUpdate,
     required this.onDelete,
     required this.onConvertEpub,
+    required this.onFilter,
     super.key,
   });
 
@@ -27,19 +28,21 @@ final class LibraryWorkCard extends StatelessWidget {
   final VoidCallback onDelete;
   final VoidCallback onConvertEpub;
 
+  /// Filters the library by a filter key and value (tag or author).
+  final void Function(String key, String value) onFilter;
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final item = work.work;
-    final authors = item.authors.isEmpty ? 'Anonymous' : item.authors.join(', ');
     final epub = work.file('epub');
     final canConvert = work.hasHtml && (!work.hasEpub || epub?.origin == 'converted');
     final tags = [
-      ...item.fandoms.take(3),
-      ...item.genres.take(2),
-      ...item.archiveWarnings.take(2),
-      ...item.additionalTags.take(4),
+      for (final tag in item.fandoms.take(3)) (tag, 'fandom_names'),
+      for (final tag in item.genres.take(2)) (tag, 'genre_names'),
+      for (final tag in item.archiveWarnings.take(2)) (tag, null),
+      for (final tag in item.additionalTags.take(4)) (tag, 'freeform_names'),
     ];
     final progress = work.progress;
 
@@ -95,15 +98,38 @@ final class LibraryWorkCard extends StatelessWidget {
                         _Pill(text: 'Restricted', background: scheme.surfaceContainerHighest),
                     ],
                   ),
-                  Text(
-                    'by $authors',
-                    style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-                  ),
+                  if (item.authors.isEmpty)
+                    Text(
+                      'by Anonymous',
+                      style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                    )
+                  else
+                    Wrap(
+                      children: [
+                        for (final (index, author) in item.authors.indexed)
+                          InkWell(
+                            onTap: () => onFilter('creators', author),
+                            borderRadius: BorderRadius.circular(6),
+                            child: Padding(
+                              padding: const EdgeInsets.only(top: 2, bottom: 2, right: 4),
+                              child: Text(
+                                '${index == 0 ? 'by ' : ''}$author'
+                                '${index < item.authors.length - 1 ? ',' : ''}',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
                   const SizedBox(height: 8),
                   Wrap(
                     spacing: 6,
                     runSpacing: 6,
                     children: [
+                      if (work.isFinished)
+                        _Pill(text: 'Finished reading', background: scheme.primaryContainer),
                       if (item.rating != null)
                         _Pill(text: item.rating!, background: scheme.tertiaryContainer),
                       if (item.complete == true)
@@ -123,14 +149,18 @@ final class LibraryWorkCard extends StatelessWidget {
                       spacing: 5,
                       runSpacing: 5,
                       children: [
-                        for (final tag in tags)
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: scheme.surfaceContainerHighest,
-                              borderRadius: BorderRadius.circular(6),
+                        for (final (tag, filterKey) in tags)
+                          InkWell(
+                            onTap: filterKey == null ? null : () => onFilter(filterKey, tag),
+                            borderRadius: BorderRadius.circular(6),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: scheme.surfaceContainerHighest,
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(tag, style: theme.textTheme.labelSmall),
                             ),
-                            child: Text(tag, style: theme.textTheme.labelSmall),
                           ),
                       ],
                     ),
@@ -144,7 +174,7 @@ final class LibraryWorkCard extends StatelessWidget {
                       style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                     ),
                   ],
-                  if (progress != null) ...[
+                  if (progress != null && !work.isFinished) ...[
                     const SizedBox(height: 10),
                     Row(
                       children: [
@@ -157,7 +187,7 @@ final class LibraryWorkCard extends StatelessWidget {
                           ),
                         ),
                         Text(
-                          '${progress.scrollPercent.round()}%',
+                          '${work.overallPercent.round()}%',
                           style: theme.textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
                         ),
                       ],
@@ -166,7 +196,7 @@ final class LibraryWorkCard extends StatelessWidget {
                     ClipRRect(
                       borderRadius: BorderRadius.circular(999),
                       child: LinearProgressIndicator(
-                        value: (progress.scrollPercent / 100).clamp(0, 1),
+                        value: work.overallPercent / 100,
                         minHeight: 5,
                         backgroundColor: scheme.surfaceContainerHighest,
                       ),
@@ -181,7 +211,13 @@ final class LibraryWorkCard extends StatelessWidget {
                         FilledButton.icon(
                           onPressed: onRead,
                           icon: const Icon(Icons.menu_book, size: 17),
-                          label: Text(progress != null ? 'Continue reading' : 'Read'),
+                          label: Text(
+                            work.isFinished
+                                ? 'Read again'
+                                : progress != null
+                                ? 'Continue reading'
+                                : 'Read',
+                          ),
                         ),
                       FilledButton.tonalIcon(
                         onPressed: onOpenDetails,

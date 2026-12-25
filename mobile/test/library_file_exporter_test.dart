@@ -250,4 +250,12 @@ void main() {
     expect(LibraryFileExporter.exportFileName(work, file), contains('(42).epub'));
     expect(LibraryFileExporter.exportFileName(work, file), isNot(contains('/')));
   });
+
+  test('long export names keep the work id', () {
+    final work = _work(id: 42, title: '長' * 300);
+    final file = LibraryFile.fromJson(const {'format': 'epub'});
+    final name = LibraryFileExporter.exportFileName(work, file);
+    expect(name, endsWith('(42).epub'));
+    expect(utf8.encode(name).length, lessThan(255));
+  });
 }

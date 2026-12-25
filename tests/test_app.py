@@ -1572,3 +1572,165 @@ def test_missing_file_on_disk_returns_404(env):
     )
     path.unlink()
     assert api.get("/api/library/works/1001/files/html").status_code == 404
+
+
+def test_update_rebuilds_converted_epub(env, monkeypatch):
+    api, _app, _fake, settings = env
+    seed_html_work(settings)
+    monkeypatch.setattr(epub_lib.EpubImageFetcher, "fetch", lambda self, url: None)
+    assert api.post("/api/library/works/1001/convert-epub").status_code == 200
+    html = (FIXTURES / "ao3_download.html").read_text(encoding="utf-8")
+
+    def download(url, destination, fmt, referer=None):
+        destination.write_text(html.replace("Second line", "Changed line"), encoding="utf-8")
+        return 1
+
+    _app.state.client.download_to_path = download
+    job = api.post("/api/downloads", json={"work_ids": [1001], "formats": ["html"]}).json()
+    assert wait_job(api, job["id"])["status"] == "completed"
+    data = api.get("/api/library/works/1001/files/epub?download=1").content
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        text = "".join(
+            archive.read(name).decode() for name in archive.namelist() if name.endswith(".xhtml")
+        )
+    assert "Changed line" in text
+
+
+def test_bulk_collector_restart_does_not_requeue_flushed_chunks(tmp_path: Path):
+    from ao3downloader.jobs import DownloadManager, get_job, list_jobs
+
+    settings = Settings(
+        data_dir=tmp_path, min_interval=0, retries=0, job_workers=1, bulk_max=20, bulk_limit=40
+    )
+    settings.ensure_dirs()
+    db.init_db(settings.db_path)
+    fake = FakeAO3()
+    for wid in range(1, 41):
+        fake.works[wid] = make_work(wid)
+        fake.formats[wid], fake.ts[wid] = ["html"], 1
+    fake.search_ids = list(range(1, 41))
+    client = SimpleNamespace(base_url="https://archiveofourown.org")
+    fake.install(client)
+    inner_search = client.search
+    second_page = threading.Event()
+
+    def interrupted_search(filters, *, priority="high"):
+        if int(filters.get("page") or 1) == 2:
+            manager._stop.set()  # the server shuts down while page 2 loads
+            second_page.set()
+        return inner_search(filters, priority=priority)
+
+    client.search = interrupted_search
+    manager = DownloadManager(settings, client)
+    job = manager.submit_bulk({}, ["html"], 40)
+    assert second_page.wait(5)
+    manager.stop()
+    for thread in manager._threads:
+        thread.join(5)
+    stopped = get_job(settings.db_path, job["id"])
+    assert stopped["status"] == "queued"
+    assert len(stopped["payload"]["bulk_state"]["collected"]) == 20
+    assert all("bulk_state" not in j["payload"] for j in list_jobs(settings.db_path))
+
+    db.init_db(settings.db_path)
+    client.search = inner_search
+    manager = DownloadManager(settings, client)
+    try:
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            jobs = list_jobs(settings.db_path, include_items=True)
+            if all(j["status"] == "completed" for j in jobs):
+                break
+            time.sleep(0.02)
+        queued = [i["work_id"] for j in jobs if j["kind"] == "download" for i in j["items"]]
+        assert sorted(queued) == list(range(1, 41))
+    finally:
+        manager.stop()
+
+
+def test_malformed_input_is_a_client_error(env):
+    api, *_ = env
+    assert api.post("/api/search/parse-url", json={"url": "https://[bad"}).status_code == 400
+    assert api.get(f"/api/library/works/{10**30}").status_code == 400
+
+
+def test_env_settings_are_clamped_to_editable_bounds(monkeypatch):
+    monkeypatch.setenv("AO3_RETRIES", "99")
+    monkeypatch.setenv("AO3_BULK_COLLECT_MAX", "300")
+    monkeypatch.setenv("AO3_BULK_LIMIT", "5000")
+    settings = Settings.from_env()
+    assert (settings.retries, settings.bulk_limit) == (10, 300)
+
+
+def test_epub_image_fetcher_refuses_private_hosts():
+    fetcher = epub_lib.EpubImageFetcher("test")
+    try:
+        for url in ("http://127.0.0.1:1/x.png", "http://192.168.1.1/x.png", "http://[::1]/x.png"):
+            assert fetcher.fetch(url) is None
+            assert not epub_lib._is_public_host(url)
+    finally:
+        fetcher.close()
+
+
+def test_retry_job_requeues_only_failed_works(env):
+    api, _app, fake, _settings = env
+    fake.formats[1002] = []
+    job = api.post("/api/downloads", json={"work_ids": [1001, 1002], "formats": ["epub"]}).json()
+    assert wait_job(api, job["id"])["status"] == "partial"
+    downloads = len(fake.calls)
+
+    fake.formats[1002] = ["epub"]
+    assert api.post(f"/api/jobs/{job['id']}/retry").status_code == 200
+    job = wait_job(api, job["id"])
+    assert job["status"] == "completed"
+    assert job["completed"] == 2 and job["failed"] == 0 and job["error"] is None
+    assert len(fake.calls) == downloads + 1  # the finished work is not downloaded again
+
+    assert api.post(f"/api/jobs/{job['id']}/retry").status_code == 409
+    assert api.post("/api/jobs/9999/retry").status_code == 404
+
+
+def test_reading_status_filter_sort_and_reset(env):
+    api, _app, fake, settings = env
+    fake.works[1003] = make_work(1003, title="Third Work", complete=False, chapters_current=2)
+    fake.formats[1003] = ["html"]
+    fake.ts[1003] = 1700000200
+    job = api.post("/api/downloads", json={"work_ids": [1001, 1002, 1003]}).json()
+    wait_job(api, job["id"])
+
+    def ids(**filters):
+        result = api.post("/api/library/search", json={"filters": filters}).json()
+        assert all(
+            filters.get("reading_status") in (None, w["reading_status"]) for w in result["works"]
+        )
+        return [work["id"] for work in result["works"]]
+
+    def read(work_id, chapter, percent):
+        body = {"chapter_index": chapter, "scroll_percent": percent}
+        assert api.post(f"/api/library/works/{work_id}/progress", json=body).status_code == 200
+
+    read(1002, 0, 99)  # last known chapter
+    with db.connect(settings.db_path) as conn:
+        conn.execute("UPDATE reading_progress SET updated_at = '2025-01-01T00:00:00+00:00'")
+    read(1001, 0, 99)  # two more chapters to go
+    assert ids(reading_status="unread") == [1003]
+    assert ids(reading_status="reading") == [1001]
+    assert ids(reading_status="finished") == [1002]
+    assert ids(sort_column="last_read") == [1001, 1002, 1003]
+
+    assert api.delete("/api/library/works/ao3/1001/progress").json() == {"deleted": True}
+    assert sorted(ids(reading_status="unread")) == [1001, 1003]
+
+
+def test_update_all_incomplete_and_library_formats_in_search(env):
+    api, _app, _fake, _settings = env
+    assert api.post("/api/library/update", json={"all_incomplete": True}).status_code == 400
+    job = api.post("/api/downloads", json={"work_ids": [1001, 1002]}).json()
+    wait_job(api, job["id"])
+
+    job = api.post("/api/library/update", json={"all_incomplete": True}).json()
+    assert [item["work_id"] for item in wait_job(api, job["id"])["items"]] == [1002]
+
+    api.delete("/api/library/works/1002")
+    works = api.post("/api/search", json={}).json()["works"]
+    assert {work["id"]: work["library_formats"] for work in works} == {1001: ["html"], 1002: []}

@@ -2,6 +2,16 @@ import 'package:ao3downloader_mobile/data/models/queue_job.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('only finished non-bulk jobs with unfinished works can be retried', () {
+    bool retry(String kind, String status) =>
+        QueueJob.fromJson({'id': 1, 'kind': kind, 'status': status}).canRetry;
+    expect(retry('download', 'partial'), isTrue);
+    expect(retry('update', 'cancelled'), isTrue);
+    expect(retry('bulk', 'failed'), isFalse);
+    expect(retry('download', 'completed'), isFalse);
+    expect(retry('download', 'running'), isFalse);
+  });
+
   test('parses queue job summaries and list response', () {
     final job = QueueJob.fromJson({
       'id': 7,

@@ -69,12 +69,14 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
   }
 
-  Future<void> _runAuth(Future<AuthStatus> Function(SettingsRepository) action) async {
-    if (_authBusy) return;
+  /// Returns whether [action] succeeded.
+  Future<bool> _runAuth(Future<AuthStatus> Function(SettingsRepository) action) async {
+    if (_authBusy) return false;
     setState(() => _authBusy = true);
     try {
       final auth = await action(ref.read(settingsRepositoryProvider));
       if (mounted) setState(() => _auth = auth);
+      return true;
     } on ApiException catch (error) {
       _showMessage(error.message);
     } on Object catch (error) {
@@ -82,6 +84,7 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     } finally {
       if (mounted) setState(() => _authBusy = false);
     }
+    return false;
   }
 
   Future<void> _loadRuntime() async {
@@ -195,6 +198,26 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   Future<void> _resetRuntime() async {
     if (_runtimeBusy) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Reset runtime settings?'),
+        content: const Text(
+          'All values changed here go back to the defaults configured on the server.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Reset settings'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
     setState(() => _runtimeBusy = true);
     try {
       await ref.read(settingsRepositoryProvider).resetRuntime();
@@ -297,8 +320,8 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           _showMessage('Enter your AO3 username/email and password.');
                           return;
                         }
-                        _runAuth((repo) => repo.login(username, password)).then((_) {
-                          _passwordController.clear();
+                        _runAuth((repo) => repo.login(username, password)).then((ok) {
+                          if (ok && mounted) _passwordController.clear();
                         });
                       },
                 icon: const Icon(Icons.login, size: 18),
@@ -328,8 +351,8 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           _showMessage('Paste a Cookie header first.');
                           return;
                         }
-                        _runAuth((repo) => repo.importCookie(cookie)).then((_) {
-                          _cookieController.clear();
+                        _runAuth((repo) => repo.importCookie(cookie)).then((ok) {
+                          if (ok && mounted) _cookieController.clear();
                         });
                       },
                 icon: const Icon(Icons.cookie_outlined, size: 18),
@@ -586,8 +609,8 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       builder: (context) => AlertDialog(
         title: const Text('Clear local cache?'),
         content: const Text(
-          'Remove cached server responses, work metadata, pending reading progress, '
-          'and downloaded offline files stored on this device.',
+          'Remove cached server responses, work metadata, and downloaded offline '
+          'files stored on this device. Unsent reading progress is kept.',
         ),
         actions: [
           TextButton(

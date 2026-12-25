@@ -85,7 +85,9 @@ final class _SearchScreenState extends ConsumerState<SearchScreen>
   void _switchSource(ServerMeta meta, String source) {
     if (source == _source) return;
     if (!meta.enabledSources.any((entry) => entry.id == source)) return;
+    _requestId += 1;
     _cancelToken?.cancel();
+    _cancelToken = null;
     setState(() {
       _source = source;
       _filters = _emptyFilters(source);
@@ -269,11 +271,16 @@ final class _SearchScreenState extends ConsumerState<SearchScreen>
         case ParsedWorkUrl(:final workId, :final source):
           await _openSingleDownload(meta, workId, 'Work $workId', source: source);
         case ParsedSearchUrl(:final filters, :final source):
-          if (source != _source && meta.enabledSources.any((entry) => entry.id == source)) {
+          if (!meta.enabledSources.any((entry) => entry.id == source)) {
+            _showMessage('${_sourceLabel(source)} is not enabled on this server.');
+            return;
+          }
+          if (source != _source) {
             setState(() {
               _source = source;
               _filters = filters.withSource(source);
               _response = null;
+              _error = null;
               _selected.clear();
               _selectedTitles.clear();
             });
@@ -292,6 +299,12 @@ final class _SearchScreenState extends ConsumerState<SearchScreen>
       if (mounted) setState(() => _openingUrl = false);
     }
   }
+
+  String? _readableFormat(Ao3Work work) => const [
+    'html',
+    'epub',
+    'pdf',
+  ].where(work.libraryFormats.contains).firstOrNull;
 
   bool _isAllCurrentSelected(List<Ao3Work> works) {
     return works.isNotEmpty && works.every((work) => _selected.contains(work.id));
@@ -632,6 +645,19 @@ final class _SearchScreenState extends ConsumerState<SearchScreen>
                     work: work,
                     selected: _selected.contains(work.id),
                     onSelectionChanged: (value) => _toggleWork(work, value),
+                    onRead: _readableFormat(work) == null
+                        ? null
+                        : () => context.push(
+                            '/read/${work.id}?format=${_readableFormat(work)}'
+                            '${work.source == 'ao3' ? '' : '&source=${work.source}'}',
+                          ),
+                    onTag: _source == 'ao3'
+                        ? (key, tag) => _applyFilters(
+                            SearchFilters.fromJson({
+                              key: [tag],
+                            }),
+                          )
+                        : null,
                     onDownload: () => _openSingleDownload(
                       meta,
                       work.id,

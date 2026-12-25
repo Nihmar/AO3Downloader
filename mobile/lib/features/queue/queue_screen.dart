@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:math' show max;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -128,7 +129,14 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
     try {
       final detail = await ref
           .read(jobsRepositoryProvider)
-          .getJob(jobId, offset: offset, limit: _detailPageSize);
+          .getJob(
+            jobId,
+            offset: offset,
+            // A refresh keeps every page the user already loaded.
+            limit: loadMore
+                ? _detailPageSize
+                : max(_detailPageSize, existing?.items?.length ?? 0),
+          );
       if (!mounted) return;
       final nextItems = loadMore && existing?.items != null
           ? [...existing!.items!, ...(detail.items ?? const <JobItem>[])]
@@ -492,7 +500,7 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
                       FilledButton.icon(
                         onPressed: () => context.go('/search'),
                         icon: const Icon(Icons.search, size: 18),
-                        label: const Text('Search AO3'),
+                        label: const Text('Search works'),
                       ),
                     ],
                   ),
@@ -646,6 +654,24 @@ final class _QueueScreenState extends ConsumerState<QueueScreen>
                           ),
                     icon: const Icon(Icons.pause, size: 17),
                     label: const Text('Pause'),
+                  ),
+                if (job.canRetry)
+                  OutlinedButton.icon(
+                    onPressed: busy
+                        ? null
+                        : () => _runAction(
+                            'job:${job.id}:retry',
+                            () async {
+                              await ref.read(jobsRepositoryProvider).retryJob(job.id);
+                            },
+                            successMessage: 'Unfinished works queued again.',
+                          ),
+                    icon: const Icon(Icons.refresh, size: 17),
+                    label: Text(
+                      job.status == 'cancelled'
+                          ? 'Resume cancelled'
+                          : 'Retry failed${job.failed > 0 ? ' (${job.failed})' : ''}',
+                    ),
                   ),
                 if (job.canCancel)
                   OutlinedButton.icon(

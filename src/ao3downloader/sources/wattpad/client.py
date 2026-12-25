@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -23,7 +24,7 @@ from ...ao3.errors import (
     WorkNotFoundError,
 )
 from ...config import Settings
-from ..base import SourceCapabilities
+from ..base import SourceCapabilities, looks_like_challenge
 from .book import build_assembled_html
 from .errors import WattpadBlockedError, WattpadError
 from .filters import (
@@ -178,18 +179,7 @@ class WattpadClient:
                 pass
         return min(60.0, delay)
 
-    @staticmethod
-    def _looks_like_challenge(html: str, status: int | None = None) -> bool:
-        head = (html or "")[:12000].lower()
-        if "just a moment" in head or "checking your browser" in head:
-            return True
-        if "cf-chl" in head or "cf-error-details" in head:
-            return True
-        if "attention required! | cloudflare" in head:
-            return True
-        if status in {403} and ("cloudflare" in head or "captcha" in head):
-            return True
-        return False
+    _looks_like_challenge = staticmethod(looks_like_challenge)
 
     def _request(
         self,
@@ -331,7 +321,7 @@ class WattpadClient:
         tags = [str(item).strip() for item in (story.get("tags") or []) if str(item).strip()]
         language = story.get("language") if isinstance(story.get("language"), dict) else {}
         language_name = str(language.get("name") or "").strip() or None
-        language_code = _LANGUAGE_CODES.get((language_name or "").lower(), "en")
+        language_code = _LANGUAGE_CODES.get((language_name or "").lower())
         parts = [part for part in (story.get("parts") or []) if isinstance(part, dict)]
         total_parts = (
             len(parts) if include_parts and parts else int(story.get("numParts") or len(parts) or 0)
@@ -370,7 +360,7 @@ class WattpadClient:
             if isinstance(story.get("length"), (int, float))
             else None,
             "chapters_current": total_parts,
-            "chapters_total": total_parts,
+            "chapters_total": total_parts if story.get("completed") else None,
             "complete": bool(story.get("completed"))
             if story.get("completed") is not None
             else None,
@@ -523,10 +513,13 @@ class WattpadClient:
             raise DownloadError(f"Wattpad story {work_id} has no readable chapters.")
         payload = build_assembled_html(work, chapters)
         data = payload.encode("utf-8")
+        part_path = destination.with_name(destination.name + ".part")
         try:
             destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(data)
+            part_path.write_bytes(data)
+            os.replace(part_path, destination)
         except OSError as exc:
+            part_path.unlink(missing_ok=True)
             raise DownloadError(f"Could not write the downloaded Wattpad story: {exc}") from exc
         return len(data)
 

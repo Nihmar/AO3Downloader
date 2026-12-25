@@ -23,7 +23,7 @@ from ...ao3.errors import (
     WorkNotFoundError,
 )
 from ...config import Settings
-from ..base import SourceCapabilities
+from ..base import SourceCapabilities, looks_like_challenge
 from .book import build_assembled_html
 from .errors import FFNBlockedError, FFNError
 from .filters import (
@@ -84,6 +84,7 @@ class FFNClient:
         self.limiter = RateLimiter(settings.ffn_min_interval)
         self.autocomplete_limiter = RateLimiter(0.25)
         self._cache_lock = threading.Lock()
+        self._catalog_lock = threading.Lock()
         self._search_cache: dict[str, tuple[float, dict]] = {}
         self._category_cache: dict[str, tuple[float, str]] = {}
         self._categories_cache: tuple[float, list[dict], dict[str, int]] | None = None
@@ -173,18 +174,7 @@ class FFNClient:
             return response
         raise AO3Unavailable("Could not reach FanFiction.Net.") from last_error
 
-    @staticmethod
-    def _looks_like_challenge(html: str, status: int | None = None) -> bool:
-        head = (html or "")[:12000].lower()
-        if "just a moment" in head or "checking your browser" in head:
-            return True
-        if "cf-chl" in head or "cf-error-details" in head:
-            return True
-        if "attention required! | cloudflare" in head:
-            return True
-        if status in {403} and ("cloudflare" in head or "captcha" in head):
-            return True
-        return False
+    _looks_like_challenge = staticmethod(looks_like_challenge)
 
     def _get_html(
         self,
@@ -282,6 +272,11 @@ class FFNClient:
         return None
 
     def _category_catalog(self, *, priority: str = "high") -> tuple[list[dict], dict[str, int]]:
+        # One fetch at a time: every autocomplete keystroke would start its own.
+        with self._catalog_lock:
+            return self._category_catalog_locked(priority)
+
+    def _category_catalog_locked(self, priority: str) -> tuple[list[dict], dict[str, int]]:
         now = time.time()
         with self._cache_lock:
             cached = self._categories_cache
@@ -323,9 +318,11 @@ class FFNClient:
                 return {**cached[1], "cached": True}
 
         category_path = f.get("category_path") or ""
-        if category_path and not f.get("category_id"):
+        # Only searches need the numeric ID; plain category pages use the path.
+        if category_path and f["query"] and not f.get("category_id"):
             f["category_id"] = self._resolve_category_id(category_path, priority=priority)
-        self._resolve_fandom_names(f, priority=priority)
+        if not category_path:
+            self._resolve_fandom_names(f, priority=priority)
 
         if f["query"] or (f.get("category_id") and not category_path):
             url = build_search_url(f, base_url=self.base_url)
@@ -348,6 +345,7 @@ class FFNClient:
             works, total = parse_search_page(
                 html, base_url=self.base_url, category_path=category_path
             )
+            f["category_id"] = f.get("category_id") or category_id_from_html(html) or ""
             per_page = 25
         else:
             raise ValueError(

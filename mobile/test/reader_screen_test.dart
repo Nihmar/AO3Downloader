@@ -46,7 +46,9 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
     final dio = Dio(BaseOptions(baseUrl: 'http://test:8000'));
+    final saved = <Object?>[];
     dio.httpClientAdapter = _FakeAdapter((options) {
+      if (options.path.endsWith('/progress')) saved.add(options.data);
       return ResponseBody.fromString(
         jsonEncode({
           'title': 'Test Work',
@@ -94,11 +96,27 @@ void main() {
     expect(find.text('Previous'), findsOneWidget);
     expect(find.text('Next'), findsOneWidget);
 
+    await tester.tap(find.byTooltip('Text and display'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sepia'));
+    await tester.tap(find.text('Serif'));
+    await tester.pumpAndSettle();
+    expect(prefs.getString('reader_palette'), 'sepia');
+    expect(prefs.getBool('reader_serif'), isTrue);
+    expect(
+      Theme.of(tester.element(find.text('Previous'))).scaffoldBackgroundColor,
+      const Color(0xFFF4ECD8),
+    );
+    await tester.tapAt(const Offset(20, 20));
+    await tester.pumpAndSettle();
+
     await tester.tap(find.text('Next'));
     await tester.pumpAndSettle();
     expect(find.text('Chapter 2: Finish'), findsOneWidget);
     expect(find.textContaining('Final chapter text.'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(milliseconds: 100));
+    expect((saved.last! as Map)['chapter_index'], 1);
+    expect((saved.last! as Map)['scroll_percent'], 100);
   });
 }
