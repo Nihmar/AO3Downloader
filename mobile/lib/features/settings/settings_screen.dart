@@ -939,7 +939,7 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: const [
-              _InfoRow(label: 'Android client', value: '0.3.5'),
+              _InfoRow(label: 'Android client', value: '0.3.6'),
               SizedBox(height: 8),
               Text(
                 'Local-first Android client for the AO3 Downloader Python server. '
