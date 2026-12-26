@@ -414,6 +414,13 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
 
   Future<void> _updateWorks(List<LibraryWork> works) async {
     if (works.isEmpty || _fromCache) return;
+    if (!await _confirmLarge(
+      'Update',
+      works.length,
+      'Each work is checked on its site. Requests stay politely spaced, so a large selection can take many hours.',
+    )) {
+      return;
+    }
     try {
       final job = await ref.read(libraryRepositoryProvider).updateItems([
         for (final work in works) {'source': work.source, 'id': work.id},
@@ -504,10 +511,36 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
     );
   }
 
+  /// "Select all" makes it easy to start hours of work with one tap.
+  Future<bool> _confirmLarge(String action, int count, String message) async {
+    if (count <= 100) return true;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('$action $count works?'),
+        content: Text('$message You can follow or cancel it in the Queue.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.of(context).pop(true), child: Text(action)),
+        ],
+      ),
+    );
+    return confirmed == true && mounted;
+  }
+
   Future<void> _convertSelected({bool force = false}) async {
     if (_selected.isEmpty || _fromCache) return;
     final selected = _selectedWorks();
     if (selected.isEmpty) return;
+    if (!await _confirmLarge(
+      force ? 'Reconvert' : 'Convert',
+      selected.length,
+      force
+          ? 'Converted EPUBs are rebuilt from HTML and their images downloaded again. A large selection can take a while.'
+          : 'Existing EPUBs are kept. A large selection can take a while.',
+    )) {
+      return;
+    }
     try {
       final job = await ref.read(libraryRepositoryProvider).convertBulk(
         force: force,
@@ -749,34 +782,10 @@ final class _LibraryScreenState extends ConsumerState<LibraryScreen>
     _selectAllCancelToken = token;
     setState(() => _selectingAll = true);
     try {
-      final collected = <String, LibraryWork>{};
-      const perPage = 100;
-      if (response.pages <= 1 && response.perPage == perPage) {
-        for (final work in response.works) {
-          collected[_workKey(work)] = work;
-        }
-      } else if (response.pages <= 1 && response.works.length >= response.total) {
-        for (final work in response.works) {
-          collected[_workKey(work)] = work;
-        }
-      } else {
-        var page = 1;
-        var pages = 1;
-        var total = response.total;
-        while (page <= pages) {
-          final data = await ref
-              .read(libraryRepositoryProvider)
-              .search(_filters, page: page, perPage: perPage, cancelToken: token);
-          if (!mounted || token.isCancelled) return;
-          for (final work in data.works) {
-            collected[_workKey(work)] = work;
-          }
-          total = data.total;
-          pages = data.pages > 0 ? data.pages : (total > 0 ? 1 : 0);
-          if (collected.length >= total || data.works.isEmpty) break;
-          page += 1;
-        }
-      }
+      final works = await ref
+          .read(libraryRepositoryProvider)
+          .selectAll(_filters, cancelToken: token);
+      final collected = {for (final work in works) _workKey(work): work};
       if (!mounted || token.isCancelled) return;
       setState(() {
         _selected

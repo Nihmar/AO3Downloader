@@ -75,6 +75,32 @@ final class LibraryRepository {
     }
   }
 
+  /// Every work matching [filters], on all pages. Works carry only what bulk
+  /// actions need: source, id, title, and file formats.
+  Future<List<LibraryWork>> selectAll(SearchFilters filters, {CancelToken? cancelToken}) async {
+    try {
+      final json = await _client.postJson(
+        '/api/library/select',
+        body: {'filters': filters.toJson()},
+        cancelToken: cancelToken,
+      );
+      return [
+        for (final work in (json['works'] as List).whereType<Map>())
+          LibraryWork.fromJson(work.cast<String, dynamic>()),
+      ];
+    } on ApiException catch (error) {
+      if (error.statusCode != 404 && error.statusCode != 405) rethrow;
+    }
+    // Servers before 0.3.8 can only list the works page by page.
+    final works = <LibraryWork>[];
+    for (var page = 1, pages = 1; page <= pages; page += 1) {
+      final data = await search(filters, page: page, perPage: 100, cancelToken: cancelToken);
+      works.addAll(data.works);
+      pages = data.pages;
+    }
+    return works;
+  }
+
   Future<void> _cacheWorks(Map<String, dynamic> response) async {
     final rawWorks = response['works'];
     if (rawWorks is! List) return;
