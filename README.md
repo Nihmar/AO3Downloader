@@ -69,8 +69,12 @@ The UI is responsive (desktop and mobile) with dark and light themes.
     unique work names instead of recreating the library tree. The save can be
     cancelled from the client, and the server builds large exports as a
     temporary ZIP on disk, streams it to the client, then removes the temporary
-    file; Android's **Select all filtered** loads every matching library page,
-    not just the visible one
+    file; **Select all** (**Select all filtered** on Android) selects every work
+    matching the current filters, not just the visible page
+  - **Remove duplicates** (web, in Library actions): lists stories with the same
+    title, author and language, such as one posted on both AO3 and FF.net. Copies
+    that also match in chapters and length are ticked; you review the list and
+    confirm before anything is deleted, and one copy of each always stays
 - **In-app reader**
   - Reads downloaded HTML works (AO3 download HTML, or the full-work-page
     fallback) chapter by chapter with a contents list, previous/next navigation,

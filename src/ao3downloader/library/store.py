@@ -908,6 +908,86 @@ def list_works(
     }
 
 
+def matching_works(conn: sqlite3.Connection, filters: dict | None = None) -> list[dict]:
+    """Every work matching ``filters``, with only what bulk actions need."""
+    where, params, _ = _build_filters(dict(filters or {}))
+    where_sql = f"WHERE {' AND '.join(where)}" if where else ""
+    rows = conn.execute(
+        "SELECT w.source, w.id, w.title, (SELECT GROUP_CONCAT(fi.format) FROM files fi "
+        f"WHERE fi.source = w.source AND fi.work_id = w.id) AS formats FROM works w {where_sql}",
+        params,
+    )
+    return [
+        {
+            "source": row["source"],
+            "id": int(row["id"]),
+            "title": row["title"],
+            "files": [{"format": fmt} for fmt in (row["formats"] or "").split(",") if fmt],
+        }
+        for row in rows
+    ]
+
+
+def duplicate_groups(conn: sqlite3.Connection) -> list[list[dict]]:
+    """Works that look like copies of one story, the copy to keep first.
+
+    Copies share title, authors and language: usually one story posted on two
+    sites. ``likely`` marks those that also match the first copy in chapters and
+    length; the others may be different stories and need a look.
+    """
+    groups: dict[tuple, list[dict]] = {}
+    for row in conn.execute(
+        "SELECT w.source, w.id, w.title, w.authors, w.language, w.word_count, "
+        "w.chapters_current, w.chapters_total, w.complete, w.updated_at, "
+        "rp.work_id IS NOT NULL AS started, "
+        "(SELECT GROUP_CONCAT(fi.format) FROM files fi "
+        "WHERE fi.source = w.source AND fi.work_id = w.id) AS formats "
+        "FROM works w LEFT JOIN reading_progress rp "
+        "ON rp.source = w.source AND rp.work_id = w.id ORDER BY w.id"
+    ):
+        work = dict(row)
+        work["authors"] = db.json_loads(work["authors"], [])
+        work["complete"] = bool(work["complete"])
+        work["started"] = bool(work["started"])
+        work["files"] = [{"format": f} for f in (work.pop("formats") or "").split(",") if f]
+        title = str(work["title"] or "").casefold()
+        title = re.sub(r"\W+", " ", title).strip() or title
+        authors = tuple(sorted(str(name).strip().casefold() for name in work["authors"]))
+        groups.setdefault((title, authors, work["language"]), []).append(work)
+
+    result = []
+    for (title, authors, _), works in groups.items():
+        if not title or len(works) < 2:
+            continue
+        # Anonymous works share an "author" without being by the same person.
+        anonymous = not authors or any(a == "anonymous" or "orphan_account" in a for a in authors)
+        works.sort(
+            key=lambda w: (
+                w["started"],
+                w["complete"],
+                w["chapters_current"] or 0,
+                w["source"] == "ao3",
+                w["word_count"] or 0,
+            ),
+            reverse=True,
+        )
+        keep = works[0]
+        keep["likely"] = False
+        for work in works[1:]:
+            low, high = sorted((work["word_count"] or 0, keep["word_count"] or 0))
+            work["likely"] = (
+                high > 0
+                and low >= high * (1 if anonymous else 0.9)
+                and work["chapters_current"] == keep["chapters_current"]
+            )
+        if anonymous:
+            works = [keep, *(w for w in works[1:] if w["likely"])]
+        if len(works) > 1:
+            result.append(works)
+    result.sort(key=lambda works: (not works[1]["likely"], str(works[0]["title"]).casefold()))
+    return result
+
+
 def facets(
     conn: sqlite3.Connection, source: str | None = None, filters: dict | None = None
 ) -> dict:

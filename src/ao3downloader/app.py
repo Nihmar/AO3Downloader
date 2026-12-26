@@ -816,13 +816,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    @app.post("/api/library/search")
-    def library_search(payload: LibrarySearchRequest):
+    def _library_filters(payload: LibrarySearchRequest) -> dict:
         filters = dict(payload.filters)
         if payload.source and not filters.get("source"):
             filters["source"] = payload.source
         if filters.get("source"):
             filters["source"] = _lib_source(str(filters["source"]))
+        return filters
+
+    @app.post("/api/library/select")
+    def library_select(payload: LibrarySearchRequest):
+        """Every matching work in a light form, for "Select all"."""
+        filters = _library_filters(payload)
+        try:
+            with db.connect(settings.db_path) as conn:
+                return {"works": store.matching_works(conn, filters)}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/library/duplicates")
+    def library_duplicates():
+        with db.connect(settings.db_path) as conn:
+            return {"groups": store.duplicate_groups(conn)}
+
+    @app.post("/api/library/search")
+    def library_search(payload: LibrarySearchRequest):
+        filters = _library_filters(payload)
         try:
             with db.connect(settings.db_path) as conn:
                 result = store.list_works(

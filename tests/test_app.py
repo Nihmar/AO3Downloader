@@ -1703,6 +1703,10 @@ def test_reading_status_filter_sort_and_reset(env):
         assert all(
             filters.get("reading_status") in (None, w["reading_status"]) for w in result["works"]
         )
+        # "Select all" must match exactly the works the same filters list.
+        selected = api.post("/api/library/select", json={"filters": filters}).json()["works"]
+        assert {w["id"] for w in selected} == {w["id"] for w in result["works"]}
+        assert all(w["title"] and w["files"] == [{"format": "html"}] for w in selected)
         return [work["id"] for work in result["works"]]
 
     def read(work_id, chapter, percent):

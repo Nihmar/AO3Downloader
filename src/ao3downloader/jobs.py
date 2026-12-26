@@ -572,14 +572,13 @@ class DownloadManager:
         source: str | None = None,
         force: bool = False,
     ) -> dict:
-        ids: list[int] = []
+        ids: dict[int, None] = {}  # ordered set: selections can be huge
         for raw in work_ids:
             try:
                 wid = int(raw)
             except (TypeError, ValueError):
                 continue
-            if wid not in ids:
-                ids.append(wid)
+            ids[wid] = None
         if not ids:
             raise ValueError("No works selected.")
         title_map: dict[str, str] = {}
@@ -659,14 +658,13 @@ class DownloadManager:
 
     def submit_update(self, work_ids: list[int], force: bool = False, source: str = "ao3") -> dict:
         source = self._validate_source(source)
-        ids: list[int] = []
+        ids: dict[int, None] = {}  # ordered set: selections can be huge
         for raw in work_ids:
             try:
                 wid = int(raw)
             except (TypeError, ValueError):
                 continue
-            if wid not in ids:
-                ids.append(wid)
+            ids[wid] = None
         if not ids:
             raise ValueError("No works selected.")
         now = db.utcnow()
@@ -697,7 +695,7 @@ class DownloadManager:
         return get_job(self.db_path, job_id)
 
     def submit_update_items(self, items: list[dict], force: bool = False) -> list[dict]:
-        grouped: dict[str, list[int]] = {}
+        grouped: dict[str, dict[int, None]] = {}
         order: list[str] = []
         for entry in items or []:
             source = str(entry.get("source") or "ao3").strip().lower()
@@ -707,14 +705,13 @@ class DownloadManager:
             except (TypeError, ValueError):
                 continue
             if source not in grouped:
-                grouped[source] = []
+                grouped[source] = {}
                 order.append(source)
-            if wid not in grouped[source]:
-                grouped[source].append(wid)
+            grouped[source][wid] = None
         jobs = []
         for source in order:
             if grouped[source]:
-                jobs.append(self.submit_update(grouped[source], force=force, source=source))
+                jobs.append(self.submit_update(list(grouped[source]), force=force, source=source))
         if not jobs:
             raise ValueError("Selected works are not in the library.")
         return jobs

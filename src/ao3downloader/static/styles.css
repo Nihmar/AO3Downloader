@@ -997,6 +997,26 @@ a:focus-visible {
   }
 }
 
+.duplicate-group {
+  margin: 12px 0 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.duplicate-group legend {
+  padding: 0 6px;
+  font-weight: 600;
+}
+
+.duplicate-group .muted {
+  font-weight: 400;
+}
+
+.duplicate-group .hint {
+  display: block;
+}
+
 .selection-count {
   font-size: 13.5px;
 }

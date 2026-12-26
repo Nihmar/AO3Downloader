@@ -260,3 +260,35 @@ def test_sanitize_component_bytes_and_reserved_names():
     assert len(sanitize_component("漢" * 100, "x", max_length=100).encode()) <= 200
     assert sanitize_component("CON", "x") == "_CON"
     assert sanitize_component("Conquest", "x") == "Conquest"
+
+
+def test_duplicate_groups_suggest_only_real_copies(conn):
+    def add(work_id, title, words, **extra):
+        work = make_work(id=work_id, title=title, word_count=words, **extra)
+        store.upsert_work(conn, work)
+
+    # Cross-posted: slightly different count, punctuation and case.
+    add(1, "Dark Lord's Fall!", 10000)
+    add(2, "dark lord’s fall", 10400, source="ffn")
+    # Same title and author, but the longer one is probably another story.
+    add(3, "Drabble", 100)
+    add(4, "Drabble", 5000)
+    # A copy being read is the one to keep, even if it is not the AO3 one.
+    add(5, "Half Read", 900)
+    add(6, "Half Read", 900, source="ffn")
+    store.save_progress(conn, source="ffn", work_id=6, chapter_index=0, scroll_percent=10)
+    # Never duplicates: other author, other language, anonymous works.
+    add(7, "Same Name", 700)
+    add(8, "Same Name", 700, authors=["bob"])
+    add(9, "Same Name", 700, language="Italiano")
+    add(10, "Love", 811, authors=["Anonymous"])
+    add(11, "Love", 835, authors=["Anonymous"])
+
+    found = [
+        [(work["id"], work["likely"]) for work in works] for works in store.duplicate_groups(conn)
+    ]
+    assert found == [
+        [(1, False), (2, True)],
+        [(6, False), (5, True)],
+        [(4, False), (3, False)],
+    ]

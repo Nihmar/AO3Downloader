@@ -3389,10 +3389,16 @@ function libraryResultsSkeleton() {
 
 // Selection actions replace the library-wide menu while works are selected.
 function libraryActionsHtml() {
-  const count = state.library.selected.size;
+  const lib = state.library;
+  const count = lib.selected.size;
+  // With a single page the "Select all" checkbox already covers everything.
+  const selectAll = lib.pages > 1 && count < lib.total
+    ? `<button type="button" class="btn btn-sm" data-action="select-all-filtered" title="Select every work matching the current filters, on all pages">Select all ${fmtNum(lib.total)}</button>`
+    : '';
   if (count) {
     return `
-        <strong class="selection-count">${count} selected</strong>
+        <strong class="selection-count">${fmtNum(count)} selected</strong>
+        ${selectAll}
         <button type="button" class="btn btn-sm" data-action="update-selected">${ICONS.refresh} Update</button>
         <button type="button" class="btn btn-sm" data-action="save-selected">${ICONS.download} Save ZIP</button>
         <button type="button" class="btn btn-sm" data-action="convert-selected">Convert to EPUB</button>
@@ -3401,11 +3407,13 @@ function libraryActionsHtml() {
         <button type="button" class="btn btn-sm btn-ghost" data-action="clear-selection">Clear</button>`;
   }
   return `
+        ${selectAll}
         <button type="button" class="btn btn-sm" data-action="refresh-library">${ICONS.refresh} Refresh</button>
         <details class="menu">
           <summary class="btn btn-sm">Library actions</summary>
           <div class="menu-list card">
             <button type="button" data-action="update-wips">Update works in progress</button>
+            <button type="button" data-action="find-duplicates">Remove duplicates…</button>
             <button type="button" data-action="convert-all">Convert all to EPUB</button>
             <button type="button" data-action="convert-all-force">Rebuild all converted EPUBs</button>
           </div>
@@ -3473,7 +3481,7 @@ function renderLibraryResults() {
         ${statusSwitch}
         <label class="check-row" style="align-items:center">
           <input type="checkbox" id="library-select-all" ${selectAllChecked ? 'checked' : ''} ${works.length ? '' : 'disabled'} />
-          <span>Select page</span>
+          <span>${lib.pages > 1 ? 'Select page' : 'Select all'}</span>
         </label>
         <span><strong>${fmtNum(lib.total)}</strong> work${lib.total === 1 ? '' : 's'}</span>
         ${pageInfo ? `<span class="muted">${pageInfo}</span>` : ''}
@@ -3603,6 +3611,33 @@ function updateLibrarySelectionUi() {
     selectAll.checked = boxes.length > 0 && checkedCount === boxes.length;
     selectAll.indeterminate = checkedCount > 0 && checkedCount < boxes.length;
   }
+}
+
+async function selectAllFiltered(button) {
+  const lib = state.library;
+  const requestId = lib.requestId;
+  button.disabled = true;
+  button.textContent = 'Selecting…';
+  try {
+    const data = await api('/api/library/select', { method: 'POST', body: { filters: lib.filters } });
+    // The list was reloaded meanwhile, maybe with other filters.
+    if (requestId !== lib.requestId) return;
+    lib.selected = new Map(data.works.map((work) => [libraryWorkKey(work), work]));
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+  updateLibrarySelectionUi();
+}
+
+// "Select all" makes it easy to start hours of work with one click.
+async function confirmLargeSelection(what, message) {
+  const count = state.library.selected.size;
+  if (count <= 100) return true;
+  return confirmDialog({
+    title: `${what} ${fmtNum(count)} works?`,
+    message: `${message} You can follow or cancel it in the Queue.`,
+    confirmLabel: what,
+  });
 }
 
 function onLibraryResultsChange(event) {
@@ -3895,7 +3930,12 @@ async function onLibraryResultsClick(event) {
     });
     return;
   }
+  if (action === 'select-all-filtered') {
+    selectAllFiltered(target);
+    return;
+  }
   if (action === 'convert-selected') {
+    if (!await confirmLargeSelection('Convert', 'Existing EPUBs are kept. A large selection can take a while.')) return;
     queueLibraryConversion([...lib.selected.keys()]);
     return;
   }
@@ -3905,6 +3945,7 @@ async function onLibraryResultsClick(event) {
     return;
   }
   if (action === 'update-selected') {
+    if (!await confirmLargeSelection('Update', 'Each work is checked on its site. Requests stay politely spaced, so a large selection can take many hours.')) return;
     if (await triggerUpdate([...lib.selected.values()].map((work) => ({ source: work.source || 'ao3', id: work.id })))) {
       lib.selected.clear();
       updateLibrarySelectionUi();
@@ -3913,6 +3954,10 @@ async function onLibraryResultsClick(event) {
   }
   if (action === 'delete-selected') {
     deleteWorksWithConfirm([...lib.selected.values()]);
+    return;
+  }
+  if (action === 'find-duplicates') {
+    openDuplicatesModal(target);
     return;
   }
   if (action === 'update-wips') {
@@ -3924,6 +3969,7 @@ async function onLibraryResultsClick(event) {
     return;
   }
   if (action === 'convert-selected-force') {
+    if (!await confirmLargeSelection('Rebuild', 'Converted EPUBs are rebuilt from HTML and their images downloaded again. A large selection can take a while.')) return;
     queueLibraryConversion([...lib.selected.keys()], { force: true });
     return;
   }
@@ -4280,6 +4326,68 @@ async function updateWorksInProgress() {
   } catch (err) {
     toast(err.message, 'error');
   }
+}
+
+async function openDuplicatesModal(button) {
+  button.disabled = true;
+  let groups;
+  try {
+    groups = (await api('/api/library/duplicates')).groups;
+  } catch (err) {
+    toast(err.message, 'error');
+    return;
+  } finally {
+    button.disabled = false;
+  }
+  if (state.view !== 'library') return;
+  if (!groups.length) {
+    toast('No duplicates found.', 'success');
+    return;
+  }
+  const copyRow = (work, index) => `
+      <label class="check-row">
+        <input type="checkbox" data-duplicate="${esc(libraryWorkKey(work))}" ${work.likely ? 'checked' : ''} />
+        <span>
+          ${sourceBadge(work.source)} ${fmtNum(work.word_count || 0)} words · ${work.chapters_current || '?'}/${work.chapters_total || '?'} chapters · ${work.complete ? 'complete' : 'in progress'}${work.updated_at ? ` · ${esc(fmtDate(work.updated_at))}` : ''}${work.started ? ' · <strong>reading</strong>' : ''}
+          ${work.files.some((file) => file.format === 'html') ? `<a href="${readerHref(work)}" target="_blank" rel="noopener">Read</a>` : ''}
+          ${index && !work.likely ? '<span class="hint">Different length or chapters: check before deleting.</span>' : ''}
+        </span>
+      </label>`;
+  const modal = openModal({
+    title: 'Remove duplicates',
+    subtitle: `${groups.length} ${groups.length === 1 ? 'story' : 'stories'} with more than one copy`,
+    size: 'modal-lg',
+    bodyHtml: `
+      <p class="hint">Works with the same title, author and language, for example posted on two sites. Ticked copies will be deleted with their files.</p>
+      ${groups.map((works) => `
+        <fieldset class="duplicate-group">
+          <legend>${esc(works[0].title)} <span class="muted">by ${esc(works[0].authors.join(', ') || 'Anonymous')}</span></legend>
+          ${works.map(copyRow).join('')}
+        </fieldset>`).join('')}`,
+    footHtml: `<button type="button" class="btn" data-close>Cancel</button>
+      <button type="button" class="btn btn-danger-solid" data-delete-duplicates></button>`,
+  });
+  bindModalCloseButtons(modal);
+  const submit = modal.modalEl.querySelector('[data-delete-duplicates]');
+  const ticked = () => [...modal.body.querySelectorAll('[data-duplicate]:checked')];
+  const updateCount = () => {
+    const count = ticked().length;
+    submit.disabled = !count;
+    submit.textContent = `Delete ${count} ${count === 1 ? 'copy' : 'copies'}`;
+  };
+  updateCount();
+  modal.body.addEventListener('change', (event) => {
+    const boxes = [...event.target.closest('.duplicate-group').querySelectorAll('[data-duplicate]')];
+    if (boxes.every((box) => box.checked)) {
+      event.target.checked = false;
+      toast('At least one copy has to stay: untick the one to keep first.', 'info');
+    }
+    updateCount();
+  });
+  submit.addEventListener('click', () => {
+    const byKey = new Map(groups.flat().map((work) => [libraryWorkKey(work), work]));
+    deleteWorksWithConfirm(ticked().map((box) => byKey.get(box.dataset.duplicate)));
+  });
 }
 
 async function deleteWorksWithConfirm(works) {

@@ -260,4 +260,7 @@ tests/
   unread. `POST /api/jobs/{id}/retry` re-queues only failed/cancelled items,
   `POST /api/library/update` accepts `all_incomplete` + `only_source`, and
   `/api/search` works list `library_formats`. The web library selection is the
-  `lib.selected` Map and survives page changes.
+  `lib.selected` Map and survives page changes; "Select all" fills it with the
+  light works (`source`, `id`, `title`, file formats) of `POST /api/library/select`.
+  `GET /api/library/duplicates` (`store.duplicate_groups`) only suggests copies;
+  deleting always goes through the user's review.
