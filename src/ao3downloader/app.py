@@ -75,6 +75,17 @@ class UrlRequest(BaseModel):
     url: str
 
 
+# Without this browsers guess how long to keep app.js and miss new versions.
+_REVALIDATE = {"Cache-Control": "no-cache"}
+
+
+class _RevalidatedStaticFiles(StaticFiles):
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers.update(_REVALIDATE)
+        return response
+
+
 class DownloadItemRequest(BaseModel):
     source: str | None = None
     id: int | None = None
@@ -1309,11 +1320,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # --------------------------------------------------------------- static
-    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+    app.mount("/static", _RevalidatedStaticFiles(directory=STATIC_DIR), name="static")
 
     @app.get("/", include_in_schema=False)
     def index():
-        return FileResponse(STATIC_DIR / "index.html")
+        return FileResponse(STATIC_DIR / "index.html", headers=_REVALIDATE)
 
     @app.get("/favicon.ico", include_in_schema=False)
     def favicon():

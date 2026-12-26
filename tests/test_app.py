@@ -1738,3 +1738,11 @@ def test_update_all_incomplete_and_library_formats_in_search(env):
     api.delete("/api/library/works/1002")
     works = api.post("/api/search", json={}).json()["works"]
     assert {work["id"]: work["library_formats"] for work in works} == {1001: ["html"], 1002: []}
+
+
+def test_web_files_are_revalidated_after_an_update(env):
+    api = env[0]
+    for path in ("/", "/static/app.js", "/static/styles.css"):
+        assert api.get(path).headers["cache-control"] == "no-cache"
+    etag = api.get("/static/app.js").headers["etag"]
+    assert api.get("/static/app.js", headers={"If-None-Match": etag}).status_code == 304
