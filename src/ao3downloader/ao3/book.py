@@ -82,6 +82,17 @@ ALLOWED_TAGS = {
     "del",
     "ins",
     "abbr",
+    "details",
+    "summary",
+}
+# Legacy tags AO3 still allows, written as their HTML5 equivalents.
+RENAMED_TAGS = {
+    "center": "div",
+    "address": "div",
+    "strike": "s",
+    "tt": "code",
+    "kbd": "code",
+    "samp": "code",
 }
 VOID_TAGS = {"br", "hr", "img"}
 DANGEROUS_TAGS = {
@@ -292,6 +303,10 @@ def _sanitize_node(node: Any, *, external_new_tab: bool = False) -> None:
     if name in DANGEROUS_TAGS:
         node.decompose()
         return
+    if name in RENAMED_TAGS:
+        node.name = name = RENAMED_TAGS[name]
+    elif name == "summary" and (node.parent is None or node.parent.name != "details"):
+        node.name = name = "div"
     if name not in ALLOWED_TAGS:
         children = list(node.children)
         node.unwrap()
@@ -309,6 +324,9 @@ def _sanitize_node(node: Any, *, external_new_tab: bool = False) -> None:
             value = value.strip()
             if value:
                 attrs["id"] = value
+        elif name == "a" and key == "name" and value.strip():
+            # The old spelling of an anchor: footnote links point at it.
+            attrs.setdefault("id", value.strip())
         elif key in {"lang", "dir", "title"}:
             attrs[key] = value
         elif name == "a" and key == "href":
@@ -397,6 +415,11 @@ def _keep_meta(
             classes = child.get("class") or []
             if "tags" not in classes and child.find("dd") is not None:
                 out.append(str(child))
+        elif name == "div" and not {"byline", "endnote-link"} & set(child.get("class") or []):
+            # The work's end notes: AO3 nests them as div.meta > div#endnotes.
+            if child.get("id"):
+                out.append(f'<div id="{escape(str(child["id"]), quote=True)}"></div>')
+            _keep_meta(child, out)
 
 
 def _preface_tags(preface: Tag) -> dict[str, list[Tag]]:

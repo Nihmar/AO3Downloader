@@ -213,8 +213,9 @@ tests/
   selected/whole-library conversion uses a background `kind='convert'` job
   (`POST /api/library/convert-epub` with `work_ids` or `all: true`, where `all`
   targets works with HTML and no EPUB). Remote images are best-effort and
-  bounded (40 images/work, 10 MiB each, 10s timeout); data-URI images are
-  embedded. EPUB entries: stored `mimetype` first, well-formed XHTML (custom
+  bounded (60 images/work, 15 MiB each, 10s timeout) and become links when they
+  cannot be fetched; data-URI images are embedded. AO3 nests the work's end notes
+  as `div.meta > div#endnotes` (chapter ones are `div.meta#endnotesN`). EPUB entries: stored `mimetype` first, well-formed XHTML (custom
   serializer), OPF/nav metadata, images stored uncompressed, stable UUID
   identifier derived from the AO3 work URL.
 - Library UI now has selection checkboxes/select-all and per-card/selection/

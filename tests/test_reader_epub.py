@@ -170,8 +170,10 @@ def test_parse_work_page_fallback_preserves_chapters_and_single_title():
 def test_sanitizer_preserves_unwrapped_root_content_and_normalizes_urls():
     assert (
         sanitize_html_fragment("<center>Hello <font color='red'>world</font></center>")
-        == "Hello world"
+        == "<div>Hello world</div>"
     )
+    assert sanitize_html_fragment('<a name="n1"></a>') == '<a id="n1"></a>'
+    assert sanitize_html_fragment("<summary>x</summary>") == "<div>x</div>"
     assert (
         sanitize_html_fragment("<body><p>Hi <em>there</em></p></body>")
         == "<p>Hi <em>there</em></p>"
@@ -302,7 +304,7 @@ def test_build_epub_structure_metadata_images_and_xhtml():
         assert second.count("../images/image-") == 1
 
 
-def test_build_epub_without_fetcher_drops_remote_image_but_keeps_data_image():
+def test_build_epub_without_fetcher_links_remote_image_and_keeps_data_image():
     book = parse_ao3_html(fixture(), work_id=9001)
     data = build_epub_bytes(book, work_id=9001, language="en", fetcher=None)
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -310,8 +312,65 @@ def test_build_epub_without_fetcher_drops_remote_image_but_keeps_data_image():
         images = [name for name in names if name.startswith("OEBPS/images/")]
         assert len(images) == 1
         second = archive.read("OEBPS/text/note-3.xhtml").decode("utf-8")
-        assert "Remote pixel" not in second
-        assert "example.org/pixel.png" not in second
+        assert '<p><a href="https://example.org/pixel.png">Remote pixel</a></p>' in second
+        assert "<img" not in second
+
+
+def test_build_epub_work_without_chapter_headings_is_one_page():
+    book = parse_ao3_html(fixture(), work_id=9001)
+    book.chapters = book.chapters[:1]
+    book.chapters[0].title = book.title
+    data = build_epub_bytes(book, work_id=9001, language="en", fetcher=None)
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        texts = [name for name in archive.namelist() if name.startswith("OEBPS/text/")]
+        assert texts == ["OEBPS/text/note.xhtml"]
+        page = archive.read(texts[0]).decode("utf-8")
+        parse_xml(page)
+        assert page.count("Test Work</h1>") == 1 and "<h2" not in page
+        assert page.index("Short summary.") < page.index("First line.")
+        assert archive.read("OEBPS/nav.xhtml").decode("utf-8").count("<li>") == 1
+
+
+def test_build_epub_loose_text_breaks_details_and_blank_paragraphs():
+    book = parse_ao3_html(fixture(), work_id=9001)
+    book.chapters[0].html = sanitize_html_fragment(
+        "<center>*</center>Loose <em>text</em><br>next"
+        "<div>One</div><div>Two</div>"
+        "<p>\xa0</p><p><em>a<br>b</em></p>"
+        "<strong><em>in<span><p>c</p><hr><p>d</p></span></em></strong>"
+        "<blockquote>Quoted</blockquote>"
+        "<details><summary>Spoiler</summary>Hidden</details>"
+        "<ul><li>item</li></ul>"
+        '<p><a name="ret"></a><a href="#ret">up</a></p>'
+        '<p><a href="https://e.org/x"><img src="https://e.org/i.png"></a></p>'
+    )
+    data = build_epub_bytes(book, work_id=9001, language="en", fetcher=None)
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        page = archive.read("OEBPS/text/note-2.xhtml").decode("utf-8")
+    parse_xml(page)
+    body = page.split("</h2>\n", 1)[1].split("\n</article>")[0]
+    assert body.split("\n") == [
+        "<p>*</p>",
+        "<p>Loose <em>text</em></p>",
+        "<p>next</p>",
+        "<p>One</p>",
+        "<p>Two</p>",
+        "<p><em>a</em></p>",
+        "<p><em>b</em></p>",
+        "<p><strong><em>in</em></strong></p>",
+        "<p><strong><em>c</em></strong></p>",
+        "<hr />",
+        "<p><strong><em>d</em></strong></p>",
+        "<blockquote>",
+        "<p>Quoted</p>",
+        "</blockquote>",
+        "<details><summary>Spoiler</summary><p>Hidden</p></details>",
+        "<ul>",
+        "<li>item</li>",
+        "</ul>",
+        '<p><a id="ret"></a><a href="#ret">up</a></p>',
+        '<p><a href="https://e.org/x">https://e.org/i.png</a></p>',
+    ]
 
 
 def test_build_epub_single_chapter_keeps_title_note_and_chapter_note():

@@ -116,8 +116,8 @@ final class HtmlBlocks {
     return strong ? text : '**$text**';
   }
 
-  /// A `<details>` as a callout that folds, closed unless the page opens
-  /// it, its `<summary>` the title and the rest of it the body.
+  /// A `<details>` as a quote, its `<summary>` the bold title and the rest of
+  /// it the body: this app's Markdown view does not draw Niman's callouts.
   void _details(Element element, MarkdownBlocks out, BlockContext context) {
     final summary = element.children
         .where((child) => child.localName == 'summary')
@@ -131,21 +131,22 @@ final class HtmlBlocks {
       const BlockContext(),
     );
     if (title.isEmpty && body.text.isEmpty) return;
-    // Niman's own export names the callout's type on its `<details>`.
-    final written = element.attributes['data-callout'] ?? '';
-    final type = _calloutType.hasMatch(written) ? written : 'note';
-    final fold = element.attributes.containsKey('open') ? '+' : '-';
-    final head = '[!$type]$fold${title.isEmpty ? '' : ' $title'}';
-    final lines = [head, if (body.text.isNotEmpty) ...body.text.split('\n')];
-    // The callout is one quote: its blank lines carry the `>` too.
-    out.addHolding(context.wrap(_quoted(lines)), body, lineOffset: 1);
+    final head = title.contains('*') ? title : '**$title**';
+    final lines = [
+      if (title.isNotEmpty) ...[head, ''],
+      if (body.text.isNotEmpty) ...body.text.split('\n'),
+    ];
+    // One quote: its blank lines carry the `>` too.
+    out.addHolding(
+      context.wrap(_quoted(lines)),
+      body,
+      lineOffset: title.isEmpty ? 0 : 2,
+    );
   }
 
   /// [lines] as the lines of one quote: a blank one is a bare `>`.
   static String _quoted(List<String> lines) =>
       lines.map((line) => line.isEmpty ? '>' : '> $line').join('\n');
-
-  static final RegExp _calloutType = RegExp(r'^[A-Za-z][\w-]*$');
 
   /// The notes the page cites and the ones it does not, each as a block of
   /// its own: `[^n]: text`, the paragraphs of a note run into one line.

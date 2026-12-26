@@ -96,7 +96,8 @@ The UI is responsive (desktop and mobile) with dark and light themes.
     conversions; **Force reconvert** actions rebuild already-converted EPUBs
     from HTML for selected or all works
   - Tuned specifically for AO3 HTML downloads and matched to Niman's EPUB writer
-    (the reference export): `note-1.xhtml` is a title page (`<h1>` with slug
+    (the reference export): a work without chapter headings is one page
+    (`note.xhtml`); otherwise `note-1.xhtml` is a title page (`<h1>` with slug
     id), each chapter is a subsequent `note-N.xhtml` with an `<h2 id="chapter-N">`
     heading, `<article class="note">` bodies, Niman's CSS plus an empty
     `fonts.css`, OPF metadata/nav, and well-formed XHTML; `<br>` splits
@@ -106,7 +107,7 @@ The UI is responsive (desktop and mobile) with dark and light themes.
     rewritten across XHTML files)
   - Produces EPUB 3 (stored `mimetype`, `container.xml`, OPF metadata, nav, CSS,
     well-formed XHTML, embedded images); data-URI images are embedded, remote
-    images are fetched best-effort (bounded) and omitted if unavailable
+    images are fetched best-effort (bounded) and become links if unavailable
   - Converted EPUBs are marked with `origin = converted`; official AO3 EPUB
     files are never overwritten even with force. Background conversion jobs run
     in their own local utility pool independently of download/update jobs and

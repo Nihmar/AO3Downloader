@@ -38,8 +38,9 @@ from ..config import Settings
 from . import store
 from .paths import filename_for_format, folder_for_work, safe_join
 
-MAX_IMAGES_PER_BOOK = 40
-MAX_IMAGE_BYTES = 10 * 1024 * 1024
+# The same bounds as Niman's picture downloads.
+MAX_IMAGES_PER_BOOK = 60
+MAX_IMAGE_BYTES = 15 * 1024 * 1024
 MAX_REMOTE_IMAGE_SECONDS = 10.0
 
 
@@ -170,7 +171,7 @@ class _ImageStore:
             src = f"https:{src}"
         if src in self.by_src:
             return self.by_src[src]
-        # Count attempts, not successes: 40 dead hosts must not stall a conversion further.
+        # Count attempts, not successes: 60 dead hosts must not stall a conversion further.
         if len(self.by_src) >= MAX_IMAGES_PER_BOOK:
             self.by_src[src] = None
             return None
@@ -246,6 +247,83 @@ def _trim_text_edges(node: Tag) -> None:
         last.extract()
 
 
+BLOCK_TAGS = {
+    *("p", "div", "blockquote", "ul", "ol", "li", "dl", "dt", "dd", "pre", "hr", "table"),
+    *("figure", "figcaption", "details", "summary", "h1", "h2", "h3", "h4", "h5", "h6"),
+}
+FLOW_TAGS = ["div", "blockquote", "details"]
+
+
+INLINE_TAGS = [
+    "em",
+    "strong",
+    "b",
+    "i",
+    "u",
+    "s",
+    "small",
+    "big",
+    "sup",
+    "sub",
+    "code",
+    "q",
+    "cite",
+]
+
+
+def _lift_blocks(soup: BeautifulSoup) -> None:
+    """``<em><p>a</p><p>b</p></em>`` as ``<p><em>a</em></p><p><em>b</em></p>``."""
+
+    def dress(block: Tag, inline: Tag) -> None:
+        inner = [c for c in block.children if isinstance(c, Tag) and c.name in BLOCK_TAGS]
+        for child in inner:
+            dress(child, inline)
+        if not inner and block.contents:
+            clone = soup.new_tag(inline.name)
+            clone.extend(list(block.contents))
+            block.append(clone)
+
+    # Innermost first, so a block is always a direct child when its turn comes.
+    for tag in reversed(soup.find_all([*INLINE_TAGS, "p", "span"])):
+        if not any(isinstance(c, Tag) and c.name in BLOCK_TAGS for c in tag.children):
+            continue
+        clone = None
+        for child in list(tag.children):
+            if isinstance(child, Tag) and child.name in BLOCK_TAGS:
+                clone = None
+                if tag.name not in {"p", "span"}:
+                    dress(child, tag)
+                tag.insert_before(child)
+            else:
+                if clone is None:
+                    clone = soup.new_tag(tag.name, attrs=tag.attrs)
+                    tag.attrs = {k: v for k, v in tag.attrs.items() if k != "id"}
+                    tag.insert_before(clone)
+                clone.append(child)
+        tag.decompose()
+
+
+def _wrap_loose_text(soup: BeautifulSoup) -> None:
+    """Give text written straight into a block (no ``<p>``) its own paragraph."""
+    for container in [soup, *soup.find_all(FLOW_TAGS)]:
+        parents = [container, *container.parents]
+        if any(p.name not in {*FLOW_TAGS, "li", "td", "th", "dd", soup.name} for p in parents):
+            continue  # Inside a list/table wrapper or inline markup: no <p> allowed there.
+        run: list = []
+        for child in [*container.children, None]:
+            if child is not None and not (
+                isinstance(child, Tag) and (child.name in BLOCK_TAGS or child.find(BLOCK_TAGS))
+            ):
+                run.append(child)
+                continue
+            if any(isinstance(n, Tag) or str(n).strip() for n in run):
+                paragraph = soup.new_tag("p")
+                run[0].insert_before(paragraph)
+                for node in run:
+                    paragraph.append(node.extract())
+            run = []
+
+
 def _unwrap_layout_tags(soup: BeautifulSoup, referenced_ids: set[str]) -> None:
     for tag in list(soup.find_all(["div", "span"])):
         if tag.parent is None:
@@ -256,64 +334,50 @@ def _unwrap_layout_tags(soup: BeautifulSoup, referenced_ids: set[str]) -> None:
                 continue
             # Keep anchor ids; a span/div with only an id is a stable anchor.
             continue
+        if tag.name == "div":
+            # Two blocks in a row must not become one word.
+            tag.insert_before(" ")
+            tag.insert_after(" ")
         tag.unwrap()
+
+
+def _split_at_br(soup: BeautifulSoup, node: Tag) -> list[list]:
+    """The contents of ``node`` cut at each ``<br>``, also inside inline tags."""
+    segments: list[list] = [[]]
+    for child in list(node.children):
+        if isinstance(child, Tag) and child.name == "br":
+            segments.append([])
+        elif isinstance(child, Tag) and child.find("br"):
+            for index, part in enumerate(_split_at_br(soup, child)):
+                if index:
+                    segments.append([])
+                attrs = {k: v for k, v in child.attrs.items() if index == 0 or k != "id"}
+                clone = soup.new_tag(child.name, attrs=attrs)
+                clone.extend(part)
+                if part:
+                    segments[-1].append(clone)
+        else:
+            segments[-1].append(child.extract())
+    return segments
 
 
 def _split_br_paragraphs(soup: BeautifulSoup) -> None:
     for paragraph in list(soup.find_all("p")):
-        if paragraph.parent is None:
+        if not paragraph.find("br"):
             continue
-        if not paragraph.find("br", recursive=False):
-            continue
-        parent = paragraph.parent
-        index = list(parent.children).index(paragraph)
-        segments: list[list[object]] = []
-        current: list[object] = []
-        for child in list(paragraph.children):
-            if isinstance(child, Tag) and child.name == "br":
-                segments.append(current)
-                current = []
-            else:
-                current.append(child.extract())
-        segments.append(current)
-        original_attrs = dict(paragraph.attrs)
-        paragraph.extract()
-        offset = 0
-        for seg_index, segment in enumerate(segments):
-            while (
-                segment and isinstance(segment[0], NavigableString) and not str(segment[0]).strip()
-            ):
-                segment.pop(0)
-            if segment and isinstance(segment[0], NavigableString):
-                leading = str(segment[0]).lstrip()
-                if leading:
-                    segment[0] = NavigableString(leading)
-                else:
-                    segment.pop(0)
-            while (
-                segment
-                and isinstance(segment[-1], NavigableString)
-                and not str(segment[-1]).strip()
-            ):
-                segment.pop()
-            if segment and isinstance(segment[-1], NavigableString):
-                trailing = str(segment[-1]).rstrip()
-                if trailing:
-                    segment[-1] = NavigableString(trailing)
-                else:
-                    segment.pop()
-            if not segment or all(
-                isinstance(item, NavigableString) and not str(item).strip() for item in segment
-            ):
-                continue
-            new_paragraph = soup.new_tag("p")
-            if seg_index == 0:
-                for key, value in original_attrs.items():
-                    new_paragraph[key] = value
-            for item in segment:
-                new_paragraph.append(item)
-            parent.insert(index + offset, new_paragraph)
-            offset += 1
+        for index, segment in enumerate(_split_at_br(soup, paragraph)):
+            attrs = {k: v for k, v in paragraph.attrs.items() if index == 0 or k != "id"}
+            line = soup.new_tag("p", attrs=attrs)
+            line.extend(segment)
+            paragraph.insert_before(line)
+        paragraph.decompose()
+
+
+def _drop_empty(soup: BeautifulSoup) -> None:
+    """Remove blank paragraphs and links that hold no text, picture or anchor."""
+    for tag in soup.find_all(["a", "p"]):
+        if not (tag.get("id") or tag.get_text(strip=True) or tag.find("img") or tag.find(id=True)):
+            tag.replace_with(" ")
 
 
 def _clean_block_whitespace(soup: BeautifulSoup) -> None:
@@ -431,7 +495,16 @@ def _process_fragment(
         src = str(img.get("src") or "")
         key = images.resolve(src)
         if key is None:
-            img.decompose()
+            # Not in the book: keep its words, linked to where the picture is.
+            words = str(img.get("alt") or "").strip()
+            if src.lower().startswith(("http://", "https://")):
+                words = words or src
+                if img.find_parent("a") is None:
+                    link = soup.new_tag("a", href=src)
+                    link.string = words
+                    img.replace_with(link)
+                    continue
+            img.replace_with(words)
             continue
         # Notes live in OEBPS/text/, images in OEBPS/images/.
         img["src"] = f"../{key}"
@@ -454,8 +527,11 @@ def _process_fragment(
         else:
             anchor["href"] = f"{target_file}#{fragment}"
 
+    _lift_blocks(soup)
+    _wrap_loose_text(soup)
     _unwrap_layout_tags(soup, referenced_ids)
     _split_br_paragraphs(soup)
+    _drop_empty(soup)
     _clean_block_whitespace(soup)
     lines: list[str] = []
     for child in soup.children:
@@ -638,12 +714,19 @@ def build_epub_bytes(
 ) -> bytes:
     """Build an EPUB 3 file for ``book`` and return its bytes."""
     images = _ImageStore(fetcher)
-    note_files = [f"note-{i + 1}.xhtml" for i in range(len(book.chapters) + 1)]
+    front_html, chapters = book.intro_html, book.chapters
+    if len(chapters) == 1 and chapters[0].title == book.title:
+        # A work without chapter headings is one page, not a title page plus a
+        # chapter that repeats the title.
+        front_html, chapters = f"{front_html}\n{chapters[0].html}", []
+    note_files = [f"note-{i + 1}.xhtml" for i in range(len(chapters) + 1)]
+    if not chapters:
+        note_files = ["note.xhtml"]
     title_file = note_files[0]
     chapter_files = note_files[1:]
     loaded_parts = [
-        (book.intro_html, title_file),
-        *[(chapter.html, chapter_files[index]) for index, chapter in enumerate(book.chapters)],
+        (front_html, title_file),
+        *[(chapter.html, chapter_files[index]) for index, chapter in enumerate(chapters)],
     ]
     referenced_ids: set[str] = set()
     for part_html, _file in loaded_parts:
@@ -653,14 +736,14 @@ def build_epub_bytes(
             if href.startswith("#") and len(href) > 1:
                 referenced_ids.add(unquote(href[1:]))
     anchor_map: dict[str, str] = {}
-    for index, chapter in enumerate(book.chapters):
+    for index, chapter in enumerate(chapters):
         for anchor in anchor_ids(chapter.html):
             anchor_map.setdefault(anchor, chapter_files[index])
-    for anchor in anchor_ids(book.intro_html):
+    for anchor in anchor_ids(front_html):
         anchor_map.setdefault(anchor, title_file)
 
     intro_html = _process_fragment(
-        book.intro_html,
+        front_html,
         current_file=title_file,
         anchor_map=anchor_map,
         images=images,
@@ -671,7 +754,7 @@ def build_epub_bytes(
     if intro_html:
         title_body += "\n" + intro_html
     payloads: list[tuple[str, str, str]] = [(book.title, title_file, title_body)]
-    for index, chapter in enumerate(book.chapters):
+    for index, chapter in enumerate(chapters):
         body = _process_fragment(
             chapter.html,
             current_file=chapter_files[index],
