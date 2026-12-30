@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from ao3downloader.app import create_app
 from ao3downloader.config import Settings
+from ao3downloader.library import storage
 from ao3downloader.sources.ffn import build_assembled_html
 
 
@@ -389,7 +390,7 @@ def test_ffn_download_library_reader_convert_update_delete_and_bulk(ffn_env):
     assert item["message"] == "Chapter 2/2: Chapter Two"
     expected_folder = "FanFiction.net/Example Fandom/WriterA/FFN Story (2001)"
     html_path = settings.downloads_dir / expected_folder / "FFN Story.html"
-    assert html_path.is_file()
+    assert storage.exists(html_path)
 
     library = api.post("/api/library/search", json={"source": "ffn", "filters": {}}).json()
     assert library["total"] == 1

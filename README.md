@@ -341,22 +341,31 @@ the shared User-Agent. Environment-only (requires restart): `AO3_HOST`,
     <Fandom>/                    # AO3 (unchanged layout)
       <Author(s)>/
         <Title> (<work-id>)/
-          <Title>.html
-          <Title>.epub
+          <Title>.html.zip
+          <Title>.epub.zip
           ...
     FanFiction.net/              # FF.net (distinct root to avoid collisions)
       <Fandom>/
         <Author(s)>/
           <Title> (<story-id>)/
-            <Title>.html
-            <Title>.epub
+            <Title>.html.zip
+            <Title>.epub.zip
     Wattpad/                     # Wattpad
       <Category>/
         <Author>/
           <Title> (<story-id>)/
-            <Title>.html
-            <Title>.epub
+            <Title>.html.zip
+            <Title>.epub.zip
 ```
+
+HTML and EPUB files are stored zipped to save space: each `.zip` holds the one
+file it is named after. Opening, reading, downloading and exporting always give
+the normal `.html`/`.epub`; only the files inside the data folder are zipped (use
+7-Zip or `unzip` if you open them by hand, as they use bzip2/LZMA). When the
+server starts and finds files that are still unzipped, for example after
+updating from an older version, it queues a **Library compression** job that zips
+them in the background; the library stays usable meanwhile. Server versions up to
+0.3.9 cannot read a zipped library.
 
 File and folder names are sanitized. Multi-author works appear as
 `Author One, Author Two`; the primary (first) fandom is used for the top folder.

@@ -14,7 +14,6 @@ import base64
 import hashlib
 import io
 import ipaddress
-import os
 import re
 import socket
 import unicodedata
@@ -35,7 +34,7 @@ from ..ao3.book import (
     xml_safe,
 )
 from ..config import Settings
-from . import store
+from . import storage, store
 from .paths import filename_for_format, folder_for_work, safe_join
 
 # The same bounds as Niman's picture downloads.
@@ -922,9 +921,10 @@ def convert_work_to_epub(
         html_path = safe_join(settings.downloads_dir, html_file["relative_path"])
     except ValueError as exc:
         raise EpubConversionError("Invalid HTML file path.", 400) from exc
-    if not html_path.is_file():
-        raise EpubConversionError("The HTML file is missing from disk.", 404, skipped=True)
-    html_text = html_path.read_text(encoding="utf-8", errors="replace")
+    try:
+        html_text = storage.read(html_path).decode("utf-8", errors="replace")
+    except FileNotFoundError as exc:
+        raise EpubConversionError("The HTML file is missing from disk.", 404, skipped=True) from exc
     if source == "ffn":
         from ..sources.ffn.book import parse_ffn_html
 
@@ -977,12 +977,9 @@ def convert_work_to_epub(
     relative = f"{folder}/{filename_for_format(work['title'], work_id, 'epub')}"
     destination = safe_join(settings.downloads_dir, relative)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    temp = destination.with_name(destination.name + ".tmp")
     try:
-        temp.write_bytes(data)
-        os.replace(temp, destination)
+        storage.write(destination, data)
     except OSError as exc:
-        temp.unlink(missing_ok=True)
         raise EpubConversionError(f"Could not write the EPUB file: {exc}", 500) from exc
 
     with db.connect(settings.db_path) as conn:
@@ -998,9 +995,7 @@ def convert_work_to_epub(
         if epub_file is not None and epub_file["relative_path"] != relative:
             # The title changed since the last conversion: drop the old copy.
             try:
-                safe_join(settings.downloads_dir, epub_file["relative_path"]).unlink(
-                    missing_ok=True
-                )
+                storage.delete(safe_join(settings.downloads_dir, epub_file["relative_path"]))
             except (OSError, ValueError):
                 pass
         return store.get_work(conn, source=source, work_id=work_id) or work

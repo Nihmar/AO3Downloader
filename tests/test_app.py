@@ -16,7 +16,7 @@ from ao3downloader import db
 from ao3downloader.app import create_app
 from ao3downloader.config import Settings
 from ao3downloader.library import epub as epub_lib
-from ao3downloader.library import store
+from ao3downloader.library import storage, store
 from ao3downloader.library.paths import filename_for_format, folder_for_work, safe_join
 
 
@@ -181,7 +181,12 @@ def test_download_manage_and_delete(env):
     work_dir = settings.downloads_dir / "Example Fandom" / "alice" / "The First Work (1001)"
     html_path = work_dir / "The First Work.html"
     epub_path = work_dir / "The First Work.epub"
-    assert html_path.is_file() and epub_path.is_file()
+    # Files are zipped on disk, and clients still get the original content.
+    assert sorted(p.name for p in work_dir.iterdir()) == [
+        "The First Work.epub.zip",
+        "The First Work.html.zip",
+    ]
+    assert storage.exists(html_path) and storage.exists(epub_path)
 
     library = api.post("/api/library/search", json={}).json()
     assert library["total"] == 1
@@ -218,7 +223,7 @@ def test_download_manage_and_delete(env):
 
     delete_epub = api.delete("/api/library/works/1001/files/epub")
     assert delete_epub.status_code == 200
-    assert not epub_path.exists()
+    assert not storage.exists(epub_path)
     work = api.get("/api/library/works/1001").json()
     assert [f["format"] for f in work["files"]] == ["html"]
 
@@ -237,12 +242,15 @@ def test_html_fallback_and_missing_formats(env):
     assert job["items"][0]["files_created"] == ["html"]
     assert any(call[0] == "fallback" for call in fake.calls)
     assert (
-        settings.downloads_dir
-        / "Example Fandom"
-        / "alice"
-        / "The First Work (1001)"
-        / "The First Work.html"
-    ).read_text() == "<html>fallback 1001</html>"
+        storage.read(
+            settings.downloads_dir
+            / "Example Fandom"
+            / "alice"
+            / "The First Work (1001)"
+            / "The First Work.html"
+        )
+        == b"<html>fallback 1001</html>"
+    )
 
     # 1002 only has html. Requesting html + epub should succeed with a warning.
     response = api.post("/api/downloads", json={"work_ids": [1002], "formats": ["html", "epub"]})
@@ -1252,8 +1260,8 @@ def test_convert_single_work_to_epub(env, monkeypatch):
     assert files["epub"]["origin"] == "converted"
     assert files["html"]["origin"] == "ao3"
     path = safe_join(settings.downloads_dir, files["epub"]["relative_path"])
-    assert path.is_file() and path.stat().st_size > 500
-    zip_bytes = path.read_bytes()
+    zip_bytes = storage.read(path)
+    assert len(zip_bytes) > 500
     assert zip_bytes[:2] == b"PK"
     served = api.get("/api/library/works/1001/files/epub")
     assert served.status_code == 200
@@ -1341,7 +1349,7 @@ def test_convert_force_reconvert_rebuilds_converted_epub_only(env, monkeypatch):
             if f["format"] == "epub"
         )
     epub_path = safe_join(settings.downloads_dir, epub_file["relative_path"])
-    epub_path.write_bytes(b"stale converted epub")
+    storage.write(epub_path, b"stale converted epub")
 
     # Without force, an existing converted EPUB is skipped.
     response = api.post(
@@ -1350,7 +1358,7 @@ def test_convert_force_reconvert_rebuilds_converted_epub_only(env, monkeypatch):
     job = wait_job(api, response.json()["id"])
     assert job["status"] == "completed"
     assert job["items"][0]["status"] == "skipped"
-    assert epub_path.read_bytes() == b"stale converted epub"
+    assert storage.read(epub_path) == b"stale converted epub"
 
     # Force rebuilds it from HTML.
     response = api.post(
@@ -1360,8 +1368,8 @@ def test_convert_force_reconvert_rebuilds_converted_epub_only(env, monkeypatch):
     job = wait_job(api, response.json()["id"])
     assert job["status"] == "completed"
     assert job["items"][0]["status"] == "done"
-    assert epub_path.read_bytes()[:2] == b"PK"
-    assert epub_path.stat().st_size > 500
+    assert storage.read(epub_path)[:2] == b"PK"
+    assert len(storage.read(epub_path)) > 500
 
     # Force whole-library rebuild targets converted EPUBs but not official ones.
     response = api.post("/api/library/convert-epub", json={"all": True, "force": True})
@@ -1570,8 +1578,9 @@ def test_missing_file_on_disk_returns_404(env):
         / "The First Work (1001)"
         / "The First Work.html"
     )
-    path.unlink()
+    storage.delete(path)
     assert api.get("/api/library/works/1001/files/html").status_code == 404
+    assert api.get("/api/library/works/1001/reader").status_code == 404
 
 
 def test_update_rebuilds_converted_epub(env, monkeypatch):

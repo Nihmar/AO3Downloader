@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
@@ -11,7 +12,7 @@ from .ao3 import AO3Client, DownloadError, LoginRequiredError
 from .ao3.errors import AO3Error
 from .ao3.filters import FORMATS, normalize_filters
 from .config import Settings
-from .library import store
+from .library import storage, store
 from .library.paths import filename_for_format, folder_for_work, safe_join
 from .sources.ffn.filters import normalize_filters as normalize_ffn_filters
 from .sources.wattpad.filters import normalize_filters as normalize_wattpad_filters
@@ -343,7 +344,7 @@ class DownloadManager:
             return self._work_locks.setdefault(key, threading.Lock())
 
     @contextmanager
-    def _locked_work(self, source: str, work_id: int):
+    def locked_work(self, source: str, work_id: int):
         with self._work_lock(source, work_id):
             yield
 
@@ -512,6 +513,8 @@ class DownloadManager:
         items: list[dict],
         titles: dict[str, str] | None = None,
         force: bool = False,
+        kind: str = "convert",
+        formats: tuple[str, ...] = ("epub",),
     ) -> dict:
         entry_rows: list[tuple[int, str, str | None]] = []
         seen: set[tuple[str, int]] = set()
@@ -540,13 +543,14 @@ class DownloadManager:
                     work = store.get_work(conn, source=source, work_id=wid)
                     if work is not None:
                         title = work.get("title")
-                filled.append((wid, source, title, db.json_dumps(["epub"]), now))
+                filled.append((wid, source, title, db.json_dumps(formats), now))
             cursor = conn.execute(
                 "INSERT INTO jobs (source, kind, status, total, payload, message, created_at, updated_at) "
-                "VALUES ('local', 'convert', 'queued', ?, ?, NULL, ?, ?)",
+                "VALUES ('local', ?, 'queued', ?, ?, NULL, ?, ?)",
                 (
+                    kind,
                     len(filled),
-                    db.json_dumps({"formats": ["epub"], "force": bool(force)}),
+                    db.json_dumps({"formats": formats, "force": bool(force)}),
                     now,
                     now,
                 ),
@@ -564,6 +568,26 @@ class DownloadManager:
                 self._spawn_pool_threads("local", 1)
             self._notify_workers()
         return get_job(self.db_path, job_id)
+
+    def submit_compress(self) -> dict | None:
+        """Queue a job that zips the library files still stored plain, if any."""
+        with db.connect(self.db_path) as conn:
+            if conn.execute(
+                "SELECT 1 FROM jobs WHERE kind = 'compress' "
+                "AND status IN ('queued', 'running', 'paused')"
+            ).fetchone():
+                return None  # an earlier one resumes by itself
+            rows = conn.execute(
+                "SELECT f.source, f.work_id AS id, w.title, f.relative_path FROM files f "
+                "JOIN works w ON w.source = f.source AND w.id = f.work_id "
+                "WHERE f.format IN ('html', 'epub')"
+            ).fetchall()
+        # os.path instead of safe_join: only a check, and much faster on big libraries.
+        base = str(self.settings.downloads_dir)
+        plain = [dict(r) for r in rows if os.path.isfile(os.path.join(base, r["relative_path"]))]
+        if not plain or self._stop.is_set():
+            return None
+        return self.submit_convert_items(plain, kind="compress", formats=("html", "epub"))
 
     def submit_convert(
         self,
@@ -990,6 +1014,8 @@ class DownloadManager:
 
         if items:
             workers = self._source_concurrency(source)
+            if kind == "compress":  # CPU-bound, and zlib/bz2/lzma release the GIL
+                workers = max(1, min(4, (os.cpu_count() or 2) // 2))
             with ThreadPoolExecutor(max_workers=workers, thread_name_prefix=f"{source}-dl") as pool:
                 futures = {
                     pool.submit(self._process_item, job_id, item, payload): item for item in items
@@ -1024,7 +1050,7 @@ class DownloadManager:
             present = True
             for relative in files.values():
                 try:
-                    if not safe_join(self.settings.downloads_dir, relative).is_file():
+                    if not storage.exists(safe_join(self.settings.downloads_dir, relative)):
                         present = False
                         break
                 except ValueError:
@@ -1419,6 +1445,8 @@ class DownloadManager:
                 result = self._update_one(item_source, item, payload, progress=report_progress)
             elif kind == "convert":
                 result = self._convert_one(item, payload)
+            elif kind == "compress":
+                result = self._compress_one(item)
             else:
                 result = self._download_one(
                     item_source, item["work_id"], item["formats"], progress=report_progress
@@ -1574,7 +1602,7 @@ class DownloadManager:
         prefetched: dict | None = None,
         progress=None,
     ) -> dict:
-        with self._locked_work(source, work_id):
+        with self.locked_work(source, work_id):
             return self._download_one_locked(
                 source, work_id, formats, prefetched, progress=progress
             )
@@ -1658,7 +1686,7 @@ class DownloadManager:
                     if old and old["relative_path"] != relative:
                         try:
                             old_path = safe_join(self.settings.downloads_dir, old["relative_path"])
-                            old_path.unlink(missing_ok=True)
+                            storage.delete(old_path)
                         except (OSError, ValueError):
                             pass
             if fatal_login and not downloaded:
@@ -1666,6 +1694,12 @@ class DownloadManager:
             if not downloaded:
                 message = "; ".join(warnings) or "No requested formats could be downloaded."
                 raise DownloadError(message)
+
+        for _, relative, _ in downloaded:
+            try:
+                storage.compress(safe_join(self.settings.downloads_dir, relative))
+            except OSError:  # still readable as it is; the next start tries again
+                logger.warning("Could not zip %s", relative, exc_info=True)
 
         fresh = {fmt for fmt, _, _ in downloaded}
         old_epub = old_files.get("epub")
@@ -1692,7 +1726,7 @@ class DownloadManager:
         source = str(item.get("source") or "ao3").lower()
         force = bool((payload or {}).get("force"))
         try:
-            with self._locked_work(source, work_id):
+            with self.locked_work(source, work_id):
                 convert_work_to_epub(
                     self.settings,
                     work_id,
@@ -1705,6 +1739,17 @@ class DownloadManager:
             if exc.skipped:
                 return {"status": "skipped", "files": [], "warnings": [str(exc)]}
             raise DownloadError(str(exc)) from exc
+
+    def _compress_one(self, item: dict) -> dict:
+        source, work_id = item["source"], int(item["work_id"])
+        zipped = []
+        with self.locked_work(source, work_id):
+            with db.connect(self.db_path) as conn:
+                work = store.get_work(conn, source=source, work_id=work_id)
+            for file in (work or {}).get("files", []):
+                if storage.compress(safe_join(self.settings.downloads_dir, file["relative_path"])):
+                    zipped.append(file["format"])
+        return {"status": "done" if zipped else "skipped", "files": zipped}
 
     def _update_one(self, source: str, item: dict, payload: dict, progress=None) -> dict:
         source = str(source or item.get("source") or "ao3").lower()
@@ -1735,7 +1780,7 @@ class DownloadManager:
         for file in existing.get("files", []):
             try:
                 path = safe_join(self.settings.downloads_dir, file["relative_path"])
-                if not path.is_file():
+                if not storage.exists(path):
                     missing_files = True
             except ValueError:
                 missing_files = True

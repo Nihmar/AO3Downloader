@@ -4872,6 +4872,7 @@ const JOB_KIND_LABELS = {
   bulk: 'Bulk download',
   update: 'Library update',
   convert: 'EPUB conversion',
+  compress: 'Library compression',
 };
 
 function jobStatusBadge(status) {

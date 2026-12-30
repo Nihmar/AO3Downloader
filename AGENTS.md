@@ -62,6 +62,7 @@ src/ao3downloader/
   library/
     store.py         SQLite repository + AO3-style local library filtering + reading progress
     paths.py         sanitization and Fandom/Author/Title (id) layout
+    storage.py       zipped on-disk storage of HTML/EPUB files
     epub.py          AO3-detailed HTML -> EPUB 3 conversion + image fetching
   static/
     index.html, styles.css, app.js, favicon.svg
@@ -218,6 +219,16 @@ tests/
   as `div.meta > div#endnotes` (chapter ones are `div.meta#endnotesN`). EPUB entries: stored `mimetype` first, well-formed XHTML (custom
   serializer), OPF/nav metadata, images stored uncompressed, stable UUID
   identifier derived from the AO3 work URL.
+- HTML/EPUB files are zipped on disk (`library/storage.py`): the DB keeps the
+  plain `relative_path` (`Title.html`) and logical `size`, the disk has
+  `Title.html.zip`. Always go through `storage.read/write/exists/delete` for
+  library files, never `Path.read_*`/`is_file`. Source clients still write plain
+  files, which `DownloadManager` zips afterwards; if both exist the plain one is
+  newer and wins. EPUBs are stored with uncompressed entries inside the zip and
+  re-deflated when read, so clients always receive a normal EPUB (those that
+  would not shrink by 1% are kept as they are, to open fast). At startup
+  `DownloadManager.submit_compress` queues a local `kind='compress'` job when it
+  finds plain files.
 - Library UI now has selection checkboxes/select-all and per-card/selection/
   whole-library EPUB conversion; library work payloads include `progress` and
   files include `origin`. Reader hash route is `#/read/<work_id>`; it needs an

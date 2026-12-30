@@ -5,14 +5,16 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import quote
 
 from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.background import BackgroundTask
@@ -39,7 +41,7 @@ from .jobs import (
     get_job,
     list_jobs,
 )
-from .library import store
+from .library import storage, store
 from .library.epub import EpubConversionError, EpubImageFetcher, convert_work_to_epub
 from .library.paths import safe_join, sanitize_component
 from .library.reader_images import collect_image_sources, fetch_reader_image
@@ -253,6 +255,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        # In the background: checking a large library takes a few seconds.
+        threading.Thread(target=manager.submit_compress, name="find-unzipped", daemon=True).start()
         yield
         manager.stop()
         registry.close()
@@ -888,7 +892,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             path = safe_join(settings.downloads_dir, file["relative_path"])
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="Invalid file path.") from exc
-        if not path.is_file():
+        if not storage.exists(path):
             raise HTTPException(status_code=404, detail="File is missing from disk.")
         inline = fmt in INLINE_FORMATS and not download
         # Downloaded pages open on the app's origin: never let them run scripts.
@@ -897,12 +901,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if fmt == "html"
             else None
         )
+        disposition = "inline" if inline else "attachment"
+        media_type = MEDIA_TYPES.get(fmt, "application/octet-stream")
+        if path.suffix in storage.ZIPPED_SUFFIXES:
+            return Response(
+                storage.read(path),
+                media_type=media_type,
+                headers={
+                    **(headers or {}),
+                    "Content-Disposition": f"{disposition}; filename*=utf-8''{quote(path.name)}",
+                },
+            )
         return FileResponse(
             path,
             headers=headers,
-            media_type=MEDIA_TYPES.get(fmt, "application/octet-stream"),
+            media_type=media_type,
             filename=path.name,
-            content_disposition_type="inline" if inline else "attachment",
+            content_disposition_type=disposition,
         )
 
     def _load_reader_book(source: str, work_id: int) -> tuple[dict, dict]:
@@ -920,9 +935,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             path = safe_join(settings.downloads_dir, file["relative_path"])
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="Invalid file path.") from exc
-        if not path.is_file():
-            raise HTTPException(status_code=404, detail="HTML file is missing from disk.")
-        html_text = path.read_text(encoding="utf-8", errors="replace")
+        try:
+            html_text = storage.read(path).decode("utf-8", errors="replace")
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="HTML file is missing from disk.") from exc
         if source == "ffn":
             book = parse_ffn_html(
                 html_text,
@@ -1010,7 +1026,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     def _convert_one_response(source: str, work_id: int, force: bool = False) -> dict:
         try:
-            work = convert_work_to_epub(settings, work_id, source=source, force=force)
+            with manager.locked_work(source, work_id):
+                work = convert_work_to_epub(settings, work_id, source=source, force=force)
         except EpubConversionError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
         return {"work": _public_work(work), "converted": True}
@@ -1024,7 +1041,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(status_code=404, detail="File not found in library.")
             try:
                 path = safe_join(settings.downloads_dir, file["relative_path"])
-                path.unlink(missing_ok=True)
+                storage.delete(path)
             except (OSError, ValueError):
                 pass
             remaining = store.get_work(conn, source=source, work_id=work_id)
@@ -1164,7 +1181,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     except (ValueError, KeyError):
                         skipped += 1
                         continue
-                    if not path.is_file():
+                    try:
+                        data = storage.read(path)
+                    except (OSError, zipfile.BadZipFile):
                         skipped += 1
                         continue
                     if payload.flat:
@@ -1174,7 +1193,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if not arcname:
                         skipped += 1
                         continue
-                    archive.write(path, arcname=arcname)
+                    archive.writestr(arcname, data)
                     exported += 1
             if exported == 0:
                 raise HTTPException(

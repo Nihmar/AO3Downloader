@@ -30,6 +30,7 @@ const Map<String, String> _kindLabels = {
   'bulk': 'Bulk download',
   'update': 'Library update',
   'convert': 'EPUB conversion',
+  'compress': 'Library compression',
 };
 
 const Set<String> _finishedStatuses = {'completed', 'partial', 'failed', 'cancelled'};
@@ -1032,6 +1033,7 @@ IconData _kindIcon(String kind) {
     'bulk' => Icons.list_alt_rounded,
     'update' => Icons.sync_rounded,
     'convert' => Icons.menu_book_rounded,
+    'compress' => Icons.folder_zip_outlined,
     _ => Icons.download_rounded,
   };
 }

@@ -13,6 +13,7 @@ import pytest
 
 from ao3downloader.ao3.errors import InvalidURL, WorkNotFoundError
 from ao3downloader.config import Settings
+from ao3downloader.library import storage
 from ao3downloader.library.epub import build_epub_bytes
 from ao3downloader.sources.wattpad import (
     WattpadClient,
@@ -353,8 +354,7 @@ def test_wattpad_app_search_download_library_reader_and_epub(tmp_path, monkeypat
                 / "Wattpad Test Story (9001)"
                 / "Wattpad Test Story.html"
             )
-            assert html_path.is_file()
-            stored = html_path.read_text(encoding="utf-8")
+            stored = storage.read(html_path).decode("utf-8")
             assert "https://img.wattpad.com/inline-one.jpg" in stored
             assert "https://img.wattpad.com/cover/9001.jpg" in stored
 
@@ -391,7 +391,7 @@ def test_wattpad_app_search_download_library_reader_and_epub(tmp_path, monkeypat
                 saved = store.get_work(conn, source="wattpad", work_id=9001)
             epub_file = next(file for file in saved["files"] if file["format"] == "epub")
             epub_path = settings.downloads_dir / epub_file["relative_path"]
-            with zipfile.ZipFile(epub_path) as archive:
+            with zipfile.ZipFile(io.BytesIO(storage.read(epub_path))) as archive:
                 names = archive.namelist()
                 image_names = [name for name in names if name.startswith("OEBPS/images/")]
                 assert len(image_names) == 3

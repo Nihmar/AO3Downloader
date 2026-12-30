@@ -21,6 +21,7 @@ const Map<String, String> _kindLabels = {
   'bulk': 'Bulk download',
   'update': 'Library update',
   'convert': 'EPUB conversion',
+  'compress': 'Library compression',
 };
 
 const Set<String> _finishedStatuses = {'completed', 'partial', 'failed', 'cancelled'};
